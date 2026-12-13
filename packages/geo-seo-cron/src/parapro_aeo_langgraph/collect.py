@@ -183,8 +183,8 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="aeo-cron-collect",
-        description="Build a validated run_config.json for aeo-cron-run from local aeo-kit outputs.",
+        prog="geo-seo-cron-collect",
+        description="Build a validated run_config.json for geo-seo-cron-run from local geo-seo outputs.",
         allow_abbrev=False,
     )
     parser.add_argument("--monitor-id", required=True, help="Stable monitor identifier")

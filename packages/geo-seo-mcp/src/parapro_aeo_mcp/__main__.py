@@ -231,7 +231,7 @@ def self_test():
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"]):
-        print("Usage: parapro-aeo-mcp [--help | --version | --self-test]")
+        print("Usage: geo-seo-mcp [--help | --version | --self-test]")
         print("Runs the read-only AEO MCP server over stdio when invoked without flags.")
         return
     if args == ["--version"]:

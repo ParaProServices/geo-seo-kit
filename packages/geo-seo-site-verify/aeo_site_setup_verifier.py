@@ -1380,7 +1380,7 @@ def handle_tool(name, arguments, *, allowed_hosts):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="geo-seo-site-verify", description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
     for tool in TOOLS:
         cmd = sub.add_parser(tool["name"], help=tool["description"], allow_abbrev=False)

@@ -1,4 +1,4 @@
-# AEO client compatibility
+# GEO / SEO / AEO client compatibility
 
 Checked against publisher documentation on December 12, 2026. The paths below are relative to the project root. Every skill lives in `<name>/SKILL.md` under the indicated directory. The installer leaves instruction files and rules under your control.
 
@@ -9,15 +9,16 @@ Checked against publisher documentation on December 12, 2026. The paths below ar
 | Codex CLI | `.codex/config.toml` | `.agents/skills/` | `AGENTS.md` |
 | Antigravity CLI | `.agents/mcp_config.json` | `.agents/skills/` | `AGENTS.md` or `GEMINI.md` |
 | Cursor | `.cursor/mcp.json` | `.agents/skills/` | `.cursor/rules/*.mdc` |
+| Kimi Code | `.kimi-code/mcp.json` | `.kimi-code/skills/` | `AGENTS.md` |
 
-The [setup one-liners](README.md) install both MCP registration and skills. Pick one registration method per client. The native commands below are alternatives for MCP only and can change client settings. Run project-scoped commands from the intended project root. Confirm the client can run `parapro-aeo-mcp` from PATH before connecting.
+The [setup one-liners](README.md) install both MCP registration and skills. Pick one registration method per client. The native commands below are alternatives for MCP only and can change client settings. Run project-scoped commands from the intended project root. Confirm the client can run `geo-seo-mcp` from PATH before connecting.
 
 ## Claude Code
 
 [Claude Code MCP](https://code.claude.com/docs/en/mcp) uses a project-level `mcpServers` object. The `--scope project` option selects the shared file. The `--` separator introduces the executable. Review the project server approval prompt in Claude Code, then check its status.
 
 ```sh
-claude mcp add --transport stdio --scope project aeo -- parapro-aeo-mcp
+claude mcp add --transport stdio --scope project geo_seo -- geo-seo-mcp
 claude mcp list
 ```
 
@@ -26,9 +27,9 @@ The generated file has this shape, also used by Cursor.
 ```json
 {
   "mcpServers": {
-    "aeo": {
+    "geo_seo": {
       "type": "stdio",
-      "command": "parapro-aeo-mcp",
+      "command": "geo-seo-mcp",
       "args": []
     }
   }
@@ -39,20 +40,20 @@ Keep reusable audit procedures in [project skills](https://code.claude.com/docs/
 
 ## Grok CLI
 
-The [Grok Build terminal MCP guide](https://docs.grok.com/build/features/mcp-servers) documents `grok mcp add <name> -- <command>`. Use the project scope below to match the installer. For a user registration in `~/.grok/config.toml`, the alternative is `grok mcp add aeo -- parapro-aeo-mcp`.
+The [Grok Build terminal MCP guide](https://docs.grok.com/build/features/mcp-servers) documents `grok mcp add <name> -- <command>`. Use the project scope below to match the installer. For a user registration in `~/.grok/config.toml`, the alternative is `grok mcp add geo_seo -- geo-seo-mcp`.
 
 ```sh
-grok mcp add --scope project aeo -- parapro-aeo-mcp
-grok mcp doctor aeo
+grok mcp add --scope project geo_seo -- geo-seo-mcp
+grok --trust mcp doctor geo_seo
 ```
 
-Run `grok mcp doctor` to diagnose all configured servers, including connectivity. Grok also reads compatible Claude and Cursor configs at lower priority. `grok inspect` shows which source supplied a server.
+Run `grok --trust mcp doctor` to diagnose all configured servers, including connectivity. Grok also reads compatible Claude and Cursor configs at lower priority. `grok inspect` shows which source supplied a server.
 
 Grok and Codex use this TOML registration.
 
 ```toml
-[mcp_servers.aeo]
-command = "parapro-aeo-mcp"
+[mcp_servers.geo_seo]
+command = "geo-seo-mcp"
 args = []
 ```
 
@@ -63,7 +64,7 @@ The terminal discovers [Grok skills](https://docs.grok.com/build/features/skills
 [Codex MCP configuration](https://developers.openai.com/codex/mcp) uses `~/.codex/config.toml` by default. Project `.codex/config.toml` is loaded only for trusted projects. Review project trust before diagnosing an absent server. To register at user scope instead, run the first command below. Use the second to inspect registrations.
 
 ```sh
-codex mcp add aeo -- parapro-aeo-mcp
+codex mcp add geo_seo -- geo-seo-mcp
 codex mcp list
 ```
 
@@ -76,8 +77,8 @@ codex mcp list
 ```json
 {
   "mcpServers": {
-    "aeo": {
-      "command": "parapro-aeo-mcp",
+    "geo_seo": {
+      "command": "geo-seo-mcp",
       "args": []
     }
   }
@@ -87,13 +88,13 @@ codex mcp list
 To preview the global file layout under an explicit staging root, use the following command. Adding `--apply` creates or merges `./stage/.gemini/config/mcp_config.json`. The installer never chooses a home directory implicitly.
 
 ```sh
-python aeo_universal_setup.py generate --platform antigravity --project-dir ./stage --antigravity-global
+geo-seo-setup generate --platform antigravity --project-dir ./stage --antigravity-global
 ```
 
 For native global registration and inspection, use the CLI directly.
 
 ```sh
-agy mcp add --type stdio aeo parapro-aeo-mcp
+agy mcp add --type stdio geo_seo geo-seo-mcp
 agy mcp list
 ```
 
@@ -115,6 +116,31 @@ alwaysApply: false
 
 Start with the aeo-audit-suite skill. Keep drafts local and flag missing evidence.
 ```
+
+## Kimi Code
+
+[Kimi Code MCP](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html) reads `.kimi-code/mcp.json` at the project root. A `command` entry implies stdio; no `type` field is required.
+
+```json
+{
+  "mcpServers": {
+    "geo_seo": {
+      "command": "geo-seo-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+The user-level equivalent is `$KIMI_CODE_HOME/mcp.json`, defaulting to `~/.kimi-code/mcp.json` (`C:\Users\<name>\.kimi-code\mcp.json` on Windows). Project skills install under `.kimi-code/skills/`. User skills belong in `$KIMI_CODE_HOME/skills/`; the shared `~/.agents/skills/` directory is also scanned. Start a new session after changing MCP configuration and run `/mcp`; skill changes reload automatically.
+
+For an isolated discovery check, [`--skills-dir`](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html) replaces automatic user and project skill discovery. Repeat it to stack both packs:
+
+```sh
+kimi --skills-dir /path/to/geo-seo-skills/skills --skills-dir /path/to/geo-seo-site-verify/skills
+```
+
+Project stdio servers start at session launch, so enable them only in trusted repositories. Headless sessions also require `KIMI_CODE_TRUST_WORKSPACE=1` for the current trusted workspace.
 
 ## Verification scope
 

@@ -62,7 +62,7 @@ COMMANDS = {
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="aeo-kit",
+        prog="geo-seo",
         description="Audit answer visibility and the evidence behind it.",
     )
     parser.add_argument(

@@ -22,6 +22,7 @@ CONFIGS = {
     "codex": ".codex/config.toml",
     "antigravity": ".agents/mcp_config.json",
     "cursor": ".cursor/mcp.json",
+    "kimi": ".kimi-code/mcp.json",
 }
 SKILLS = {
     "claude": ".claude/skills",
@@ -29,6 +30,7 @@ SKILLS = {
     "codex": ".agents/skills",
     "antigravity": ".agents/skills",
     "cursor": ".agents/skills",
+    "kimi": ".kimi-code/skills",
 }
 STDIO = {"command": "geo-seo-mcp", "args": []}
 MANIFEST = '---\nname: aeo-test\ndescription: "Review: local fixtures."\n---\n\n# Test\nReview.\n'
@@ -80,7 +82,7 @@ class Generation(InstallerCase):
             out = self.generate(*flags)
             self.assertIn("DRY RUN", out)
             self.assertIn("geo-seo-mcp", out)
-            self.assertEqual(out.count("create "), 5)
+            self.assertEqual(out.count("create "), 6)
             self.assertFalse(self.root.exists())
 
     def test_preview_existing_config_unchanged(self):
@@ -110,7 +112,7 @@ class Generation(InstallerCase):
                 if platform in ("grok", "codex"):
                     self.assertEqual(tomllib.loads(text), {"mcp_servers": {"geo_seo": STDIO}})
                 else:
-                    entry = STDIO if platform == "antigravity" else {**STDIO, "type": "stdio"}
+                    entry = STDIO if platform in ("antigravity", "kimi") else {**STDIO, "type": "stdio"}
                     self.assertEqual(json.loads(text), {"mcpServers": {"geo_seo": entry}})
                 self.doctor()
 
@@ -118,10 +120,10 @@ class Generation(InstallerCase):
         self.generate("--apply")
         before = snapshot(self.root)
         with patch.object(os, "replace") as replace:
-            self.assertEqual(self.generate("--apply").count("unchanged"), 5)
+            self.assertEqual(self.generate("--apply").count("unchanged"), 6)
             replace.assert_not_called()
         self.assertEqual(snapshot(self.root), before)
-        self.assertIn("5 files checked", self.doctor())
+        self.assertIn("6 files checked", self.doctor())
 
     def test_antigravity_explicit_global_layout_stays_under_root(self):
         rel = ".gemini/config/mcp_config.json"
@@ -270,7 +272,7 @@ class Skills(InstallerCase):
 
     def test_all_deduplicates_and_reinstall_is_noop(self):
         self.install("--apply", source=self.pack)
-        self.assertEqual(len(list(self.root.rglob("SKILL.md"))), 3)
+        self.assertEqual(len(list(self.root.rglob("SKILL.md"))), 4)
         before = snapshot(self.root)
         with patch.object(os, "replace") as replace:
             self.install("--apply", source=self.manifest.parent)
@@ -355,7 +357,7 @@ class Diagnostics(InstallerCase):
         before = snapshot(self.root)
         output = self.doctor(expected=1)
         self.assertEqual(output.count("invalid TOML"), 2)
-        self.assertEqual(output.count("invalid JSON"), 3)
+        self.assertEqual(output.count("invalid JSON"), 4)
         self.assertIn("missing YAML", output)
         self.assertIn("missing SKILL.md", output)
         self.assertEqual(snapshot(self.root), before)
@@ -471,7 +473,7 @@ class Diagnostics(InstallerCase):
             run = subprocess.run([sys.executable, "-B", HERE / "aeo_universal_setup.py", *command],
                                  capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("8 files checked, 0 errors", run.stdout)
+        self.assertIn("10 files checked, 0 errors", run.stdout)
 
     def test_utf8_bom_configs_and_inline_toml_comment_secret(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -562,16 +564,32 @@ class Diagnostics(InstallerCase):
         self.assertNotIn("x.pyc", copied)
         self.assertNotIn(".env", copied)
 
-        # Real 6 core + 5 setup skills install cleanly (38 files checked)
-        core_skills = HERE.parent / "open-aeo-skills/skills"
-        setup_skills = HERE.parent / "open-aeo-setup-automation/skills"
+        # Real 6 core + 5 setup skills install cleanly (50 files checked)
+        core_skills = HERE.parent / "geo-seo-skills/skills"
+        setup_skills = HERE.parent / "geo-seo-site-verify/skills"
+        if HERE.parent.name == "packages":
+            self.assertTrue(core_skills.is_dir(), f"Missing monorepo skill dir: {core_skills}")
+            self.assertTrue(setup_skills.is_dir(), f"Missing monorepo skill dir: {setup_skills}")
         if core_skills.is_dir() and setup_skills.is_dir():
             self.root = self.base / "full-suite"
             self.generate("--apply")
             self.install("--apply", source=core_skills)
             self.install("--apply", source=setup_skills)
             out_full = self.doctor()
-            self.assertIn("38 files checked, 0 errors", out_full)
+            self.assertIn("50 files checked, 0 errors", out_full)
+
+    def test_docs_and_cli_use_canonical_geo_seo_names(self):
+        for doc_name in ("README.md", "COMPATIBILITY_MATRIX.md"):
+            text = (HERE / doc_name).read_text(encoding="utf-8")
+            for stale in ("parapro-aeo-mcp", "open-aeo-skills", "open-aeo-setup-automation", "aeo-kit"):
+                self.assertNotIn(stale, text, f"{doc_name} still contains stale name {stale!r}")
+        help_run = subprocess.run(
+            [sys.executable, "-B", HERE / "aeo_universal_setup.py", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(help_run.returncode, 0, help_run.stderr)
+        self.assertIn("usage: geo-seo-setup", help_run.stdout)
 
 
 if __name__ == "__main__":

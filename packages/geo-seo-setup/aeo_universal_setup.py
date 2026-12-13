@@ -25,6 +25,7 @@ CONFIGS = {
     "codex": ".codex/config.toml",
     "antigravity": ".agents/mcp_config.json",
     "cursor": ".cursor/mcp.json",
+    "kimi": ".kimi-code/mcp.json",
 }
 GLOBAL_AGY = ".gemini/config/mcp_config.json"
 SKILLS = {
@@ -33,6 +34,7 @@ SKILLS = {
     "codex": ".agents/skills",
     "antigravity": ".agents/skills",
     "cursor": ".agents/skills",
+    "kimi": ".kimi-code/skills",
 }
 SERVER = "geo_seo"
 COMMAND = "geo-seo-mcp"
@@ -227,7 +229,7 @@ def merge_toml(text, servers, command=COMMAND):
                     return candidate
             except tomllib.TOMLDecodeError:
                 continue
-    raise Problem("cannot safely extend mcp_servers (add [mcp_servers.aeo] manually; see COMPATIBILITY_MATRIX.md)")
+    raise Problem(f"cannot safely extend mcp_servers (add [mcp_servers.{SERVER}] manually; see COMPATIBILITY_MATRIX.md)")
 
 
 def merge_json(text, data, entry):
@@ -273,7 +275,7 @@ def config_plan(root, platforms, global_agy, command=COMMAND):
             if SERVER in servers:
                 require(
                     compatible(servers[SERVER], command),
-                    'conflict with existing aeo server (remove or rename the existing "aeo" entry, or skip this platform)',
+                    f'conflict with existing {SERVER} server (remove or rename the existing "{SERVER}" entry, or skip this platform)',
                 )
                 after = before
             else:
@@ -544,6 +546,8 @@ def _next_steps_for(platforms, command=COMMAND):
         steps.append("Antigravity CLI: restart session or run `/mcp` and `/skills` (or `agy mcp list`).")
     if "cursor" in platforms:
         steps.append("Cursor: restart or open Settings -> MCP to enable the `geo_seo` server.")
+    if "kimi" in platforms:
+        steps.append("Kimi Code: start a new session for MCP, then run `/mcp`; skill changes reload automatically.")
     warn = _command_path_warning(command)
     if warn:
         steps.append(warn)
@@ -653,7 +657,7 @@ def doctor(root, capture):
 
 
 def parser():
-    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli = argparse.ArgumentParser(prog="geo-seo-setup", description=__doc__, allow_abbrev=False)
     commands = cli.add_subparsers(dest="action", required=True)
     for name, description in (("generate", "Merge the AEO stdio registration"),
                               ("install-skills", "Install validated project skills")):

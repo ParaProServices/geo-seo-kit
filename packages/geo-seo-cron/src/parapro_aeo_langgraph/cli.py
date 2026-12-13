@@ -282,7 +282,7 @@ def execute(config: Path, out_dir: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="aeo-cron-run", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="geo-seo-cron-run", allow_abbrev=False)
     parser.add_argument(
         "--config", required=True, type=Path, help="local weekly input JSON"
     )
