@@ -130,6 +130,31 @@ def write(stream, response, framed):
     stream.flush()
 
 
+MAX_JSON_DEPTH = 64
+
+
+def _check_json_depth(text: str, limit: int = MAX_JSON_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > limit:
+                raise ValueError("JSON nesting depth exceeded")
+        elif ch in "}]":
+            depth -= 1
+
+
 def serve(source, sink):
     session = Session()
     while first := source.readline(MAX_MESSAGE + 1):
@@ -144,8 +169,10 @@ def serve(source, sink):
             write(sink, error(-32700, "Message too large"), False)
             return
         try:
+            text = first.decode("utf-8")
+            _check_json_depth(text)
             message = json.loads(
-                first.decode("utf-8"),
+                text,
                 parse_constant=reject_constant,
                 object_pairs_hook=unique_object,
             )
