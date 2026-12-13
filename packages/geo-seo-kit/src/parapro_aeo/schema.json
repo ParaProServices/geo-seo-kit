@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Weekly AI citations and outreach",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "prompts",
+    "outreach_targets",
+    "weekly_runs"
+  ],
+  "properties": {
+    "prompts": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/prompt"
+      }
+    },
+    "outreach_targets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/target"
+      }
+    },
+    "weekly_runs": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/run"
+      }
+    }
+  },
+  "$defs": {
+    "brand": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "optionalText": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "\\S"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "optionalDate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "brand",
+        "locale",
+        "category",
+        "prompt_text",
+        "priority"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "brand": {
+          "$ref": "#/$defs/brand"
+        },
+        "locale": {
+          "type": "string",
+          "pattern": "^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$"
+        },
+        "category": {
+          "$ref": "#/$defs/text"
+        },
+        "prompt_text": {
+          "$ref": "#/$defs/text"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "domain",
+        "brand",
+        "overlap_count",
+        "target_section",
+        "status",
+        "pitch_date",
+        "followup_dates",
+        "placed_date",
+        "placed_url"
+      ],
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/url"
+        },
+        "domain": {
+          "type": "string",
+          "format": "hostname"
+        },
+        "brand": {
+          "$ref": "#/$defs/brand"
+        },
+        "launch_gate": {
+          "type": "string",
+          "enum": [
+            "live",
+            "hold_until_public_launch"
+          ],
+          "default": "live"
+        },
+        "overlap_count": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "prompt_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "target_section": {
+          "$ref": "#/$defs/optionalText",
+          "default": null
+        },
+        "status": {
+          "type": "string",
+          "default": "identified",
+          "enum": [
+            "identified",
+            "drafted",
+            "pitched",
+            "followed_up",
+            "placed",
+            "declined"
+          ]
+        },
+        "pitch_date": {
+          "$ref": "#/$defs/optionalDate",
+          "default": null
+        },
+        "followup_dates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/date"
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "placed_date": {
+          "$ref": "#/$defs/optionalDate",
+          "default": null
+        },
+        "placed_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri",
+          "default": null,
+          "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://\\S+$"
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_date_utc",
+        "engine",
+        "prompt_id",
+        "cited_urls",
+        "brand_mentioned",
+        "brand_recommended",
+        "brand_cited_directly",
+        "newly_placed_url_cited"
+      ],
+      "properties": {
+        "run_date_utc": {
+          "$ref": "#/$defs/date"
+        },
+        "engine": {
+          "$ref": "#/$defs/id"
+        },
+        "prompt_id": {
+          "$ref": "#/$defs/id"
+        },
+        "notes": {
+          "$ref": "#/$defs/optionalText"
+        },
+        "snippet": {
+          "$ref": "#/$defs/optionalText"
+        },
+        "answer_snippet": {
+          "$ref": "#/$defs/optionalText"
+        },
+        "cited_urls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/url"
+          },
+          "uniqueItems": true
+        },
+        "brand_mentioned": {
+          "type": "boolean"
+        },
+        "brand_recommended": {
+          "type": "boolean"
+        },
+        "brand_cited_directly": {
+          "type": "boolean",
+          "readOnly": true
+        },
+        "newly_placed_url_cited": {
+          "type": "boolean",
+          "readOnly": true
+        }
+      }
+    }
+  }
+}

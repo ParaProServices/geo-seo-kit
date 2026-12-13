@@ -1,0 +1,21 @@
+{
+  "monitor_id": "catalog",
+  "week": "2026-W50",
+  "run_id": "catalog-2026-W50",
+  "pages": [
+    {
+      "url": "https://catalog.invalid/",
+      "title": "Catalog",
+      "description": "Store hours and pickup information",
+      "text": "Pickup is available on weekdays.",
+      "claims": {"pickup": "weekdays"}
+    }
+  ],
+  "expected_claims": {"pickup": "weekdays"},
+  "mentions": 4,
+  "total_mentions": 10,
+  "max_steps": 5,
+  "max_cost_micros": 0,
+  "step_cost_micros": 0,
+  "proposed_actions": []
+}

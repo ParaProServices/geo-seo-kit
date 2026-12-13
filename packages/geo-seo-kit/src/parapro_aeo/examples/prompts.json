@@ -1,0 +1,10 @@
+[
+  {
+    "id": "packing",
+    "brand": "atlas",
+    "locale": "en",
+    "category": "planning",
+    "prompt_text": "What does Atlas suggest packing for a day walk?",
+    "priority": 1
+  }
+]

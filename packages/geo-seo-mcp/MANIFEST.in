@@ -1,0 +1,2 @@
+include LICENSE README.md SECURITY.md server.json
+recursive-include tests test_*.py

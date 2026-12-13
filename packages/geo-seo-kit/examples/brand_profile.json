@@ -1,0 +1,18 @@
+{
+  "operator": {"name": "Example Workshop"},
+  "brands": {
+    "atlas.invalid": {
+      "id": "atlas",
+      "canonical_name": "Atlas",
+      "launch_status": "live",
+      "forbidden_mischaracterizations": ["guarantees delivery"],
+      "forbidden_patterns": ["ships? worldwide"]
+    }
+  },
+  "language_pair": ["en", "es"],
+  "engines": ["demo", "reference"],
+  "restricted_terms": ["legacy-retired-example.invalid"],
+  "lint_rules": [
+    {"brand": "atlas", "code": "promise", "pattern": "\\bguarantees? delivery\\b"}
+  ]
+}

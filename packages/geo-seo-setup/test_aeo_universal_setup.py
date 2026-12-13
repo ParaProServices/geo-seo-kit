@@ -1,0 +1,578 @@
+"""Offline CLI tests. Even temporary projects stay beside this file."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+import aeo_universal_setup as setup
+
+
+HERE = Path(__file__).resolve().parent
+CONFIGS = {
+    "claude": ".mcp.json",
+    "grok": ".grok/config.toml",
+    "codex": ".codex/config.toml",
+    "antigravity": ".agents/mcp_config.json",
+    "cursor": ".cursor/mcp.json",
+}
+SKILLS = {
+    "claude": ".claude/skills",
+    "grok": ".grok/skills",
+    "codex": ".agents/skills",
+    "antigravity": ".agents/skills",
+    "cursor": ".agents/skills",
+}
+STDIO = {"command": "parapro-aeo-mcp", "args": []}
+MANIFEST = '---\nname: aeo-test\ndescription: "Review: local fixtures."\n---\n\n# Test\nReview.\n'
+
+
+def save(file, content):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(content if isinstance(content, bytes) else content.encode())
+    return file
+
+
+def snapshot(root):
+    return {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns)
+            if p.is_file() else None for p in root.rglob("*")}
+
+
+class InstallerCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "sample project"
+        self.pack = self.base / "pack"
+        self.src = self.pack / "skills"
+        self.manifest = save(self.src / "aeo-test/SKILL.md", MANIFEST)
+
+    def cli(self, *args, expected=0):
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            status = setup.main(list(map(str, args)))
+        self.assertEqual(status, expected, out.getvalue())
+        return out.getvalue()
+
+    def generate(self, *flags, platform="all", expected=0):
+        return self.cli("generate", "--project-dir", self.root, "--platform", platform,
+                        *flags, expected=expected)
+
+    def install(self, *flags, platform="all", source=None, expected=0):
+        return self.cli("install-skills", "--skills-src", source or self.src,
+                        "--target-dir", self.root, "--platform", platform, *flags, expected=expected)
+
+    def doctor(self, *flags, expected=0):
+        return self.cli("doctor", "--project-dir", self.root, *flags, expected=expected)
+
+
+class Generation(InstallerCase):
+    def test_default_and_explicit_preview_create_nothing(self):
+        for flags in ((), ("--dry-run",)):
+            out = self.generate(*flags)
+            self.assertIn("DRY RUN", out)
+            self.assertIn("parapro-aeo-mcp", out)
+            self.assertEqual(out.count("create "), 5)
+            self.assertFalse(self.root.exists())
+
+    def test_preview_existing_config_unchanged(self):
+        save(self.root / ".mcp.json", '{"mcpServers":{"existing":{"command":"other"}}}')
+        before = snapshot(self.root)
+        self.generate()
+        self.generate("--dry-run")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_apply_cannot_be_abbreviated_or_combined_with_preview(self):
+        for flags in (("--app",), ("--apply", "--dry-run")):
+            with self.assertRaises(SystemExit) as exc:
+                self.generate(*flags)
+            self.assertEqual(exc.exception.code, 2)
+            with self.assertRaises(SystemExit):
+                self.install(*flags)
+        self.assertFalse(self.root.exists())
+
+    def test_each_native_schema_in_isolation(self):
+        for platform, rel in CONFIGS.items():
+            with self.subTest(platform=platform):
+                self.root = self.base / platform
+                self.generate("--apply", platform=platform)
+                files = [p for p in self.root.rglob("*") if p.is_file()]
+                self.assertEqual(files, [self.root / rel])
+                text = files[0].read_text(encoding="utf-8")
+                if platform in ("grok", "codex"):
+                    self.assertEqual(tomllib.loads(text), {"mcp_servers": {"aeo": STDIO}})
+                else:
+                    entry = STDIO if platform == "antigravity" else {**STDIO, "type": "stdio"}
+                    self.assertEqual(json.loads(text), {"mcpServers": {"aeo": entry}})
+                self.doctor()
+
+    def test_all_second_apply_skips_replacement(self):
+        self.generate("--apply")
+        before = snapshot(self.root)
+        with patch.object(os, "replace") as replace:
+            self.assertEqual(self.generate("--apply").count("unchanged"), 5)
+            replace.assert_not_called()
+        self.assertEqual(snapshot(self.root), before)
+        self.assertIn("5 files checked", self.doctor())
+
+    def test_antigravity_explicit_global_layout_stays_under_root(self):
+        rel = ".gemini/config/mcp_config.json"
+        path = save(self.root / rel, '{"mcpServers":{"keep":{"command":"old"}}}')
+        self.generate("--antigravity-global", "--apply", platform="antigravity")
+        self.assertEqual(json.loads(path.read_bytes())["mcpServers"],
+                         {"keep": {"command": "old"}, "aeo": STDIO})
+        self.assertFalse((self.root / ".agents").exists())
+        self.doctor()
+
+    def test_merge_preserves_json_values_escaped_keys_and_nesting(self):
+        original = (r'{"precision":1.234567890123456789,"nested":{"mcpServers":{}},'
+                    r'"mcp\u0053ervers":{"previous":{"command":"local","args":["a,b}"]}}}')
+        for platform in ("claude", "cursor", "antigravity"):
+            with self.subTest(platform=platform):
+                path = save(self.root / CONFIGS[platform], original)
+                self.generate("--apply", platform=platform)
+                text = path.read_bytes().decode()
+                self.assertIn("1.234567890123456789", text)
+                value = json.loads(text)
+                self.assertEqual(value["mcpServers"].pop("aeo")["command"], STDIO["command"])
+                self.assertEqual(value, json.loads(original))
+                self.generate("--apply", platform=platform)
+                self.assertEqual(path.read_bytes(), text.encode())
+
+    def test_missing_or_empty_json_server_map(self):
+        for text in ('{"other": ["a"]}', '{"mcpServers": { }}', '{}'):
+            path = save(self.root / ".mcp.json", text)
+            self.generate("--apply", platform="claude")
+            data = json.loads(path.read_bytes())
+            self.assertIn("aeo", data["mcpServers"])
+            if "other" in text:
+                self.assertEqual(data["other"], ["a"])
+
+    def test_toml_merge_retains_comments_dates_and_nested_tables(self):
+        original = (b'# local\r\ndate = 2025-01-01\r\n[mcp_servers."other.server"]\r\n'
+                    b'command = "existing"\r\n[mcp_servers."other.server".env]\r\nMODE = "test"')
+        for platform in ("grok", "codex"):
+            with self.subTest(platform=platform):
+                path = save(self.root / CONFIGS[platform], original)
+                self.generate("--apply", platform=platform)
+                after = path.read_bytes()
+                self.assertTrue(after.startswith(original))
+                data = tomllib.loads(after.decode())
+                self.assertEqual(data["mcp_servers"].pop("aeo"), STDIO)
+                self.assertEqual(data, tomllib.loads(original.decode()))
+                self.generate("--apply", platform=platform)
+                self.assertEqual(path.read_bytes(), after)
+
+    def test_toml_inline_and_dotted_tables(self):
+        for source in ('mcp_servers = {} # kept',
+                       'mcp_servers = { old = {command="a}b", args=["x"]} } # kept',
+                       'mcp_servers.old.command = "legacy" # kept'):
+            with self.subTest(source=source):
+                path = save(self.root / ".grok/config.toml", source)
+                self.generate("--apply", platform="grok")
+                text = path.read_bytes().decode()
+                self.assertIn("# kept", text)
+                result = tomllib.loads(text)
+                self.assertEqual(result["mcp_servers"].pop("aeo"), STDIO)
+                self.assertEqual(result, tomllib.loads(source))
+
+    def test_same_name_conflict_prevents_entire_batch(self):
+        for platform, rel in CONFIGS.items():
+            with self.subTest(platform=platform):
+                self.root = self.base / platform
+                save(self.root / rel, 'mcp_servers.aeo.command = "local"'
+                     if rel.endswith(".toml") else '{"mcpServers":{"aeo":{"command":"local"}}}')
+                before = snapshot(self.root)
+                self.assertIn("conflict", self.generate("--apply", expected=1))
+                self.assertEqual(snapshot(self.root), before)
+
+    def test_compatible_external_settings_preserved(self):
+        path = save(self.root / ".codex/config.toml",
+                    '[mcp_servers.aeo]\ncommand = "parapro-aeo-mcp"\nenabled = false')
+        before = path.read_bytes()
+        self.generate("--apply")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_invalid_inputs_are_never_replaced(self):
+        for source in ("", "{", "[]", '{"mcpServers":[]}', '{"a":1,"a":2}', '{"a":NaN}', b"\xff"):
+            with self.subTest(source=source):
+                path = save(self.root / ".cursor/mcp.json", source)
+                before = path.read_bytes()
+                self.generate("--apply", expected=1)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertFalse((self.root / ".mcp.json").exists())
+        for source in ("[unfinished", "mcp_servers = 1", "a=1\na=2"):
+            path = save(self.root / ".grok/config.toml", source)
+            self.generate("--apply", platform="grok", expected=1)
+            self.assertEqual(path.read_bytes().decode(), source)
+
+    def test_replace_failure_keeps_original_and_cleans_temp(self):
+        path = save(self.root / ".mcp.json", "{}")
+        real_replace = os.replace
+
+        def fail_primary(src, dest):
+            if Path(dest) == path:
+                raise PermissionError()
+            return real_replace(src, dest)
+
+        with patch.object(os, "replace", side_effect=fail_primary) as replace:
+            self.generate("--apply", expected=1)
+        src, dest = replace.call_args.args
+        self.assertEqual(Path(src).parent, path.parent)
+        self.assertEqual(dest, path)
+        self.assertEqual(list(self.root.iterdir()), [path])
+        self.assertEqual(path.read_bytes(), b"{}")
+
+        # Atomic backup failure preserves pre-existing .aeo-bak intact
+        bak = path.with_name("mcp.json.aeo-bak")
+        bak.write_bytes(b'{"prior_backup":true}')
+        with patch.object(os, "replace", side_effect=PermissionError()):
+            self.generate("--apply", expected=1)
+        self.assertEqual(bak.read_bytes(), b'{"prior_backup":true}')
+        self.assertEqual(path.read_bytes(), b"{}")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".mcp.json", "mcp.json.aeo-bak"])
+
+    def test_concurrent_edit_detected_before_replace(self):
+        path = save(self.root / ".mcp.json", "{}")
+        change, = setup.config_plan(self.root, ["claude"], False)
+        save(path, '{"new":true}')
+        with self.assertRaises(setup.Problem):
+            change.write()
+        self.assertEqual(path.read_bytes(), b'{"new":true}')
+
+
+class Skills(InstallerCase):
+    def test_preview_is_read_only_even_for_new_project(self):
+        before = snapshot(self.base)
+        self.assertIn("DRY RUN", self.install())
+        self.install("--dry-run")
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_native_skill_dirs_and_support_files(self):
+        save(self.manifest.parent / "references/data.bin", b"\x00\xff")
+        for platform, rel in SKILLS.items():
+            with self.subTest(platform=platform):
+                self.root = self.base / platform
+                self.install("--apply", platform=platform)
+                dest = self.root / rel / "aeo-test"
+                self.assertEqual((dest / "SKILL.md").read_bytes(), self.manifest.read_bytes())
+                self.assertEqual((dest / "references/data.bin").read_bytes(), b"\x00\xff")
+                self.assertEqual(len(list(self.root.rglob("SKILL.md"))), 1)
+                self.doctor()
+
+    def test_all_deduplicates_and_reinstall_is_noop(self):
+        self.install("--apply", source=self.pack)
+        self.assertEqual(len(list(self.root.rglob("SKILL.md"))), 3)
+        before = snapshot(self.root)
+        with patch.object(os, "replace") as replace:
+            self.install("--apply", source=self.manifest.parent)
+            replace.assert_not_called()
+        self.assertEqual(before, snapshot(self.root))
+
+    def test_edited_file_cancels_whole_copy(self):
+        save(self.root / ".agents/skills/aeo-test/SKILL.md", "edited")
+        before = snapshot(self.root)
+        self.assertIn("conflict", self.install("--apply", expected=1))
+        self.assertEqual(before, snapshot(self.root))
+
+    def test_empty_missing_or_incomplete_source(self):
+        self.install("--apply", source=self.base / "missing", expected=1)
+        empty = self.base / "empty"
+        empty.mkdir()
+        self.install("--apply", source=empty, expected=1)
+        (self.src / "incomplete").mkdir()
+        self.install("--apply", expected=1)
+        self.assertFalse(self.root.exists())
+
+    def test_bad_frontmatter_rejected_by_install_and_doctor(self):
+        dest = self.root / ".agents/skills/aeo-test/SKILL.md"
+        for raw in (b"\xff", "no yaml", MANIFEST.replace("---\n\n", ""),
+                    MANIFEST.replace("aeo-test", "wrong"), MANIFEST.replace("name:", "Name:"),
+                    MANIFEST.replace("description:", "description: first\ndescription:"),
+                    MANIFEST.replace('fixtures."', "fixtures."), MANIFEST.replace("description:", "other:"),
+                    MANIFEST.replace('"Review: local fixtures."', "null"),
+                    MANIFEST.replace('"Review: local fixtures."', "null # placeholder"),
+                    MANIFEST.replace('"Review: local fixtures."', "|\n    first\n  second"),
+                    MANIFEST + "\x00",
+                    MANIFEST.replace('"Review: local fixtures."', '""'),
+                    MANIFEST.replace('"Review: local fixtures."', "a" * 1025),
+                    MANIFEST.split("#")[0]):
+            with self.subTest(raw=str(raw)[:60]):
+                save(self.manifest, raw)
+                self.install("--apply", expected=1)
+                self.assertFalse((self.root / ".claude").exists())
+                save(dest, raw)
+                self.doctor(expected=1)
+
+    def test_yaml_subset(self):
+        for value in ("'Check ''all'' pages'", "Simple title", ">-\n  Check\n  local pages",
+                      "|\n  Inspect: screenshots"):
+            save(self.manifest, MANIFEST.replace('"Review: local fixtures."', value))
+            self.install()
+
+    def test_linked_destination_rejected(self):
+        self.root.mkdir()
+        dest = self.root / ".agents"
+        with patch.object(Path, "is_junction", lambda p: p == dest):
+            self.install("--apply", expected=1)
+            self.generate("--apply", expected=1)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_source_link_rejected(self):
+        with patch.object(Path, "is_symlink", lambda p: p == self.manifest):
+            self.install("--apply", expected=1)
+        self.assertFalse(self.root.exists())
+
+    def test_skill_write_failure_removes_staging_file(self):
+        with patch.object(os, "replace", side_effect=PermissionError()):
+            self.install("--apply", expected=1)
+        self.assertFalse(any(p.is_file() for p in self.root.rglob("*")))
+        self.assertEqual(self.manifest.read_bytes(), MANIFEST.encode())
+
+
+class Diagnostics(InstallerCase):
+    def test_missing_or_empty_project(self):
+        self.doctor(expected=1)
+        self.assertFalse(self.root.exists())
+        self.root.mkdir()
+        self.assertIn("no supported", self.doctor(expected=1))
+        capture = save(self.base / "capture.json", '{"tools":[]}')
+        self.assertIn("no supported", self.doctor("--tools-list", capture, expected=1))
+
+    def test_collects_independent_errors_read_only(self):
+        for rel in CONFIGS.values():
+            save(self.root / rel, "[bad" if rel.endswith(".toml") else "{bad")
+        save(self.root / ".cursor/skills/aeo-test/SKILL.md", "missing header")
+        (self.root / ".grok/skills/broken").mkdir(parents=True)
+        before = snapshot(self.root)
+        output = self.doctor(expected=1)
+        self.assertEqual(output.count("invalid TOML"), 2)
+        self.assertEqual(output.count("invalid JSON"), 3)
+        self.assertIn("missing YAML", output)
+        self.assertIn("missing SKILL.md", output)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_invalid_structure_or_command(self):
+        for value in ({"mcp_servers": {}}, {"mcpServers": []},
+                      {"mcpServers": {"other": 1}}, {"mcpServers": {"other": {}}},
+                      {"mcpServers": {"aeo": {"command": "unexpected"}}},
+                      {"mcpServers": {"other": {"args": "oops", "command": "other"}}}):
+            with self.subTest(data=value):
+                save(self.root / ".mcp.json", json.dumps(value))
+                self.doctor(expected=1)
+
+    def test_tool_names_in_json_toml_and_settings(self):
+        self.generate("--apply")
+        for key in ("tools", "enabledTools", "disabledTools", "enabled_tools", "disabled_tools"):
+            for name in ("", "dot.name", "has spaces", "bad/name", "ü", "A" * 65, "end\n"):
+                with self.subTest(key=key, name=name):
+                    names = {name: {"eager": True}} if key == "tools" else [name]
+                    save(self.root / CONFIGS["antigravity"],
+                         json.dumps({"mcpServers": {"aeo": {**STDIO, key: names}}}))
+                    self.assertIn("unsafe tool", self.doctor(expected=1))
+        for name in ("A-b_012", "a" * 56):
+            save(self.root / CONFIGS["antigravity"], json.dumps(
+                {"mcpServers": {"aeo": {**STDIO, "enabledTools": [name]}}}))
+            self.doctor()
+        path = self.root / CONFIGS["codex"]
+        save(path, path.read_bytes() + b'enabled_tools = ["x.y"]\n')
+        self.assertIn("unsafe tool", self.doctor(expected=1))
+
+    def test_raw_and_qualified_length_limits(self):
+        self.assertTrue(setup.safe_tool("X" * 64))
+        self.assertFalse(setup.safe_tool("X" * 65))
+        self.assertTrue(setup.safe_tool("X" * 56, "aeo"))
+        self.assertFalse(setup.safe_tool("X" * 57, "aeo"))
+
+    def test_skill_tool_examples(self):
+        for tool in ("aeo_lint_html", "aeo.lint", "x" * 57):
+            block = json.dumps({"name": tool, "arguments": {}})
+            save(self.manifest, MANIFEST + "```json\n" + block + "\n```\n")
+            save(self.root / ".agents/skills/aeo-test/SKILL.md", self.manifest.read_bytes())
+            if tool == "aeo_lint_html":
+                self.doctor()
+                self.install()
+            else:
+                self.assertIn("unsafe tool", self.doctor(expected=1))
+                self.install("--apply", expected=1)
+
+    def test_toml_comment_and_nonsecret_numeric_limit(self):
+        path = save(self.root / ".codex/config.toml", 'max_tokens = 500\n')
+        self.doctor()
+        marker = "legacy-retired-example.invalid"
+        save(path, "# password=" + marker)
+        output = self.doctor(expected=1)
+        self.assertIn("possible literal secret", output)
+        self.assertNotIn(marker, output)
+
+    def test_saved_tools_list(self):
+        self.generate("--apply")
+        file = self.base / "response.json"
+        for payload in ({"tools": [{"name": "aeo_lint_html"}]},
+                        {"result": {"tools": [{"name": "aeo_check_brand_claims"}]}}):
+            save(file, json.dumps(payload))
+            self.doctor("--tools-list", file)
+        for payload in ({}, {"tools": [None]}, {"tools": [{}]},
+                        {"tools": [{"name": "dot.tool"}]}, {"tools": [{"name": "a" * 57}]}):
+            save(file, json.dumps(payload))
+            self.doctor("--tools-list", file, expected=1)
+
+    def test_secret_findings_and_errors_never_echo_values(self):
+        marker = "legacy-retired-example.invalid"
+        for fields in ({"env": {"SERVICE_API_KEY": marker}},
+                       {"env": {"clientSecret": marker}},
+                       {"headers": {"Authorization": "Bearer " + marker}},
+                       {"args": ["--token", marker]}, {"args": ["--password=" + marker]},
+                       {"args": ["--api-key=" + marker]},
+                       {"url": "https://example.invalid/service?access_token=" + marker},
+                       {"url": "https://demo:" + marker + "@example.invalid/"}):
+            with self.subTest(field=list(fields)):
+                save(self.root / ".mcp.json", json.dumps({"mcpServers": {
+                    "other": {"command": "run", **fields}}}))
+                out = self.doctor(expected=1)
+                self.assertIn("possible literal secret", out)
+                self.assertNotIn(marker, out)
+                self.assertNotIn(marker, self.generate())
+        save(self.root / ".mcp.json", '{"mcpServers":{' + marker)
+        self.assertNotIn(marker, self.doctor(expected=1))
+        self.assertNotIn(marker, self.generate("--apply", expected=1))
+
+    def test_toml_nested_and_inline_secrets(self):
+        marker = "legacy-retired-example.invalid"
+        for rel in (".grok/config.toml", ".codex/config.toml"):
+            save(self.root / rel, '[mcp_servers.other]\ncommand="run"\n'
+                 f'env = {{SERVICE_TOKEN = "{marker}"}}\n')
+        output = self.doctor(expected=1)
+        self.assertEqual(output.count("possible literal secret"), 2)
+        self.assertNotIn(marker, output)
+
+    def test_placeholder_references_are_not_literals(self):
+        cursor = {"mcpServers": {"other": {"command": "local",
+                  "env": {"SERVICE_API_KEY": "$" + "{env:SERVICE_API_KEY}"}}}}
+        save(self.root / ".cursor/mcp.json", json.dumps(cursor))
+        save(self.root / ".grok/config.toml", '[mcp_servers.remote]\n'
+             'url = "https://example.invalid/"\nheaders = {Authorization="Bearer $' + '{TOKEN}"}')
+        save(self.root / ".codex/config.toml", '[mcp_servers.remote]\n'
+             'url="https://example.invalid/"\nbearer_token_env_var="SERVICE_TOKEN"')
+        self.doctor()
+
+    def test_subprocess_end_to_end(self):
+        for command in (["generate", "--platform", "all", "--project-dir", self.root, "--apply"],
+                        ["install-skills", "--platform", "all", "--skills-src", self.src,
+                         "--target-dir", self.root, "--apply"], ["doctor", "--project-dir", self.root]):
+            run = subprocess.run([sys.executable, "-B", HERE / "aeo_universal_setup.py", *command],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("8 files checked, 0 errors", run.stdout)
+
+    def test_utf8_bom_configs_and_inline_toml_comment_secret(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / ".mcp.json").write_bytes(
+            b'\xef\xbb\xbf{"mcpServers": {"other": {"command": "tool", "args": []}}}\n'
+        )
+        (self.root / ".grok").mkdir(parents=True, exist_ok=True)
+        (self.root / ".grok/config.toml").write_bytes(
+            b'\xef\xbb\xbf[mcp_servers.other]\ncommand = "tool"\nargs = []\n'
+        )
+        self.generate("--platform", "claude", "--apply")
+        self.generate("--platform", "grok", "--apply")
+        self.doctor()
+        marker = "ghp_1234567890abcdef1234567890"
+        save(
+            self.root / ".grok/config.toml",
+            f'[mcp_servers.aeo]\ncommand = "parapro-aeo-mcp" # {marker}\nargs = []\n',
+        )
+        out = self.doctor(expected=1)
+        self.assertIn("possible literal secret", out)
+        self.assertNotIn(marker, out)
+
+    def test_hardening_backup_and_secret_regressions(self):
+        # --command abs path, PATH warning, and Next steps
+        abs_cmd = os.path.abspath(str(self.base / "parapro-aeo-mcp"))
+        with patch.object(setup.shutil, "which", return_value=None):
+            out = self.generate("--platform", "claude", "--command", abs_cmd, "--apply")
+            self.assertIn("Next:", out)
+            self.assertIn("WARN", out)
+            doc = self.doctor()
+            self.assertIn("WARN", doc)
+
+        # Backup created atomically on merge of existing config
+        existing_cfg = self.root / ".cursor/mcp.json"
+        save(existing_cfg, '{"mcpServers":{"other":{"command":"tool","args":[]}}}\n')
+        out_merge = self.generate("--platform", "cursor", "--apply")
+        bak = existing_cfg.with_name("mcp.json.aeo-bak")
+        self.assertTrue(bak.is_file())
+        self.assertIn("backup", out_merge)
+        self.assertEqual(bak.read_bytes(), b'{"mcpServers":{"other":{"command":"tool","args":[]}}}\n')
+
+        # Doctor collects linked skill error AND earlier config secret error together
+        save(self.root / ".mcp.json", json.dumps({"mcpServers": {"other": {"command": "run", "env": {"OPENAI_API_KEY_2": "plainvalue"}}}}))
+        bad_skill_dir = self.root / ".claude/skills/linked-skill"
+        bad_skill_dir.mkdir(parents=True, exist_ok=True)
+        with patch.object(Path, "is_symlink", lambda p: p == bad_skill_dir):
+            out_doc = self.doctor(expected=1)
+        self.assertIn("possible literal secret", out_doc)
+        self.assertIn("refusing linked path", out_doc)
+        self.assertIn("doctor:", out_doc)
+
+        # Foreign skill with nested YAML metadata downgraded to NOTE (exit 0)
+        self.root = self.base / "foreign-proj"
+        save(
+            self.root / ".claude/skills/third-party/SKILL.md",
+            "---\nname: third-party\ndescription: Custom skill\nmetadata:\n  owner: team\n---\n\n# Body\n",
+        )
+        out_foreign = self.doctor()
+        self.assertIn("NOTE", out_foreign)
+        self.assertIn("0 errors", out_foreign)
+
+        # Context-aware secret screening (--pass, --auth, AUTH, DB -p, $ummer2026, suffixed keys)
+        for spec in (
+            {"env": {"password": "$ummer2026"}},
+            {"env": {"TOKEN_PROD": "val123"}},
+            {"env": {"SECRET_VALUE": "val456"}},
+            {"env": {"AUTH": "literal-auth"}},
+            {"args": ["--pass", "literal-pass"]},
+            {"args": ["--auth", "literal-auth"]},
+            {"args": ["mysql", "-u", "root", "-p", "hunter2"]},
+        ):
+            self.assertTrue(setup.secret(spec), f"expected secret hit for {spec}")
+        for safe_spec in (
+            {"args": ["server", "-p", "8080"]},
+            {"args": ["server", "-p", "production"]},
+            {"args": ["mysql", "-u", "root", "-p", "$DB_PASS"]},
+            {"env": {"AUTH": "${AUTH}"}},
+            {"env": {"AUTHOR": "Jane Doe"}},
+        ):
+            self.assertFalse(setup.secret(safe_spec), f"unexpected false positive for {safe_spec}")
+
+        # __pycache__ and dot-files inside skill directory skipped on copy
+        self.root = self.base / "clean-copy"
+        save(self.src / "aeo-test/__pycache__/x.pyc", b"\x00\x01")
+        save(self.src / "aeo-test/.env", "SECRET=1")
+        self.install("--platform", "claude", "--apply")
+        copied = [p.name for p in (self.root / ".claude/skills/aeo-test").rglob("*")]
+        self.assertNotIn("x.pyc", copied)
+        self.assertNotIn(".env", copied)
+
+        # Real 6 core + 5 setup skills install cleanly (38 files checked)
+        core_skills = HERE.parent / "open-aeo-skills/skills"
+        setup_skills = HERE.parent / "open-aeo-setup-automation/skills"
+        if core_skills.is_dir() and setup_skills.is_dir():
+            self.root = self.base / "full-suite"
+            self.generate("--apply")
+            self.install("--apply", source=core_skills)
+            self.install("--apply", source=setup_skills)
+            out_full = self.doctor()
+            self.assertIn("38 files checked, 0 errors", out_full)
+
+
+if __name__ == "__main__":
+    unittest.main()

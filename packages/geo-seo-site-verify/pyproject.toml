@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parapro-aeo-setup"
+version = "0.1.0"
+description = "Public HTTPS site, robots.txt, sitemap, llms.txt, SSR, and DNS trust diagnostics for AEO setup"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ParaProServices/geo-seo-kit"
+Repository = "https://github.com/ParaProServices/geo-seo-kit"
+Issues = "https://github.com/ParaProServices/geo-seo-kit/issues"
+
+[project.scripts]
+geo-seo-site-verify = "aeo_site_setup_verifier:main"
+aeo-site-verify = "aeo_site_setup_verifier:main"
+
+[tool.setuptools]
+py-modules = ["aeo_site_setup_verifier"]
+packages = ["parapro_aeo_setup_skills"]
+
+[tool.setuptools.package-dir]
+parapro_aeo_setup_skills = "skills"
+
+[tool.setuptools.package-data]
+parapro_aeo_setup_skills = ["setup-*/SKILL.md"]

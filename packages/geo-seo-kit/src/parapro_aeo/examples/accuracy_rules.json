@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "brands": {
+    "atlas": {
+      "alias": "atlas",
+      "sources": ["https://atlas.invalid/guide"],
+      "primary_sources": [],
+      "rules": ["delivery"]
+    }
+  },
+  "rules": {
+    "delivery": {
+      "pattern": "\\bguarantees? delivery\\b",
+      "severity": "HIGH_ENTITY_DRIFT"
+    }
+  }
+}

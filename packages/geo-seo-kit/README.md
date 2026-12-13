@@ -1,0 +1,165 @@
+# parapro-aeo-kit
+
+Check what a reader can extract from a page, compare published claims with an approved profile, and track how often saved answers cite your work. The CLI runs on Python 3.12+ with **zero runtime dependencies**.
+
+The examples use fictional sites under `.invalid`. They run offline and make no claims about a real business. The kit works with answers you supply. It never queries an answer engine or sends outreach.
+
+## Quickstart
+
+Install from PyPI (or from a local checkout with `python -m pip install --no-deps .`). On machines whose default Python is older than 3.12, install with `uv tool install --python 3.12 parapro-aeo-kit`. Do not install an unrelated package named `aeo-kit`.
+
+```sh
+pip install parapro-aeo-kit
+aeo-kit --version
+aeo-kit examples demo && cd demo
+aeo-kit lint --html-file offline/guide.html --url https://atlas.invalid/guide --config brand_profile.json --fail-on-error
+aeo-kit claims --config brand_profile.json --brand atlas offline/guide.html
+aeo-kit accuracy --rules accuracy_rules.json --input answers.json --fail-on-error
+aeo-kit freshness --sources sources.json --offline-dir offline --check
+```
+
+The guide should have zero lint findings. Accuracy should report one supported citation. The freshness check previews a baseline without saving files. The URL passed with `--html-file` supplies a canonical reference only.
+
+For an isolated install from a source checkout, use `pipx install .` or `uvx --from . aeo-kit --help`. To run directly from a checkout without installation, run `PYTHONPATH=src python -m parapro_aeo --help` in a POSIX shell (in PowerShell: `$env:PYTHONPATH = "src"; python -m parapro_aeo --help`).
+
+### Record two weeks of observations
+
+In the `demo` directory (with no existing `state.json`), these commands write a local ledger and two reports.
+
+```sh
+aeo-kit tracker --config brand_profile.json init --prompts prompts.json
+aeo-kit tracker --config brand_profile.json import-targets targets.json
+aeo-kit tracker --config brand_profile.json record-run runs.json
+aeo-kit tracker --config brand_profile.json report --json-out weekly.json --md-out weekly.md
+aeo-kit sov --config brand_profile.json --md-out voice.md --csv-out voice.csv
+aeo-kit accuracy --rules accuracy_rules.json --config brand_profile.json --state state.json
+```
+
+The second week moves from **unmentioned** to **cited**. The demo engine's direct citation rate rises from 0% to 100%. The other engine has no observations, so its rates are blank in CSV. One run per week illustrates the calculation only.
+
+## Auditing localhost or staging
+
+Online commands (`lint --url`, `claims https://...`, `freshness` without `--offline-dir`) accept only public HTTP(S) hostnames on standard ports (`80`/`443`) to prevent SSRF against local or internal services. To audit a dev or staging server (for example `http://localhost:3000/`), save the HTML and optional `robots.txt` locally first and pass your intended public canonical URL with `--url`:
+
+```sh
+curl -sS http://localhost:3000/guide -o page.html
+curl -sS http://localhost:3000/robots.txt -o robots.txt
+aeo-kit lint --html-file page.html --robots-file robots.txt --url https://atlas.invalid/guide --config brand_profile.json
+```
+
+On Windows PowerShell 5.1, avoid `>` (which writes UTF-16LE) and use `curl.exe -sS URL -o page.html` or `Out-File -Encoding utf8`.
+
+## Capturing answers
+
+The kit never calls answer-engine APIs. Save each captured answer as plain UTF-8 text (for example `chatgpt-w01.txt`, `perplexity-w01.txt`, `aio-w01.txt`) and use `aeo-kit tracker capture` to build a validated run row:
+
+```sh
+aeo-kit tracker --config brand_profile.json --state state.json capture \
+  --prompt-id packing --engine demo --answer-file chatgpt-w01.txt \
+  --cited-url https://atlas.invalid/guide --not-recommended --out week1-run.json
+aeo-kit tracker --config brand_profile.json --state state.json record-run week1-run.json
+```
+
+Add `--record` to write the captured row directly into `state.json` in one step.
+
+**Boolean decision rules:**
+- `brand_mentioned`: derived automatically from the brand's `canonical_name` or domain in `brand_profile.json`.
+- `brand_recommended`: required explicit flag (`--recommended` or `--not-recommended`). Set `--recommended` only when the answer affirmatively endorses or suggests using the brand (not merely lists or defines it); requires `brand_mentioned` to be true.
+- `brand_cited_directly` and `newly_placed_url_cited`: derived automatically by `record-run` from `cited_urls` and live placements in `state.json`.
+
+## Commands and inputs
+
+| Command | What to supply | What it checks |
+| --- | --- | --- |
+| `lint` | `--html-file` (with optional `--robots-file`), repeatable `--url`, or a UTF-8 `--urls-file` | Titles, descriptions, social cards, headings, answer blocks, canonical links, robots controls, JSON-LD and paired language routes |
+| `claims` | `--config`, `--brand` and one or more files or URLs | Text, markup, metadata, JSON-LD, operator identity, scope, launch status and disallowed claims |
+| `tracker` | `--config`, optional `--state`, then `init`, `import-targets`, `capture`, `record-run` or `report` | Prompt identity, weekly uniqueness, placement chronology and citation evidence |
+| `sov` | `--config` and the tracker ledger | Observed mention, recommendation, direct and live-placement rates by UTC week and engine |
+| `accuracy` | `--rules` plus `--input` JSON/JSONL or `--state` with `--config` | Configured contradictions, missing citations, omissions and reviewed URL matches |
+| `freshness` | `--sources` and optionally `--offline-dir` | Changes in scoped content, headers, source configuration or registry membership |
+| `cwv` | Local mobile Lighthouse JSON and `--template home\|research\|faq\|es`, optionally `--baseline`, `--interaction` or `--budgets` | Lab budgets for LCP, INP, CLS, TTFB and decoded HTML bytes. Exit 1 when a budget fails or INP is unknown |
+| `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
+
+Direct aliases are `aeo-lint`, `aeo-claims`, `aeo-tracker` and `aeo-freshness`. Each command accepts `--help`.
+
+### Configure your own checks
+
+1. Copy [the brand profile](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/examples/brand_profile.json). Use lowercase domain keys and a unique lowercase `id` starting with a letter. Use letters, digits and underscores in IDs. Set `canonical_name` and, for claims, `operator.name`. Tracker and share of voice require an `engines` list. Put IDs in prompts and accuracy rules.
+2. Add literal `forbidden_mischaracterizations` or Python regular expressions in `forbidden_patterns`. Launch status defaults to `live`. Other accepted values are `preview`, `prelaunch` and `prelaunch_pilot`. Optional operator keys include `filing_number`, `publisher_id`, `name_pattern` and `identifier_pattern`. Brand entries can limit `allowed_areas` and reject `excluded_hosts`, `excluded_identities` or `excluded_ids` in sameAs fields.
+3. For lint, set `restricted_terms` for redaction and `lint_rules` for claim detection. Each rule needs a code and pattern. Optional `brand` and `scope_pattern` limit applicability. Set `allow_comparison` to true to exempt explicitly labeled comparisons. The optional `language_pair` array defaults to `["en", "es"]`. Use two lowercase language codes. The first represents unprefixed routes and x-default. Online lint retrieves robots.txt once per final origin (offline lint accepts `--robots-file`). Static checks do not execute JavaScript.
+4. Copy [the accuracy rules](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/examples/accuracy_rules.json). Each brand has an alias expression, approved first-party `sources`, optional `primary_sources`, optional `"held": true`, and rule IDs. Use noncapturing groups in aliases. Rules use `pattern` and a severity of `CRITICAL_LEGAL_RISK`, `HIGH_ENTITY_DRIFT` or `MEDIUM_UNSUPPORTED`. A `sentence_scope` expression enables comparison-aware checks across a sentence. A `requires_hold` rule applies only to brands marked `"held": true` (or targets with `launch_gate: "hold_until_public_launch"` in `--state`). The reserved rule ID `retired_active` requires top-level `retired_label_sha256` (64 lowercase hex chars). Supply trusted, reviewed regexes only.
+5. Copy [the source registry](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/examples/sources.json). Each source needs a unique lowercase ID, descriptive title, direct HTTPS URL and scope. For `main`, provide a required text marker. The digest includes ordered main text, link destinations and frame URLs. For `pdf`, the digest covers the complete file. For `zip_csv`, supply a CSV member name, header prefixes in `headers` and a byte-level `row_pattern` matching exactly one row. A selected row with a slash-letter footnote also requires a unique matching note.
+
+For online checks, replace synthetic URLs with public sources you have reviewed. Omit `--offline-dir` to fetch registry entries. Local fixtures use the ID plus `.html`, `.pdf` or `.zip`. Keep online and offline ledgers separate (`--ledger`).
+
+## Lint finding codes
+
+| Code | Severity | Meaning | How to fix |
+| --- | --- | --- | --- |
+| `input.parse` | error | HTML or input could not be parsed (e.g. >200 nesting depth) | Inspect the exception detail in the message and fix malformed HTML |
+| `V02.fetch` / `V02.status` / `V02.content_type` | error | Transport failure, non-200 HTTP status, or non-HTML response | Verify URL is live, public, and returns HTTP 200 `text/html` |
+| `V02.redirect` | warning | Page redirected one or more times | Link directly to the canonical final URL |
+| `V02.noindex` / `V02.nosnippet` | error | `noindex`/`none` or `nosnippet`/`max-snippet:0` blocks indexing or snippets | Remove blocking meta or `X-Robots-Tag` directives on public pages |
+| `V02.image_preview` | warning | Missing or conflicting `max-image-preview:large` | Add `<meta name="robots" content="max-image-preview:large">` |
+| `V02.canonical_missing` / `V02.canonical` | warning / error | Missing, duplicate, or mismatched `<link rel="canonical">` | Emit one canonical URL matching the final page URL |
+| `V02.canonical_unverified` | info | Offline file audited without `--url` | Pass `--url https://...` to verify canonical alignment |
+| `V02.data_nosnippet` | warning | `data-nosnippet` attribute hides text from snippets | Confirm hidden spans do not contain core answers |
+| `V02.description_missing` / `V02.description_length` | warning | Missing description or length outside the 120–160 character target | Write a concise, page-specific meta description |
+| `V02.og_*_missing` / `V02.twitter_*_missing` | warning | Missing or blank social preview metadata | Supply title, description, image and URL for Open Graph and the card type, title and description for Twitter |
+| `V03.restricted` / `V03.<code>` | error | Restricted term or configured `lint_rules` claim detected | Remove or qualify the flagged claim in copy, metadata, or JSON-LD |
+| `V05.title_missing` / `V05.title_length` | error / warning | Missing title or title outside 20–65 characters | Provide one `<title>` of 20–65 characters |
+| `V05.h1` / `V05.multiple_h1` | error / warning | Missing or multiple main `<h1>` elements | Render exactly one non-empty `<h1>` in `<main>` |
+| `V05.snippet` | warning | Opening 200 characters lack a clear sentence or >=12 words | Place a substantive lead sentence at the top of `<main>` |
+| `V05.ssr` | error / warning | Fewer than 35 (error) or 150 (warning) SSR main words | Server-render core copy instead of client-only hydration |
+| `V05.structure` / `V05.headings` / `V05.capsules` | warning | Missing lists/tables, missing H2/H3, or H2/H3 next block outside 35–75 words | Add scannable lists/tables and direct 35–75 word answers under each H2/H3 |
+| `V05.heading_scope` | info | Full-document heading count differs from visible `<main>` | Verify important headings are inside visible `<main>` |
+| `V05.jsonld_*` / `V05.type_*` / `V05.schema_domain` | error / warning | Missing/invalid JSON-LD, unknown Schema.org `@type`, or out-of-domain property | Fix JSON syntax and use valid Schema.org types and property domains |
+| `V11.*` | error / warning | Bilingual `language_pair` mismatch (`lang`, `hreflang`, `inLanguage`, headings, redirect) | Align reciprocal `hreflang` (including `x-default`), `inLanguage`, and structure |
+| `V12.*` | warning / info | Robots policy unavailable/invalid, rule tie, search/user block, or mixed crawler policy | Review `/robots.txt` rules for search vs training crawlers |
+
+### Evidence and reporting
+
+- [The tracker schema](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/src/parapro_aeo/schema.json) defines saved state. Imports accept a single object, an array or the matching state key around an array. Tracker derives direct and newly placed citation flags. Use `import-targets --replace` or `record-run --replace` to correct an existing target or week. Each prompt and engine has one observation per Monday-based UTC week. A missing preceding week resets the transition baseline.
+- Comparison keys ignore URL fragments, common tracking parameters and trailing slashes. Other query parameters and path case matter. The share-of-voice report counts a third-party domain once per answer and excludes all configured first-party domains. A repeated live placement still counts. Rates use observed answers as denominators.
+- [Answer captures](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/examples/answers.json) can include `brand`, `answer`, `cited_urls`, `engine`, `prompt_id` and `run_date_utc`. When scoring a ledger, a prompt supplies the brand. Blank answers are skipped. A matching URL alone cannot establish that a source supports a sentence. Review flagged text and any consequential claim against the source.
+- Report commands print JSON by default. Use `--json-out` and `--md-out` to write files instead. Tracker reports and share of voice also accept `--csv-out`. Create parent directories first and keep inputs separate from outputs.
+- Freshness prints JSON and saves `source_ledger.json` plus `source_ledger.md` unless you pass `--check`. Set `--json-out` / `--ledger` to choose the ledger used for both reading and writing. An unsuccessful capture leaves the last good files intact. A changed digest calls for review. It cannot establish a new publication date.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Completed. Lint and accuracy report findings without failing by default. |
+| 1 | Claims findings, failed freshness capture, or `--fail-on-error` triggered by lint errors or accuracy findings and unsupported mentions |
+| 2 | Usage, configuration, validation or file error, including unreadable claim inputs |
+
+## Architecture
+
+```text
+                        aeo-kit / python -m parapro_aeo
+                                     |
+             +-----------------------+----------------------+
+             |                       |                      |
+       lint + claims          tracker -> state.json     freshness
+       HTML and profile              |               registry + ledger
+             |                sov + accuracy                |
+             |                answers + rules               |
+             +-----------------------+----------------------+
+                                     |
+                       JSON / Markdown / optional CSV
+```
+
+Only online lint, claims and freshness share the bounded HTTP transport. Report files use same-directory staging and atomic replacement. See [SECURITY.md](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/SECURITY.md) for operating limits.
+
+## Continuous integration
+
+The [full example workflow](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/.github/workflows/aeo-ci-example.yml) installs the package and checks every command. To add an offline check to an existing job after checkout and Python setup, use this step.
+
+```yaml
+- name: Check static content
+  env:
+    PYTHONPATH: src
+  run: |
+    python -m unittest discover -s tests -v
+    python -m parapro_aeo lint --html-file examples/offline/guide.html --fail-on-error
+```
+
+See [CONTRIBUTING.md](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/CONTRIBUTING.md) for local testing and [CITATION.cff](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/CITATION.cff) for citation metadata. The code uses the [MIT License](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/LICENSE) and the embedded Schema.org vocabulary subset uses Creative Commons Attribution-ShareAlike 3.0 ([NOTICE](https://github.com/ParaProServices/geo-seo-kit/blob/v0.1.0/NOTICE)), declared as `MIT AND CC-BY-SA-3.0`.

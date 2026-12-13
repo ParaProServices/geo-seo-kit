@@ -1,0 +1,15 @@
+The project code is released under the MIT License.
+
+The Schema.org class names and property domain sets in
+src/parapro_aeo/vocabulary.py are derived from the Schema.org vocabulary.
+The Schema.org sponsors license the schema under Creative Commons
+Attribution-ShareAlike 3.0. That license applies to this vocabulary subset.
+
+Source        https://schema.org/version/latest/schemaorg-current-https.jsonld
+Terms         https://schema.org/docs/terms.html
+License       https://creativecommons.org/licenses/by-sa/3.0/
+SHA-256       0a4b8c4c910fc831ec8695196510973390906a5ee34dc6b862dfec4d21a12f74
+
+The subset retains class names, the SoftwareApplication hierarchy and
+the transitive class domains of areaServed and logo. Descriptions and
+other properties are omitted. Names are stored without namespace prefixes.

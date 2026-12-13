@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run geo-seo-kit tests
+        working-directory: packages/geo-seo-kit
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s tests -v
+      - name: Run geo-seo-mcp tests
+        working-directory: packages/geo-seo-mcp
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s tests -v
+      - name: Run geo-seo-skills tests
+        working-directory: packages/geo-seo-skills
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s . -v
+      - name: Run geo-seo-setup tests
+        working-directory: packages/geo-seo-setup
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s . -v
+      - name: Run geo-seo-site-verify tests
+        working-directory: packages/geo-seo-site-verify
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s . -v
+      - name: Run geo-seo-cron tests
+        working-directory: packages/geo-seo-cron
+        env:
+          PYTHONPATH: src:../geo-seo-kit/src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s tests -v

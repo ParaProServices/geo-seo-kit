@@ -1,0 +1,108 @@
+# ParaPro AEO weekly monitor
+
+Run a weekly answer engine optimization audit from local evidence (network collection is handled separately by `aeo-kit` and converted via `aeo-cron-collect`). The command compares weekly ISO snapshots, writes a Markdown briefing and JSON snapshot, and signals regressions or pending review through its exit code. It makes no model calls and has no outbound action executor.
+
+See [the architecture guide](ARCHITECTURE.md) for the interactive workflow, scheduler boundary, and approval model.
+
+## Try it
+
+Use Python 3.11 or newer. From the project root, the standard-library runner needs no installation. In PowerShell, run
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m parapro_aeo_langgraph.cli --config examples/run_config.json --out-dir digests
+python -m unittest discover -s tests -v
+```
+
+On a POSIX shell, the test command is `PYTHONPATH=src python -m unittest discover -s tests -v`.
+
+To install the console command in your environment, choose one package variant.
+
+| Variant | Install command | Execution |
+| --- | --- | --- |
+| Base | `python -m pip install .` | No required runtime packages. Uses the sequential runner when LangGraph is absent. |
+| Optional graph | `python -m pip install ".[langgraph]"` | Uses a compiled LangGraph state graph with checkpointed interrupts. |
+
+```text
+aeo-cron-run --config examples/run_config.json --out-dir digests
+```
+
+The [example](examples/run_config.json) is synthetic. Expect `2026-W50 COMPLETED regressions=0`, a 40.00% share of voice, and two files, `digests/2026-W50.md` and `digests/2026-W50.json`. Its URL is a label and is never fetched.
+
+## Where the input comes from (`aeo-cron-collect`)
+
+Use `aeo-cron-collect` to turn local `aeo-kit` outputs into a validated `run_config.json` without hand-typing page records:
+
+```sh
+# 1. Capture extractability lint JSON with aeo-kit (from saved HTML or approved URL)
+aeo-kit lint --html-file saved/home.html --url https://example.com/ --json-out lint-home.json
+
+# 2. Build run_config.json (optionally reading mentions/total_mentions from aeo-kit tracker state.json)
+aeo-cron-collect \
+  --monitor-id example-site \
+  --week 2026-W50 \
+  --lint-json lint-home.json \
+  --expected-claims expected_claims.json \
+  --tracker-state tracker/state.json \
+  --brand example \
+  --out run_config.json
+
+# 3. Run the weekly monitor
+aeo-cron-run --config run_config.json --out-dir digests/example-site
+```
+
+## Feed the weekly job
+
+Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule **one invocation per monitor per week** after that export succeeds. Use a stable, private local directory per monitor (the runner verifies directory-wide `monitor_id` ownership and takes an exclusive `.aeo-cron.lock` lockfile to prevent concurrent overlap). Keep the same run ID and input for retries. The executable runs once and does not install a scheduler.
+
+| Field | Contract |
+| --- | --- |
+| `monitor_id`, `run_id` | Required nonempty single-line strings. Keep the monitor stable and use a unique run ID per audit. |
+| `week` | Required ISO week such as `2026-W50`. Determines the report names and the exact preceding week. |
+| `pages` | Required nonempty array. Each object has a unique absolute HTTP(S) `url` and optional strings `title`, `description`, `text`, plus optional `claims` mapping names to string values. Missing text fields become empty strings. |
+| `expected_claims` | Optional string mapping of reviewed facts that every page should contain. Defaults to an empty mapping. Scope each monitor to pages that share those expectations. |
+| `mentions`, `total_mentions` | Nonnegative integer counts of brand mentions and all sampled mentions. Both default to zero. Brand mentions cannot exceed the total. |
+| `max_steps` | Nonnegative integer, default 5. Each audit stage consumes one step. |
+| `step_cost_micros`, `max_cost_micros` | Nonnegative integer cost per stage and run ceiling in millionths of one budget unit. Both default to zero. These are configured accounting amounts. No provider is billed by the runner. |
+| `proposed_actions` | Optional list of nonempty action labels. Every entry requires review, including unknown labels. Supply no credentials, addresses, or draft bodies. |
+
+Unknown configuration fields and duplicate JSON keys fail validation. Keep secrets and personal data out of URLs, claims, and proposals. Raw pages and expected values are excluded from the digests. The files retain URLs, hashes, finding labels, and pending proposals.
+
+## Interpret the results
+
+The JSON file doubles as the next week's baseline. The monitor compares against the same monitor's immediately preceding ISO week (`W-1.json`); if `W-1.json` is absent (for example after a skipped or budget-exhausted week), it falls back to the latest completed snapshot earlier than `W` and sets `"baseline_gap": true` in the digest and Markdown warning so regressions are never silently disabled. An invalid or cross-monitor snapshot fails closed (exit 2). Completed reruns automatically remove superseded `W.partial.*` files. Unchanged inputs and history produce byte-identical files. Each file is replaced atomically with `fsync`, JSON written last.
+
+| Exit | Meaning | Operator response |
+| --- | --- | --- |
+| 0 | Completed without a new regression | Review any existing findings in the digest. |
+| 1 | I/O or runtime failure | Check the input, local storage, and runtime before retrying. |
+| 2 | Invalid arguments, input, or history | Correct the data or directory selection. |
+| 3 | Human review required | Read `pending_approvals`. Review any regressions in the same digest. |
+| 4 | Budget exhausted | Inspect `*.partial.md` and `*.partial.json`. These never replace a completed snapshot. |
+| 5 | Regression detected | Inspect `regressions` and compare the affected evidence. |
+
+Budget exhaustion takes precedence over review in the exit code. A pending action still sets `AWAITING_HUMAN_APPROVAL`. Completed analysis with pending proposals can serve as a baseline. Partial reports cannot. Review takes precedence over a regression alert. No exit code authorizes a write.
+
+To exercise the comparison, run the example first. In a copy, change the week to `2026-W51`, use a new run ID, and reduce `mentions` to 2. Run with the same output directory. The new report shows a decline to 20.00% and exits 5. Adding `"proposed_actions": ["draft_email"]` produces exit 3 and preserves the regression.
+
+## Scheduling examples
+
+Map exit codes `0`, `3` (human review), and `5` (regression alert) as completed audit runs, and `1`, `2`, `4` as job failures:
+
+```sh
+# Cron (Mondays 07:00 UTC)
+0 7 * * 1 /usr/local/bin/aeo-cron-run --config /srv/aeo/run_config.json --out-dir /srv/aeo/digests; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || [ "$rc" -eq 5 ]
+```
+
+```yaml
+# GitHub Actions (weekly workflow step)
+- name: Run weekly AEO monitor
+  run: |
+    set +e
+    aeo-cron-run --config run_config.json --out-dir digests
+    rc=$?
+    if [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ] || [ "$rc" -eq 4 ]; then exit "$rc"; fi
+    echo "audit_exit=$rc" >> "$GITHUB_OUTPUT"
+```
+
+[MIT license](LICENSE)

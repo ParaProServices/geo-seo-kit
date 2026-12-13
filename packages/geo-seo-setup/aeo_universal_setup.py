@@ -1,0 +1,708 @@
+"""Offline project installer and diagnostics for the AEO skills and stdio server."""
+
+import sys
+
+if sys.version_info < (3, 12):
+    sys.exit(
+        f"aeo_universal_setup needs Python 3.12 or newer (found {sys.version_info.major}.{sys.version_info.minor})"
+    )
+
+import argparse
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import tomllib
+from urllib.parse import unquote
+
+
+CONFIGS = {
+    "claude": ".mcp.json",
+    "grok": ".grok/config.toml",
+    "codex": ".codex/config.toml",
+    "antigravity": ".agents/mcp_config.json",
+    "cursor": ".cursor/mcp.json",
+}
+GLOBAL_AGY = ".gemini/config/mcp_config.json"
+SKILLS = {
+    "claude": ".claude/skills",
+    "grok": ".grok/skills",
+    "codex": ".agents/skills",
+    "antigravity": ".agents/skills",
+    "cursor": ".agents/skills",
+}
+SERVER = "aeo"
+COMMAND = "parapro-aeo-mcp"
+TOOL = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+class Problem(Exception):
+    """A diagnostic safe to print without including configuration values."""
+
+
+def require(condition, message):
+    if not condition:
+        raise Problem(message)
+
+
+def checked(path):
+    """Reject redirection via symlinks or Windows junctions, even dangling ones."""
+    is_junc = getattr(path, "is_junction", lambda: False)
+    if path.is_symlink() or is_junc():
+        raise Problem(f"{path}: refusing linked path (pass the real path)")
+    return path
+
+
+def root_dir(path):
+    path = Path(os.path.realpath(path))
+    require(not path.exists() or path.is_dir(), f"{path}: expected directory")
+    return path
+
+
+def under(root, relative):
+    path = root
+    for part in Path(relative).parts:
+        require(not path.exists() or path.is_dir(), f"{path}: expected directory")
+        path = checked(path / part)
+    return path
+
+
+def existing(path):
+    checked(path)
+    if not path.exists():
+        return None
+    require(path.is_file(), f"{path}: expected regular file")
+    return path.read_bytes()
+
+
+@dataclass
+class Change:
+    path: Path
+    before: bytes | None
+    after: bytes
+    mode: int = 0o600
+    backup: bool = False
+
+    def write(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".aeo-")
+        bak_path = None
+        bak_created = False
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(self.after)
+                stream.flush()
+                os.fsync(stream.fileno())
+            require(existing(self.path) == self.before,
+                    f"{self.path}: file changed during setup")
+            if self.backup and self.before is not None:
+                bak_path = self.path.with_name(self.path.name + ".aeo-bak")
+                checked(bak_path)
+                if not bak_path.exists() or bak_path.read_bytes() != self.before:
+                    existed = bak_path.exists()
+                    bfd, btmp = tempfile.mkstemp(dir=self.path.parent, prefix=".aeo-bak-")
+                    try:
+                        with os.fdopen(bfd, "wb") as bstream:
+                            bstream.write(self.before)
+                            bstream.flush()
+                            os.fsync(bstream.fileno())
+                        if os.name != "nt":
+                            os.chmod(btmp, self.mode)
+                        os.replace(btmp, bak_path)
+                        bak_created = not existed
+                    finally:
+                        Path(btmp).unlink(missing_ok=True)
+            if os.name != "nt":
+                os.chmod(temporary, self.mode)
+            os.replace(temporary, self.path)
+            return bak_path if bak_created else None
+        except BaseException:
+            if bak_created and bak_path is not None:
+                bak_path.unlink(missing_ok=True)
+            raise
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def execute(plan, apply, *, next_steps=()):
+    # Materialize first so a late validation failure cannot cause a partial install.
+    changes = list(plan)
+    print("APPLY" if apply else "DRY RUN (no writes)")
+    for change in changes:
+        if change.before == change.after:
+            print("unchanged", change.path)
+        else:
+            action = "create" if change.before is None else "merge"
+            bak = change.write() if apply else None
+            print(action, change.path)
+            if bak is not None:
+                print("backup", bak)
+    if not apply:
+        print("Nothing written; re-run with --apply to write changes.")
+    else:
+        for step in next_steps:
+            print("Next:", step)
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate JSON key")
+    return result
+
+
+def reject_constant(_):
+    raise Problem("invalid JSON numeric constant")
+
+
+def parse(text, toml=False):
+    try:
+        data = (tomllib.loads(text) if toml else
+                json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant))
+    except (ValueError, RecursionError):
+        hint = (
+            "invalid TOML (check syntax; file was not modified)"
+            if toml
+            else "invalid JSON (check syntax or remove comments; file was not modified)"
+        )
+        raise Problem(hint) from None
+    require(isinstance(data, dict), "expected a top-level object")
+    return data
+
+
+def servers_of(data, toml):
+    key = "mcp_servers" if toml else "mcpServers"
+    servers = data.get(key, {})
+    require(isinstance(servers, dict), f"expected a mapping for {key}")
+    return servers
+
+
+def entry_for(platform, command=COMMAND):
+    entry = {"command": command, "args": []}
+    if platform in ("claude", "cursor"):
+        entry["type"] = "stdio"
+    return entry
+
+
+def _is_aeo_command(value, expected=COMMAND):
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if value == expected:
+        return True
+    if expected == COMMAND and os.path.isabs(value):
+        base = os.path.basename(value).lower()
+        return base in (COMMAND, COMMAND + ".exe")
+    return False
+
+
+def compatible(entry, command=COMMAND):
+    return (isinstance(entry, dict) and _is_aeo_command(entry.get("command"), command)
+            and entry.get("args", []) == [] and entry.get("type", "stdio") == "stdio"
+            and not any(k in entry for k in ("url", "serverUrl", "httpUrl", "sseUrl")))
+
+
+def merge_toml(text, servers, command=COMMAND):
+    # Preserve all existing text, including comments, quoted keys and TOML dates.
+    nl = "\r\n" if "\r\n" in text else "\n"
+    encoded_cmd = json.dumps(command)
+    addition = nl.join([f"[mcp_servers.{SERVER}]", f"command = {encoded_cmd}", "args = []", ""])
+    candidate = text + (nl if text else "") + addition
+    try:
+        tomllib.loads(candidate)
+        return candidate
+    except tomllib.TOMLDecodeError:
+        # An inline table is sealed. Only insert at a parsed mcp_servers boundary.
+        item = f"{SERVER} = {{ command = {encoded_cmd}, args = [] }}"
+        for match in re.finditer("}", text):
+            i = match.start()
+            try:
+                prefix = tomllib.loads(text[:i + 1])
+                if prefix.get("mcp_servers") != servers:
+                    continue
+                candidate = text[:i] + (", " if servers else "") + item + text[i:]
+                if tomllib.loads(candidate)["mcp_servers"] == {**servers, SERVER: entry_for("codex", command)}:
+                    return candidate
+            except tomllib.TOMLDecodeError:
+                continue
+    raise Problem("cannot safely extend mcp_servers (add [mcp_servers.aeo] manually; see COMPATIBILITY_MATRIX.md)")
+
+
+def merge_json(text, data, entry):
+    if not data:
+        return json.dumps({"mcpServers": {SERVER: entry}}, indent=2) + "\n"
+    # Insert one member without re-serializing unrelated values (e.g. exact decimals).
+    start = text.index("{") + 1
+    if "mcpServers" not in data:
+        member = '"mcpServers": ' + json.dumps({SERVER: entry})
+        comma = ","
+    else:
+        decoder = json.JSONDecoder()
+        pos = start
+        while True:  # Input has already passed strict parsing and key uniqueness.
+            pos += len(text[pos:]) - len(text[pos:].lstrip())
+            key, pos = decoder.raw_decode(text, pos)
+            pos = text.index(":", pos) + 1
+            if key == "mcpServers":
+                start = text.index("{", pos) + 1
+                break
+            pos += len(text[pos:]) - len(text[pos:].lstrip())
+            _, pos = decoder.raw_decode(text, pos)
+            pos = text.index(",", pos) + 1
+        member = json.dumps(SERVER) + ": " + json.dumps(entry)
+        comma = "," if data["mcpServers"] else ""
+    return text[:start] + member + comma + text[start:]
+
+
+def config_plan(root, platforms, global_agy, command=COMMAND):
+    if command != COMMAND:
+        require(isinstance(command, str) and bool(command.strip()) and "\n" not in command and "\r" not in command,
+                "invalid --command value")
+    for platform in platforms:
+        rel = GLOBAL_AGY if global_agy and platform == "antigravity" else CONFIGS[platform]
+        path = under(root, rel)
+        before = existing(path)
+        toml = path.suffix == ".toml"
+        entry = entry_for(platform, command)
+        try:
+            text = before.decode("utf-8-sig") if before is not None else ("" if toml else "{}")
+            data = parse(text, toml)
+            servers = servers_of(data, toml)
+            if SERVER in servers:
+                require(
+                    compatible(servers[SERVER], command),
+                    'conflict with existing aeo server (remove or rename the existing "aeo" entry, or skip this platform)',
+                )
+                after = before
+            else:
+                merged = merge_toml(text, servers, command) if toml else merge_json(text, data, entry)
+                result = servers_of(parse(merged, toml), toml)
+                require(result.get(SERVER) == entry and result.keys() == servers.keys() | {SERVER},
+                        "could not safely merge servers")
+                after = merged.encode("utf-8")
+        except Problem as exc:
+            raise Problem(f"{path}: {exc}") from None
+        mode = path.stat().st_mode & 0o777 if before is not None else 0o600
+        yield Change(path, before, after, mode, backup=True)
+
+
+def scalar(value, *, require_string):
+    """Read the flat YAML string subset used by the AEO pack."""
+    if value.startswith('"'):
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise Problem("malformed quoted YAML string") from None
+    if value.startswith("'"):
+        require(re.fullmatch(r"'(?:[^']|'')*'", value), "malformed quoted YAML string")
+        return value[1:-1].replace("''", "'")
+    value = re.split(r"\s+#", value, maxsplit=1)[0]
+    if require_string:
+        require(not re.fullmatch(r"(?i:null|true|false|~|[-+]?\d+(?:\.\d+)?)", value),
+                "name and description must be strings")
+    require(value and value[0] not in "!&*#{}[]|>@%`," and not value.startswith(("- ", "? "))
+            and value not in ("-", "?")
+            and not re.search(r":(?:\s|$)", value), "unsupported YAML scalar")
+    return value
+
+
+def validate_skill(path, content):
+    lines = content.decode("utf-8-sig").splitlines()
+    require(b"\0" not in content, "unexpected null byte in SKILL.md")
+    require(lines and lines[0] == "---" and "---" in lines[1:], "missing YAML frontmatter")
+    end = lines.index("---", 1)
+    fields = {}
+    i = 1
+    while i < end:
+        line = lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"([A-Za-z][\w-]*):[ ]+(.*)", line)
+        require(match, "unsupported YAML frontmatter field")
+        key, value = match.groups()
+        require(key not in fields, "duplicate YAML frontmatter field")
+        value = value.strip()
+        if re.fullmatch(r"[|>][-+]?", value):
+            start = i
+            indent = None
+            while i < end and (lines[i].startswith(" ") or not lines[i].strip()):
+                if lines[i].strip():
+                    spaces = len(lines[i]) - len(lines[i].lstrip(" "))
+                    if indent is None:
+                        indent = spaces
+                    require(spaces >= indent, "invalid YAML block indentation")
+                i += 1
+            value = "\n".join(lines[start:i]).strip()
+        else:
+            value = scalar(value, require_string=key in ("name", "description"))
+        fields[key] = value
+    name = fields.get("name", "")
+    require(len(name) <= 64 and SKILL_NAME.fullmatch(name) and name == path.parent.name,
+            "invalid or mismatched skill name")
+    description = fields.get("description", "")
+    require(description.strip() and len(description) <= 1024, "invalid skill description")
+    require(any(line.strip() for line in lines[end + 1:]), "missing skill instructions")
+    # Inspect the pack's fenced tools/call examples without executing instructions.
+    body = "\n".join(lines[end + 1:])
+    for block in re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", body, re.M | re.S):
+        if '"arguments"' not in block:
+            continue
+        example = parse(block)
+        params = example.get("params") if example.get("method") == "tools/call" else example
+        if isinstance(params, dict) and "arguments" in params and "name" in params:
+            check_tools([params["name"]], SERVER)
+
+
+def skill_dirs(base):
+    require(base.is_dir(), f"{base}: expected skills directory")
+    for directory in sorted(base.iterdir()):
+        if directory.name == "__pycache__" or directory.name.startswith("."):
+            continue
+        checked(directory)
+        if directory.is_dir():
+            yield directory
+
+
+def files_in(directory):
+    for file in sorted(directory.iterdir()):
+        if file.name == "__pycache__" or file.name.startswith(".") or file.suffix.lower() in (".pyc", ".pyo"):
+            continue
+        checked(file)
+        if file.is_dir():
+            yield from files_in(file)
+        else:
+            require(file.is_file(), f"{file}: expected regular file")
+            yield file
+
+
+def skill_plan(source, root, platforms):
+    if not (source / "SKILL.md").exists() and (source / "skills").is_dir() and not (
+            source / "skills" / "SKILL.md").is_file():
+        source = checked(source / "skills")
+    dirs = [source] if (source / "SKILL.md").is_file() else list(skill_dirs(source))
+    require(dirs, "no skills found")
+    destinations = list(dict.fromkeys(SKILLS[p] for p in platforms))
+    for directory in dirs:
+        manifest = directory / "SKILL.md"
+        raw = existing(manifest)
+        require(raw is not None, f"{manifest}: missing SKILL.md")
+        try:
+            validate_skill(manifest, raw)
+        except Problem as exc:
+            raise Problem(f"{manifest}: {exc}") from None
+        for file in files_in(directory):
+            content = raw if file == manifest else file.read_bytes()
+            for base in destinations:
+                dest = under(root, Path(base) / directory.name / file.relative_to(directory))
+                require(not dest.is_relative_to(directory), "target is inside source skill")
+                prior = existing(dest)
+                require(
+                    prior is None or prior == content,
+                    f"{dest}: skill file conflict (destination differs from the pack; delete it to reinstall or keep your edit)",
+                )
+                yield Change(dest, prior, content, file.stat().st_mode & 0o777)
+
+
+# Only report the file and problem class. A key, command line or parser exception
+# can itself contain credentials.
+SENSITIVE_KEY = re.compile(
+    r"(?!.*_env(?:_var)?$)(?:api[_-]?key|access[_-]?key|password|passwd|pass(?![a-z])|"
+    r"token(?![a-z])|secret|authorization|(?:^|[_-])auth(?![a-z])|"
+    r"private[_-]?key|credentials?|cookies?|signature)(?:[_-][a-z0-9_-]*|[0-9]*$)", re.I)
+REFERENCE = re.compile(
+    r"(?:(?:Bearer|Basic)\s+)?(?:\$\{(?:env:)?[\w.-]+\}|\$[A-Z_][A-Z0-9_]*|%[\w]+%)"
+)
+LITERAL = re.compile(
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|://[^/\s@]+:[^/\s@]+@"
+    r"|\b(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AIza|AKIA|ASIA)[\w-]{12,}"
+    r"|\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+"
+    r"|(?:api[_-]?key|password|passwd|\bpass|token|secret|authorization|\bauth|signature)\s*[:=]\s*(?![\s$%])\S+",
+    re.I)
+AUTH_CLI_CONTEXT = {"-u", "--user", "--username", "--host", "-h", "mysql", "psql", "redis-cli", "mongo", "mongosh"}
+
+
+def _has_auth_cli_context(items):
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        low = item.lower()
+        if low in AUTH_CLI_CONTEXT or low.startswith(("--user=", "--username=", "--host=")):
+            return True
+    return False
+
+
+def secret(value, key=""):
+    if isinstance(value, dict):
+        return any(secret(v, k) for k, v in value.items())
+    if isinstance(value, list):
+        auth_ctx = _has_auth_cli_context(value)
+        previous = key
+        for item in value:
+            if previous == "-p" and auth_ctx and isinstance(item, str):
+                data = unquote(item).strip()
+                if data and not data.isdigit() and not REFERENCE.fullmatch(data):
+                    return True
+            if secret(item, previous):
+                return True
+            previous = item if isinstance(item, str) and item.startswith("-") else key
+        return False
+    if isinstance(value, (bool, type(None))) or value == "":
+        return False
+    data = unquote(str(value)).strip()
+    if REFERENCE.fullmatch(data):
+        return False
+    return bool(SENSITIVE_KEY.search(key) or LITERAL.search(data))
+
+
+def safe_tool(name, server=None):
+    return (isinstance(name, str) and TOOL.fullmatch(name) is not None
+            and (server is None or TOOL.fullmatch(f"mcp_{server}_{name}") is not None))
+
+
+def tool_names(value):
+    if isinstance(value, dict):
+        return list(value)
+    require(isinstance(value, list), "invalid tool list")
+    return [item.get("name") if isinstance(item, dict) else item for item in value]
+
+
+def check_tools(value, server=None):
+    require(all(safe_tool(name, server) for name in tool_names(value)),
+            "unsafe tool name or overlong qualified name")
+
+
+def check_config(data, toml, platform):
+    key = "mcp_servers" if toml else "mcpServers"
+    require(key in data or (toml and "mcpServers" not in data), f"missing {key}")
+    servers = servers_of(data, toml)
+    if "tools" in data:
+        check_tools(data["tools"])
+    for name, spec in servers.items():
+        require(isinstance(spec, dict), "invalid server entry")
+        if platform == "antigravity":
+            require(safe_tool("x", name), "unsafe MCP server name for qualified tools")
+        if name == SERVER:
+            require(compatible(spec), "unexpected aeo server definition")
+        if "command" in spec:
+            require(isinstance(spec["command"], str) and spec["command"].strip(),
+                    "invalid server command")
+            args = spec.get("args", [])
+            require(isinstance(args, list) and all(isinstance(s, str) for s in args),
+                    "invalid command arguments")
+        elif not any(isinstance(spec.get(k), str) and spec[k].strip()
+                     for k in ("url", "serverUrl", "httpUrl", "sseUrl")):
+            raise Problem("missing server command or endpoint")
+        for field in ("tools", "enabledTools", "disabledTools", "enabled_tools",
+                      "disabled_tools", "allowed_tools", "excluded_tools", "tool_names"):
+            if field in spec:
+                check_tools(spec[field], name if platform == "antigravity" else None)
+
+
+def _toml_comment(line):
+    in_quote = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None:
+            return line[idx + 1:]
+    return ""
+
+
+def _command_path_warning(cmd=COMMAND):
+    resolved = shutil.which(cmd) if not os.path.isabs(cmd) else (cmd if os.path.isfile(cmd) else None)
+    if resolved is None:
+        return (
+            f"WARN {cmd} not found on PATH: run "
+            '"python -m pip install parapro-aeo-mcp" in the environment your client launches, '
+            "or register an absolute path with --command."
+        )
+    return None
+
+
+def _next_steps_for(platforms, command=COMMAND):
+    steps = []
+    if "claude" in platforms:
+        steps.append("Claude Code: approve the project MCP server on first open, then run `claude mcp list`.")
+    if "grok" in platforms:
+        steps.append("Grok CLI: run `grok --trust mcp doctor aeo` (first time in a project) to verify stdio connectivity.")
+    if "codex" in platforms:
+        steps.append("Codex CLI: ensure this project is trusted so `.codex/config.toml` loads, then run `codex mcp list`.")
+    if "antigravity" in platforms:
+        steps.append("Antigravity CLI: restart session or run `/mcp` and `/skills` (or `agy mcp list`).")
+    if "cursor" in platforms:
+        steps.append("Cursor: restart or open Settings -> MCP to enable the `aeo` server.")
+    warn = _command_path_warning(command)
+    if warn:
+        steps.append(warn)
+    return steps
+
+
+def doctor(root, capture):
+    errors = []
+    notes = []
+    warnings = []
+    aeo_commands = []
+    count = 0
+
+    def inspect(path, operation):
+        nonlocal count
+        count += 1
+        try:
+            operation()
+        except Problem as exc:
+            errors.append(f"{path}: {exc}")
+        except (OSError, UnicodeError, RecursionError):
+            errors.append(f"{path}: cannot read file or invalid encoding")
+
+    def config(path, platform):
+        toml = path.suffix == ".toml"
+        content = existing(path)
+        require(content is not None, "missing configuration")
+        raw = content.decode("utf-8-sig")
+        data = parse(raw, toml)
+        if secret(data) or (toml and any(LITERAL.search(_toml_comment(line)) for line in raw.splitlines())):
+            errors.append(f"{path}: possible literal secret (value withheld)")
+        check_config(data, toml, platform)
+        servers = servers_of(data, toml)
+        if SERVER in servers and isinstance(servers[SERVER], dict):
+            cmd = servers[SERVER].get("command")
+            if isinstance(cmd, str):
+                aeo_commands.append(cmd)
+
+    def skill(path):
+        raw = existing(path)
+        require(raw is not None, "missing SKILL.md")
+        managed = path.parent.name.startswith(("aeo-", "setup-"))
+        try:
+            validate_skill(path, raw)
+        except Problem as exc:
+            if not managed and "unsupported YAML frontmatter" in str(exc):
+                notes.append(f"NOTE {path}: unsupported frontmatter (not an AEO skill)")
+                return
+            raise
+
+    def tools(path):
+        raw = existing(path)
+        require(raw is not None, "missing tools/list capture")
+        data = parse(raw.decode("utf-8-sig"))
+        result = data.get("result", data)
+        require(isinstance(result, dict) and isinstance(result.get("tools"), list),
+                "expected a tools/list result")
+        require(all(isinstance(t, dict) for t in result["tools"]), "invalid tool entry")
+        check_tools(result["tools"], SERVER)
+
+    require(root.is_dir(), f"{root}: project directory does not exist")
+    for platform, rel in [*CONFIGS.items(), ("antigravity", GLOBAL_AGY)]:
+        try:
+            path = under(root, rel)
+        except Problem as exc:
+            errors.append(str(exc))
+            continue
+        if path.exists():
+            inspect(path, lambda p=path, pl=platform: config(p, pl))
+    for rel in dict.fromkeys([*SKILLS.values(), ".cursor/skills"]):
+        try:
+            base = under(root, rel)
+        except Problem as exc:
+            errors.append(str(exc))
+            continue
+        if not base.exists():
+            continue
+        if not base.is_dir():
+            errors.append(f"{base}: expected skills directory")
+            continue
+        for directory in sorted(base.iterdir()):
+            try:
+                checked(directory)
+            except Problem as exc:
+                errors.append(str(exc))
+                continue
+            if directory.is_dir() and not directory.name.startswith("."):
+                path = directory / "SKILL.md"
+                inspect(path, lambda p=path: skill(p))
+    if not count:
+        errors.append("no supported config or skills found")
+    if capture:
+        inspect(capture, lambda: tools(capture))
+    for cmd in dict.fromkeys(aeo_commands or [COMMAND]):
+        warn = _command_path_warning(cmd)
+        if warn:
+            warnings.append(warn)
+    for note in notes:
+        print(note)
+    for warn in warnings:
+        print(warn, file=sys.stderr)
+    for error in errors:
+        print(f"ERROR {error}", file=sys.stderr)
+    print(f"doctor: {count} files checked, {len(errors)} errors")
+    print("Note: offline doctor checks file structure only; confirm server startup and client trust in your AI client.")
+    return int(bool(errors))
+
+
+def parser():
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = cli.add_subparsers(dest="action", required=True)
+    for name, description in (("generate", "Merge the AEO stdio registration"),
+                              ("install-skills", "Install validated project skills")):
+        sub = commands.add_parser(name, help=description, allow_abbrev=False)
+        sub.add_argument("--platform", choices=[*CONFIGS, "all"], required=True)
+        if name == "generate":
+            sub.add_argument("--project-dir", "--target-dir", dest="project_dir", required=True, type=Path)
+            sub.add_argument("--antigravity-global", action="store_true",
+                             help="Stage .gemini/config/mcp_config.json under the supplied root")
+            sub.add_argument("--command", default=COMMAND,
+                             help=f"MCP executable name or absolute path (default: {COMMAND})")
+        else:
+            sub.add_argument("--skills-src", required=True, type=Path)
+            sub.add_argument("--target-dir", "--project-dir", dest="target_dir", required=True, type=Path)
+        mode = sub.add_mutually_exclusive_group()
+        mode.add_argument("--apply", action="store_true", help="Write the previewed changes")
+        mode.add_argument("--dry-run", action="store_true", help="Preview only (default)")
+    check = commands.add_parser("doctor", help="Check installed files offline", allow_abbrev=False)
+    check.add_argument("--project-dir", "--target-dir", dest="project_dir", required=True, type=Path)
+    check.add_argument("--tools-list", type=Path, help="Saved AEO MCP tools/list JSON response")
+    return cli
+
+
+def main(argv=None):
+    cli = parser()
+    args = cli.parse_args(argv)
+    try:
+        if args.action == "doctor":
+            return doctor(root_dir(args.project_dir), args.tools_list)
+        platforms = list(CONFIGS) if args.platform == "all" else [args.platform]
+        if args.action == "generate":
+            if args.antigravity_global and "antigravity" not in platforms:
+                cli.error("--antigravity-global requires --platform antigravity or all")
+            print(f"stdio {SERVER}: {args.command} (no arguments)")
+            plan = config_plan(root_dir(args.project_dir), platforms, args.antigravity_global, args.command)
+            next_steps = _next_steps_for(platforms, args.command)
+        else:
+            plan = skill_plan(root_dir(args.skills_src), root_dir(args.target_dir), platforms)
+            next_steps = ["Run `aeo-setup doctor --project-dir <dir>` to verify installed skills and configs."]
+        execute(plan, args.apply, next_steps=next_steps)
+        return 0
+    except Problem as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+    except (UnicodeError, RecursionError):
+        print("ERROR invalid UTF-8 or excessive nesting", file=sys.stderr)
+    except OSError as exc:
+        print(f"ERROR {exc.strerror or 'file operation failed'}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

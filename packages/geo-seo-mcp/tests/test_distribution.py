@@ -1,0 +1,64 @@
+import json
+from pathlib import Path
+import re
+import tomllib
+import unittest
+
+from parapro_aeo_mcp import __version__
+from parapro_aeo_mcp.tools import TOOLS, call, validate
+
+ROOT = Path(__file__).resolve().parents[1]
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+class Distribution(unittest.TestCase):
+    def test_manifest_and_metadata(self):
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        self.assertEqual(project["dependencies"], [])
+        self.assertEqual(project["name"], "parapro-aeo-mcp")
+        self.assertEqual(project["scripts"][project["name"]], "parapro_aeo_mcp.__main__:main")
+        self.assertIn("mcp-name: " + manifest["name"], README)
+        self.assertEqual(manifest["version"], __version__)
+        self.assertEqual(project["version"], __version__)
+        self.assertEqual(manifest["packages"][0]["version"], __version__)
+        self.assertEqual(manifest["packages"][0]["identifier"], project["name"])
+        self.assertEqual(manifest["packages"][0]["transport"], {"type": "stdio"})
+        self.assertRegex(manifest["name"], r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
+        self.assertFalse(manifest["name"].startswith("io.github.example/"))
+        self.assertEqual(manifest["name"], "io.github.paraproservices/parapro-aeo-mcp")
+        self.assertLessEqual(len(manifest["description"]), 100)
+        self.assertNotEqual(manifest["packages"][0]["version"], "latest")
+        self.assertTrue(manifest["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/"))
+        for name in TOOLS:
+            self.assertRegex(name, r"^[a-zA-Z0-9_-]{1,64}$")
+        self.assertEqual(project["license"], "MIT")
+        self.assertTrue((ROOT / "LICENSE").is_file())
+        self.assertTrue((ROOT / "SECURITY.md").is_file())
+
+    def test_client_snippets(self):
+        configs = re.findall(
+            r"```(json|toml)\n(.*?)\n```", README.split("## Tool arguments")[0], re.S
+        )
+        self.assertEqual(len(configs), 5)
+        for client in ("Antigravity", "Claude Code", "Codex", "Cursor", "Grok CLI"):
+            self.assertIn(f"### {client}", README)
+        for fmt, data in configs:
+            servers = (
+                json.loads(data)["mcpServers"]
+                if fmt == "json"
+                else tomllib.loads(data)["mcp_servers"]
+            )
+            config = servers["parapro-aeo"]
+            self.assertEqual(config["command"], "parapro-aeo-mcp")
+            self.assertEqual(config["args"], [])
+            self.assertEqual(config.get("type", "stdio"), "stdio")
+
+    def test_tool_examples(self):
+        examples = re.findall(r"### `(aeo_\w+)`.*?```json\n(.*?)\n```", README, re.S)
+        self.assertEqual({name for name, _ in examples}, set(TOOLS))
+        for name, data in examples:
+            args = json.loads(data)
+            validate(args, TOOLS[name][1])
+            if "url" not in args:
+                self.assertIn("ok", call(name, args))

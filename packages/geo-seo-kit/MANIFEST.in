@@ -1,0 +1,3 @@
+include CITATION.cff SECURITY.md CONTRIBUTING.md .github/workflows/aeo-ci-example.yml
+recursive-include examples *.json *.html
+recursive-include tests *.py

@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.aeo-*
+*.aeo-bak
+build/
+dist/
+*.egg-info/

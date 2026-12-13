@@ -1,0 +1,105 @@
+"""Console and module entry points."""
+
+import argparse
+import importlib.resources
+import re
+import sys
+from pathlib import Path
+
+from . import __version__, accuracy, claims, cwv, freshness, lint, sov, tracker
+from .common import is_linked, publish, require
+
+
+def _configure_examples(parser):
+    parser.add_argument(
+        "directory",
+        type=Path,
+        help="Destination directory for the bundled offline example files",
+    )
+
+
+def _run_examples(args):
+    dest = args.directory
+    require(not is_linked(dest), f"Refusing linked destination: {dest}")
+    if dest.exists():
+        require(dest.is_dir(), f"Destination is not a directory: {dest}")
+    root = importlib.resources.files("parapro_aeo") / "examples"
+    files = {}
+
+    def collect(node, target_dir):
+        for entry in sorted(node.iterdir(), key=lambda item: item.name):
+            out = target_dir / entry.name
+            if entry.is_dir():
+                collect(entry, out)
+            elif entry.is_file():
+                require(not out.exists(), f"Example file already exists: {out}")
+                files[out] = entry.read_text(encoding="utf-8")
+
+    collect(root, dest)
+    for out in files:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    publish(files)
+    print(f"Copied {len(files)} example files to {dest.resolve()}")
+    return 0
+
+
+class _ExamplesCommand:
+    configure = staticmethod(_configure_examples)
+    run = staticmethod(_run_examples)
+
+
+COMMANDS = {
+    "lint": (lint, "Audit static HTML, metadata and extractable answers"),
+    "claims": (claims, "Check brand identity, availability and claims"),
+    "tracker": (tracker, "Manage a local weekly citation ledger"),
+    "sov": (sov, "Compare weekly share of voice by brand and engine"),
+    "accuracy": (accuracy, "Score saved answers against reviewed rules and URLs"),
+    "freshness": (freshness, "Compare source digests against a saved ledger"),
+    "cwv": (cwv, "Check local Lighthouse reports against mobile lab budgets"),
+    "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="aeo-kit",
+        description="Audit answer visibility and the evidence behind it.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, (module, description) in COMMANDS.items():
+        command = commands.add_parser(name, help=description, description=description)
+        module.configure(command)
+        command.set_defaults(handler=module.run)
+    args = parser.parse_args(argv)
+    try:
+        return args.handler(args)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+        re.error,
+        OverflowError,
+    ) as exc:
+        print(f"aeo-kit {args.command} error: {exc}", file=sys.stderr)
+        return 2
+
+
+def lint_main():
+    return main(["lint", *sys.argv[1:]])
+
+
+def claims_main():
+    return main(["claims", *sys.argv[1:]])
+
+
+def tracker_main():
+    return main(["tracker", *sys.argv[1:]])
+
+
+def freshness_main():
+    return main(["freshness", *sys.argv[1:]])

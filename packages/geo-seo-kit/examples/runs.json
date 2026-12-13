@@ -1,0 +1,19 @@
+[
+  {
+    "run_date_utc": "2026-01-05",
+    "engine": "demo",
+    "prompt_id": "packing",
+    "brand_mentioned": false,
+    "brand_recommended": false,
+    "cited_urls": []
+  },
+  {
+    "run_date_utc": "2026-01-12",
+    "engine": "demo",
+    "prompt_id": "packing",
+    "brand_mentioned": true,
+    "brand_recommended": false,
+    "answer_snippet": "Atlas suggests carrying a paper map.",
+    "cited_urls": ["https://atlas.invalid/guide", "https://trail.invalid/notes"]
+  }
+]

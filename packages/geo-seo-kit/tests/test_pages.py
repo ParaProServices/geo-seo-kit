@@ -1,0 +1,341 @@
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from parapro_aeo import claims, lint
+from parapro_aeo.network import Response
+from parapro_aeo.profile import load_profile
+from parapro_aeo.vocabulary import DOMAINS, SCHEMA_TYPES
+
+EX = Path(__file__).resolve().parents[1] / "examples"
+URL = "https://atlas.invalid/guide"
+
+
+class PageTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = load_profile(EX / "brand_profile.json")
+
+    def page(self, html):
+        with patch.object(
+            lint, "fetch", side_effect=AssertionError("offline network")
+        ) as fetch:
+            report = lint.audit([URL], html, self.profile)
+            fetch.assert_not_called()
+        page = report["pages"][0]
+        self.codes = {f["code"] for f in page["findings"]}
+        return page
+
+    def test_metrics_capsules_and_exclusions(self):
+        page = self.page((EX / "offline/guide.html").read_text("utf8"))
+        self.assertFalse(self.codes)
+        self.assertEqual(page["metrics"]["covered"], 3)
+        self.assertGreaterEqual(page["metrics"]["main_words"], 150)
+        page = self.page(
+            "<nav>ignore</nav><main><h1>Alpha</h1><p>in<b>line</b></p><div hidden>Atlas guarantees delivery</div></main>"
+        )
+        self.assertEqual(page["metrics"]["main_words"], 2)
+        self.assertIn("V03.promise", self.codes)
+
+    def test_redaction_and_comparison_scope(self):
+        page = self.page(
+            "<title>legacy-retired-example%2Einvalid</title><h1>Atlas</h1>"
+        )
+        self.assertIn("V03.restricted", self.codes)
+        self.assertNotIn("legacy-retired", json.dumps(page))
+        self.profile["lint_rules"][0]["allow_comparison"] = True
+        self.page("<h2>Comparison of options</h2><p>Atlas guarantees delivery</p>")
+        self.assertNotIn("V03.promise", self.codes)
+        self.page(
+            "<h2>Comparison of options</h2><h2>Terms</h2><p>Atlas guarantees delivery</p>"
+        )
+        self.assertIn("V03.promise", self.codes)
+
+    def test_jsonld_and_metadata(self):
+        self.assertEqual(len(SCHEMA_TYPES), 939)
+        self.assertTrue(
+            {"Date", "Time", "DateTime", "Quantity", "Text", "Number", "Boolean"}
+            <= SCHEMA_TYPES
+        )
+        self.assertIn("Organization", DOMAINS["logo"])
+        page = self.page("""<meta name="robots" content="noindex,max-snippet:0">
+        <link rel="canonical" href="/other"><script type="application/ld+json">
+        {"@graph":[{"@type":"SoftwareApplication","areaServed":"Local"},{"@type":"MadeUpType"},{}]}
+        </script><script type="application/ld+json">{"x":NaN}</script>""")
+        self.assertTrue(
+            {
+                "V02.noindex",
+                "V02.nosnippet",
+                "V02.canonical",
+                "V05.type_missing",
+                "V05.type_unknown",
+                "V05.jsonld_parse",
+                "V05.schema_domain",
+            }
+            <= self.codes
+        )
+        self.assertEqual(page["schema"]["scripts"], 2)
+
+    def test_description_and_social_metadata(self):
+        self.page('''<meta NAME="Description" content="Short &amp; clear">
+        <meta property="og:title" content="  ">
+        <meta property="og:image" content="https://atlas.invalid/card.png">
+        <template><meta name="twitter:card" content="summary"></template>
+        <meta name="twitter:title" content="Atlas">''')
+        expected = {
+            "V02.description_length", "V02.og_title_missing",
+            "V02.og_description_missing", "V02.og_url_missing",
+            "V02.twitter_card_missing", "V02.twitter_description_missing",
+        }
+        self.assertTrue(expected <= self.codes)
+        self.assertNotIn("V02.og_image_missing", self.codes)
+        self.assertNotIn("V02.twitter_title_missing", self.codes)
+        for size in (119, 120, 160, 161):
+            with self.subTest(size=size):
+                self.page(f'<meta name="description" content=" {"é" * size} ">')
+                self.assertEqual("V02.description_length" in self.codes, size in (119, 161))
+        self.page('<meta name="description" content=" &nbsp; ">')
+        self.assertIn("V02.description_missing", self.codes)
+
+    def test_language_pair_and_depth(self):
+        page = self.page("<div>" * 201)
+        self.assertIn("input.parse", self.codes)
+        other = dict(page, url="https://atlas.invalid/es/guide")
+        self.assertEqual(
+            lint.parity([page, other])[0]["findings"][0]["code"], "V11.unavailable"
+        )
+
+    def test_custom_language_pair(self):
+        urls = {"fr": URL, "de": "https://atlas.invalid/de/guide"}
+        sides = []
+        for lang, url in urls.items():
+            page = self.page("<html lang='" + lang + "'><h1>Atlas</h1></html>")
+            page.update(
+                url=url,
+                final_url=url,
+                hreflang={k: [v] for k, v in {**urls, "x-default": URL}.items()},
+            )
+            page["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            sides.append(page)
+        pair = lint.parity(sides, ["fr", "de"])[0]
+        self.assertEqual(pair, dict(**urls, findings=[]))
+        sides[1]["lang"] = "en"
+        self.assertEqual(
+            lint.parity(sides, ["fr", "de"])[0]["findings"][0]["code"], "V11.lang"
+        )
+
+    def test_robots_wildcard_specific_and_tie(self):
+        page = {"final_url": URL, "findings": []}
+        response = Response(
+            URL,
+            "User-agent: *\nDisallow: /gui*\nUser-agent: GPTBot\nAllow: /guide$\nDisallow: /guide$",
+            [{"url": URL, "status": 200}],
+        )
+        lint.policy(page, response)
+        agents = page["policy"]["agents"]
+        self.assertEqual(agents["GPTBot"]["decision"], "allow")
+        self.assertEqual(agents["Googlebot"]["decision"], "disallow")
+        self.assertIn("V12.tie", {f["code"] for f in page["findings"]})
+        self.assertFalse(lint.glob_match("/guide$", "/guides"))
+
+    def test_http_robots_cache_and_headers(self):
+        def fetch(url, terms):
+            robots = url.endswith("robots.txt")
+            return Response(
+                url,
+                "User-agent: *\nAllow: /" if robots else "<h1>A</h1>",
+                [
+                    {
+                        "url": url,
+                        "status": 200,
+                        "content_type": "text/html",
+                        "x_robots_tag": ["noindex"],
+                        "location": None,
+                    }
+                ],
+            )
+
+        with patch.object(lint, "fetch", side_effect=fetch) as request:
+            report = lint.audit([URL, URL + "/two"])
+        self.assertEqual(request.call_count, 3)
+        self.assertIn("V02.noindex", lint.markdown(report))
+
+    def hits(self, source):
+        return {h["code"] for h in claims.check(source, "atlas", self.profile)}
+
+    def test_claims_surfaces_and_negation(self):
+        self.assertFalse(self.hits("Atlas never guarantees delivery."))
+        self.assertIn(
+            "forbidden",
+            self.hits("Atlas never ships worldwide, but it guarantees delivery."),
+        )
+        self.assertIn(
+            "forbidden", self.hits('<img alt="Atlas ships worldwide"><p>Guide</p>')
+        )
+        self.assertIn(
+            "entity", self.hits('<meta property="og:site_name" content="Other">')
+        )
+        self.assertIn("entity", self.hits("Operated by Other Workshop"))
+        self.assertFalse(self.hits("Operated by Example Workshop"))
+        with self.assertRaises(ValueError):
+            self.hits('<script type="application/ld+json">{')
+
+    def test_structured_identity_and_launch(self):
+        self.profile["operator"].update(filing_number="123", publisher_id=URL + "#org")
+        self.profile["brands"]["atlas.invalid"].update(
+            allowed_areas=["Local"],
+            excluded_hosts=["trail.invalid"],
+            launch_status="preview",
+        )
+        data = {
+            "@graph": [
+                {
+                    "@type": "Organization",
+                    "name": "Other",
+                    "identifier": "999",
+                    "@id": URL,
+                    "sameAs": "https://trail.invalid/notes",
+                },
+                {"@type": "Product", "areaServed": "Remote", "availability": "InStock"},
+            ]
+        }
+        self.assertTrue(
+            {"entity", "filing", "publisher", "identity", "scope", "launch"}
+            <= self.hits(json.dumps(data))
+        )
+        self.assertFalse(self.hits("Atlas is not available."))
+        self.assertIn("launch", self.hits("Atlas is now available."))
+
+    def test_graph_siblings_and_metadata(self):
+        self.profile["brands"]["trail.invalid"] = {
+            "id": "trail",
+            "canonical_name": "Trail",
+        }
+        graph = {
+            "@graph": [
+                {"@id": URL, "@type": "WebSite", "name": "Atlas"},
+                {
+                    "@id": "https://trail.invalid/notes",
+                    "@type": "Brand",
+                    "name": "Trail",
+                },
+            ]
+        }
+        self.assertFalse(self.hits(json.dumps(graph)))
+        graph["@graph"].pop(0)
+        self.assertIn("entity", self.hits(json.dumps(graph)))
+
+    def test_claims_malformed_inputs_and_edge_cases(self):
+        # Unhashable @type and malformed IPv6 URLs must not crash claims.check
+        for payload in (
+            '{"@type": {"bad": 1}, "name": "Atlas"}',
+            '{"@type": [{"bad": 1}], "name": "Atlas"}',
+            '{"@graph": [{"@id": "https://atlas.invalid/", "@type": [{"bad": 1}]}]}',
+            '<link rel="canonical" href="http://[::1"><p>Atlas guide</p>',
+            '<script type="application/ld+json">{"@type":"WebPage","sameAs":"http://[::1"}</script><p>Atlas</p>',
+            '<script type="application/ld+json">\ufeff{"@type":"WebPage","name":"Atlas"}</script><p>Atlas</p>',
+        ):
+            with self.subTest(payload=payload[:40]):
+                self.assertIsInstance(claims.check(payload, "atlas", self.profile), list)
+
+        # Nested hidden elements must not leak hidden text into visible body
+        self.assertFalse(
+            self.hits(
+                "<svg><svg></svg>Atlas guarantees delivery</svg><p>Atlas guide</p>"
+            )
+        )
+
+        # Non-word forbidden phrases and trailing-slash operator_links_under_review
+        self.profile["brands"]["atlas.invalid"]["forbidden_mischaracterizations"].extend(
+            ["$0 fee", "(guaranteed)", "100%"]
+        )
+        self.profile["brands"]["atlas.invalid"]["operator_links_under_review"] = [
+            "https://partner.invalid/"
+        ]
+        found = claims.check(
+            '<p>Atlas offers a $0 fee.</p><p>Atlas is 100% free.</p><p>Atlas is (guaranteed).</p><a href="https://partner.invalid/">p</a>',
+            "atlas",
+            self.profile,
+        )
+        codes = [h["code"] for h in found]
+        self.assertEqual(codes.count("forbidden"), 3)
+        self.assertIn("operator_link", codes)
+
+        # Missing operator raises ValueError instead of KeyError
+        no_op = {k: v for k, v in self.profile.items() if k != "operator"}
+        with self.assertRaises(ValueError):
+            claims.check("<p>Atlas</p>", "atlas", no_op)
+
+    def test_lint_bom_robots_empty_type_and_error_skip(self):
+        page = {"final_url": URL, "findings": []}
+        lint.policy(
+            page,
+            Response(
+                "https://atlas.invalid/robots.txt",
+                "\ufeff# comment\nUser-agent: *\n",
+                [{"url": "https://atlas.invalid/robots.txt", "status": 200}],
+            ),
+        )
+        self.assertEqual(page["findings"], [])
+
+        html_robots = {"final_url": URL, "findings": []}
+        lint.policy(
+            html_robots,
+            Response(
+                "https://atlas.invalid/robots.txt",
+                "\ufeff<html>error</html>",
+                [{"url": "https://atlas.invalid/robots.txt", "status": 200}],
+            ),
+        )
+        self.assertEqual(html_robots["findings"][0]["code"], "V12.unavailable")
+
+        rep = lint.audit(
+            [URL],
+            '<script type="application/ld+json">{"@type": ""}</script><h1>Atlas</h1>',
+            self.profile,
+        )
+        self.assertEqual(rep["pages"][0]["schema"]["types"], [])
+
+        # Empty main text must render em-dash rather than literal 'None structures'
+        empty_md = lint.markdown(lint.audit([URL], "", self.profile))
+        self.assertNotIn("None structures", empty_md)
+
+        # When page fetch fails with error, /robots.txt must not be fetched
+        with patch.object(
+            lint, "fetch", return_value=Response(URL, error="ValueError: Reserved hostname")
+        ) as req:
+            err_report = lint.audit([URL])
+        req.assert_called_once()
+        self.assertEqual(err_report["robots"], {})
+        self.assertNotIn("policy", err_report["pages"][0])
+
+    def test_optional_end_tags_and_offline_robots_file(self):
+        # K1: valid HTML with optional end tags omitted must not hit the 200-deep cap
+        select_html = "<h1>S</h1><select>" + "".join(
+            f"<option value='{i}'>{i}" for i in range(250)
+        ) + "</select>"
+        table_html = "<h1>T</h1><table>" + "".join(
+            f"<tr><td>a{i}<td>b{i}" for i in range(110)
+        ) + "</table>"
+        dl_html = "<h1>D</h1><dl>" + "".join(
+            f"<dt>k{i}<dd>v{i}" for i in range(105)
+        ) + "</dl>"
+        for html in (select_html, table_html, dl_html):
+            with self.subTest(html=html[:25]):
+                page = self.page(html)
+                self.assertNotIn("input.parse", {f["code"] for f in page["findings"]})
+
+        # K1: parse error message includes the underlying exception detail
+        deep = self.page("<div>" * 201)
+        parse_msg = [f["message"] for f in deep["findings"] if f["code"] == "input.parse"][0]
+        self.assertIn("200", parse_msg)
+
+        # K2: offline audit with supplied robots_txt evaluates policy
+        rep = lint.audit(
+            [URL],
+            "<h1>Atlas</h1>",
+            self.profile,
+            robots_txt="User-agent: GPTBot\nDisallow: /guide\n",
+        )
+        self.assertEqual(rep["pages"][0]["policy"]["agents"]["GPTBot"]["decision"], "disallow")
+        self.assertIn("supplied file", lint.markdown(rep))

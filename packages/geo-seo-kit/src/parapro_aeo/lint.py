@@ -1,0 +1,1111 @@
+"""Static AEO audit. Run with --help for inputs, offline behavior and exit codes."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urljoin, urlsplit
+
+from .common import decode_json, emit, md, read_text, redact, report_options, restricted
+from .network import Response, fetch, normalized, resolve
+from .profile import load_profile
+from .vocabulary import APPLICATIONS, DOMAINS, SCHEMA_TYPES
+
+Report = dict[str, Any]
+
+
+def clean(text: str) -> str:
+    return " ".join(text.split())
+
+
+def words(text: str) -> int:
+    return len(re.findall(r"[^\W_]+(?:[’'-][^\W_]+)*", text))
+
+
+def issue(record: Report, code: str, message: str, level: str = "warning") -> None:
+    record["findings"].append(dict(code=code, severity=level, message=message))
+
+
+VOID = set(
+    "area base br col embed hr img input link meta param source track wbr".split()
+)
+SKIP = set("head script style template noscript svg canvas iframe".split())
+BLOCKS = set(
+    "p div section article li dt dd blockquote pre summary details main aside "
+    "header footer nav ul ol dl table tr td th figure figcaption address form".split()
+)
+HEADINGS = {f"h{x}" for x in range(1, 7)}
+SOCIAL_TAGS = {
+    "property": ("og:title", "og:description", "og:image", "og:url"),
+    "name": ("twitter:card", "twitter:title", "twitter:description"),
+}
+
+
+@dataclass
+class Node:
+    tag: str
+    attrs: dict[str, str] = field(default_factory=dict)
+    children: list[Node | str] = field(default_factory=list)
+
+    def raw(self) -> str:
+        return "".join(x if isinstance(x, str) else x.raw() for x in self.children)
+
+    def hidden(self) -> bool:
+        return (
+            self.tag in SKIP
+            or "hidden" in self.attrs
+            or bool(
+                re.search(
+                    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+                    self.attrs.get("style", ""),
+                    re.I,
+                )
+            )
+        )
+
+
+IMPLIED_CLOSE: dict[str, set[str]] = {
+    "body": {"head", "p"},
+    "li": {"li"},
+    "option": {"option"},
+    "optgroup": {"option", "optgroup"},
+    "tr": {"td", "th", "tr"},
+    "td": {"td", "th"},
+    "th": {"td", "th"},
+    "dt": {"dt", "dd"},
+    "dd": {"dt", "dd"},
+    "thead": {"tr", "td", "th", "thead", "tbody", "tfoot"},
+    "tbody": {"tr", "td", "th", "thead", "tbody", "tfoot"},
+    "tfoot": {"tr", "td", "th", "thead", "tbody", "tfoot"},
+}
+for _block_tag in BLOCKS | HEADINGS:
+    IMPLIED_CLOSE.setdefault(_block_tag, set()).add("p")
+
+
+class Document(HTMLParser):
+    def __init__(self, html: str):
+        super().__init__()
+        self.root = Node("document")
+        self.stack = [self.root]
+        self.tags: dict[str, list[Node]] = defaultdict(list)
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        closers = IMPLIED_CLOSE.get(tag)
+        while closers and len(self.stack) > 1 and self.stack[-1].tag in closers:
+            self.stack.pop()
+        node = Node(tag, {k: v or "" for k, v in attrs})
+        self.stack[-1].children.append(node)
+        if not any(n.tag in ("template", "noscript") for n in self.stack):
+            self.tags[tag].append(node)
+        if tag not in VOID:
+            if len(self.stack) >= 200:
+                raise ValueError("HTML nesting exceeds 200 elements")
+            self.stack.append(node)
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+    def first(self, tag: str, attr: str) -> str:
+        return self.tags[tag][0].attrs.get(attr, "") if self.tags[tag] else ""
+
+
+def extract(root: Node, *, main_only: bool) -> tuple[list[tuple[str, str]], Counter]:
+    """Collect contiguous blocks once, preserving inline words and heading boundaries."""
+    counts: Counter = Counter()
+    blocks: list[tuple[str, str]] = []
+    pending: list[str] = []
+    mains: list[Node] = []
+
+    def find_main(node: Node):
+        if node.hidden():
+            return
+        if node.tag == "main" or node.attrs.get("role") == "main":
+            mains.append(node)
+            return
+        for child in node.children:
+            if isinstance(child, Node):
+                find_main(child)
+
+    def flush(tag: str):
+        value = clean("".join(pending))
+        if value or tag in HEADINGS:
+            blocks.append((tag, value))
+        pending.clear()
+
+    def visit(node: Node, parent: str):
+        tag = node.tag
+        # Hidden server-rendered fragments still need claim review.
+        if tag in SKIP or tag == "title" or (main_only and node.hidden()):
+            return
+        if main_only and (
+            tag in ("nav", "footer", "aside", "form") or (not mains and tag == "header")
+        ):
+            return
+        counts[tag] += 1
+        if "data-nosnippet" in node.attrs:
+            counts["data-nosnippet"] += 1
+        if tag == "br":
+            pending.append(" ")
+        boundary = tag in BLOCKS | HEADINGS and parent not in HEADINGS
+        if boundary:
+            if pending:
+                flush(parent)
+            parent = tag
+        for child in node.children:
+            if isinstance(child, str):
+                pending.append(child)
+            else:
+                visit(child, parent)
+        if boundary:
+            flush(tag)
+
+    if main_only:
+        find_main(root)
+    for start in mains or [root]:
+        visit(start, "body")
+        flush("body")
+    return blocks, counts
+
+
+def preflight(page: Report, doc: Document, url: str, headers: list[str]) -> None:
+    meta = [
+        {"name": n.attrs["name"].lower(), "content": n.attrs.get("content", "")}
+        for n in doc.tags["meta"]
+        if n.attrs.get("name", "").lower() in ("robots", "googlebot")
+    ]
+    page["robots_meta"] = meta
+    values = [m["content"].lower() for m in meta]
+    for header in headers:
+        applicable = True
+        for part in header.lower().split(","):
+            value = part.strip()
+            scope = re.match(r"^([\w*-]+)\s*:\s*", value)
+            if scope and scope[1] not in {
+                "max-snippet",
+                "max-image-preview",
+                "max-video-preview",
+                "unavailable_after",
+            }:
+                applicable = scope[1] in {"googlebot", "*"}
+                value = value[scope.end() :]
+            if applicable:
+                values.append(value)
+    directives = re.sub(r":\s*", ":", clean(" ".join(values)))
+    if re.search(r"(?:^|[ ,])(?:noindex|none)\b", directives):
+        issue(page, "V02.noindex", "Google indexing is disabled.", "error")
+    if re.search(r"\bnosnippet\b|\bmax-snippet\s*:\s*0\b", directives):
+        issue(page, "V02.nosnippet", "Snippet previews are disabled.", "error")
+    previews = set(re.findall(r"\bmax-image-preview\s*:\s*([\w-]+)", directives))
+    if previews != {"large"}:
+        issue(
+            page, "V02.image_preview", "Missing or conflicting max-image-preview:large."
+        )
+    base = resolve(url, doc.first("base", "href")) or url
+    canonical: list[str] = []
+    alternatives: dict[str, list[str]] = defaultdict(list)
+    for node in doc.tags["link"]:
+        rel = node.attrs.get("rel", "").lower().split()
+        target = resolve(base, node.attrs.get("href", ""))
+        if "canonical" in rel:
+            if not base and not target:
+                target = node.attrs.get("href", "").strip()
+            canonical.append(target)
+        if "alternate" in rel and "hreflang" in node.attrs:
+            alternatives[node.attrs["hreflang"].lower()].append(target)
+    page.update(
+        canonicals=canonical,
+        hreflang=dict(alternatives),
+        lang=doc.first("html", "lang").lower(),
+    )
+    if not canonical:
+        issue(page, "V02.canonical_missing", "No canonical link.")
+    elif len(canonical) != 1 or not canonical[0] or (url and canonical[0] != url):
+        issue(
+            page,
+            "V02.canonical",
+            "Expected one valid canonical matching the final URL.",
+            "error",
+        )
+    elif not url:
+        issue(
+            page,
+            "V02.canonical_unverified",
+            "Offline file has no supplied URL for comparison.",
+            "info",
+        )
+
+
+def discovery_metadata(page: Report, doc: Document) -> None:
+    contents = defaultdict(list)
+    for node in doc.tags["meta"]:
+        content = clean(node.attrs.get("content", ""))
+        if content:
+            for attribute in SOCIAL_TAGS:
+                key = node.attrs.get(attribute, "").strip().lower()
+                if key:
+                    contents[attribute, key].append(content)
+
+    descriptions = contents["name", "description"]
+    if not descriptions:
+        issue(page, "V02.description_missing", "No nonempty meta description.")
+    elif not 120 <= (length := len(descriptions[0])) <= 160:
+        issue(
+            page,
+            "V02.description_length",
+            f"Meta description is {length} characters (target 120–160).",
+        )
+
+    for attribute, tags in SOCIAL_TAGS.items():
+        for tag in tags:
+            if not contents[attribute, tag]:
+                code = tag.replace(":", "_")
+                issue(page, f"V02.{code}_missing", f"No nonempty {tag} metadata.")
+
+
+def passages(
+    page: Report, doc: Document, blocks: list[tuple[str, str]], counts: Counter
+) -> None:
+    title = clean(doc.tags["title"][0].raw()) if doc.tags["title"] else ""
+    body = " ".join(text for _, text in blocks)
+    snippet = body[:200]
+    total = words(body)
+    headings = Counter(tag for tag, text in blocks if tag in HEADINGS and text)
+    tables = counts["table"]
+    lists = counts["ul"] + counts["ol"] + counts["dl"]
+    capsules: list[Report] = []
+    for i, (tag, text) in enumerate(blocks):
+        if tag not in ("h2", "h3"):
+            continue
+        after, answer = blocks[i + 1] if i + 1 < len(blocks) else ("", "")
+        length = words(answer) if after not in HEADINGS else 0
+        direct = after in {
+            "p",
+            "div",
+            "section",
+            "article",
+            "blockquote",
+            "dd",
+            "main",
+            "body",
+        } and not (
+            re.match(
+                r"^(?:learn more|read more|click here|sign up|leer más|más información)\b",
+                answer,
+                re.I,
+            )
+            or answer.endswith("?")
+        )
+        capsules.append(
+            dict(
+                heading=text[:120],
+                next_block=after,
+                words=length,
+                covered=bool(text and direct and 35 <= length <= 75),
+            )
+        )
+    covered = sum(c["covered"] for c in capsules)
+    page["metrics"] = dict(
+        title=title,
+        title_chars=len(title),
+        first_200=snippet,
+        main_words=total,
+        headings={tag: headings[tag] for tag in sorted(HEADINGS)},
+        tables=tables,
+        lists=lists,
+        structures_per_1000_words=round((tables + lists) * 1000 / total, 2)
+        if total
+        else None,
+        capsules=capsules,
+        covered=covered,
+        eligible=len(capsules),
+    )
+    if not title:
+        issue(page, "V05.title_missing", "Missing or empty title.", "error")
+    elif len(doc.tags["title"]) != 1 or not 20 <= len(title) <= 65:
+        issue(page, "V05.title_length", "Use one title of 20–65 characters.")
+    if not headings["h1"]:
+        issue(page, "V05.h1", "Missing nonempty main H1.", "error")
+    elif headings["h1"] > 1:
+        issue(page, "V05.multiple_h1", "Multiple main H1 headings.")
+    if (
+        words(snippet) < 12
+        or not re.search(r"[.!?](?:\s|$)", snippet)
+        or re.match(
+            r"^(?:welcome to|loading\b|please enable|click here|bienvenidos? a|cargando\b)",
+            snippet,
+            re.I,
+        )
+    ):
+        issue(
+            page,
+            "V05.snippet",
+            "Check the first 200 characters for a clear sentence and substantive opening.",
+        )
+    if total < 150:
+        issue(
+            page,
+            "V05.ssr",
+            f"Only {total} main words in raw HTML (target ≥150).",
+            "error" if total < 35 else "warning",
+        )
+    if not lists + tables:
+        issue(page, "V05.structure", "No main-content lists or tables.")
+    if not capsules:
+        issue(page, "V05.headings", "No main H2 or H3 headings.")
+    elif covered < len(capsules):
+        issue(
+            page,
+            "V05.capsules",
+            f"{covered}/{len(capsules)} H2/H3 headings have a direct 35–75 word block.",
+        )
+
+
+def schema_name(value: str) -> str:
+    return re.sub(r"^(?:https?://(?:www\.)?schema\.org/|schema:)", "", value)
+
+
+def structured(page: Report, doc: Document) -> list[str]:
+    scripts = [
+        n
+        for n in doc.tags["script"]
+        if n.attrs.get("type", "").partition(";")[0].strip().lower()
+        == "application/ld+json"
+    ]
+    types: set[str] = set()
+    languages: list[str] = []
+    language_nodes: list[list[str]] = []
+    statements: list[str] = []
+    if not scripts:
+        issue(page, "V05.jsonld_missing", "No JSON-LD scripts.")
+    for index, script in enumerate(scripts, 1):
+        try:
+            data = decode_json(script.raw().strip().lstrip("\ufeff"))
+        except (ValueError, RecursionError) as exc:
+            issue(
+                page,
+                "V05.jsonld_parse",
+                f"Invalid JSON-LD in script {index} ({type(exc).__name__}).",
+                "error",
+            )
+            continue
+        pending = [(data, True)]
+        while pending:
+            obj, root = pending.pop()
+            if isinstance(obj, list):
+                if root and not obj:
+                    issue(
+                        page,
+                        "V05.type_missing",
+                        f"Empty node list in script {index}.",
+                        "error",
+                    )
+                pending.extend((entry, root) for entry in obj)
+                continue
+            if isinstance(obj, str):
+                statements.append(obj)
+            if not isinstance(obj, dict):
+                if root:
+                    issue(
+                        page,
+                        "V05.type_missing",
+                        f"Expected a node in script {index}.",
+                        "error",
+                    )
+                continue
+            if "@type" in obj:
+                raw = obj["@type"]
+                values = raw if isinstance(raw, list) else [raw]
+                names = {
+                    schema_name(v.strip())
+                    for v in values
+                    if isinstance(v, str) and v.strip()
+                }
+                if not values or any(
+                    not isinstance(v, str) or not v.strip() for v in values
+                ):
+                    issue(
+                        page,
+                        "V05.type_invalid",
+                        f"Invalid @type value in script {index}.",
+                        "error",
+                    )
+                for name in sorted(names - SCHEMA_TYPES):
+                    if name.strip():
+                        issue(
+                            page,
+                            "V05.type_unknown",
+                            f"Unrecognized Schema.org type {name[:90]} in script {index}.",
+                        )
+                types.update(names)
+                if names & APPLICATIONS:
+                    for key in obj:
+                        prop = schema_name(key)
+                        if prop in DOMAINS and not names & DOMAINS[prop]:
+                            issue(
+                                page,
+                                "V05.schema_domain",
+                                f"{sorted(names & APPLICATIONS)[0]}.{prop} is outside the listed Schema.org domains (script {index}).",
+                            )
+            elif root and "@graph" not in obj:
+                issue(
+                    page,
+                    "V05.type_missing",
+                    f"Untyped top-level or graph node in script {index}.",
+                    "error",
+                )
+            for key, value in obj.items():
+                if schema_name(key) == "inLanguage":
+                    start = len(languages)
+                    for lang in value if isinstance(value, list) else [value]:
+                        if isinstance(lang, dict):
+                            lang = lang.get("alternateName", lang.get("@value"))
+                        languages.append(
+                            lang.strip().lower() if isinstance(lang, str) else ""
+                        )
+                    language_nodes.append(languages[start:])
+                if key not in {"@context", "@type", "@id"}:
+                    pending.append((value, key == "@graph"))
+    page["schema"] = dict(
+        scripts=len(scripts),
+        types=sorted(types),
+        inLanguage=sorted(languages),
+        language_nodes=language_nodes,
+    )
+    return statements
+
+
+COMPARE = re.compile(
+    r"\b(?:cross[- ]state comparison|interstate comparison|state[- ]by[- ]state comparison|"
+    r"compar(?:e[ds]? (?:with|to)|ison (?:of|with|between)|ative analysis)|"
+    r"unlike|versus|vs\.?|comparación (?:entre|con|interestatal)|a diferencia de)\b",
+    re.I,
+)
+NEGATED = re.compile(
+    r"\b(?:no|never|without|not|cannot|can't|don't|doesn't|won't|isn't|sin)"
+    r"(?:\s+(?:a|an|any|provide|offer|make|give|use|for|promise|of|claim|say|that|there|is)){0,5}[\s,:“”\"'-]*$",
+    re.I,
+)
+
+
+def affirmative(pattern: re.Pattern, text: str) -> bool:
+    for match in pattern.finditer(text):
+        if not NEGATED.search(text[: match.start()].replace("’", "'")) and not re.match(
+            r"\s+(?:is|are) (?:not|never) (?:provided|offered|available|made)",
+            text[match.end() :],
+            re.I,
+        ):
+            return True
+    return False
+
+
+def claims(page, html, blocks, extra, profile):
+    texts = blocks + [("metadata", clean(t)) for t in extra]
+    content = " ".join(t for _, t in texts)
+    hosts = {urlsplit(page[key]).hostname or "" for key in ("url", "final_url")}
+    active = {
+        b["id"]
+        for d, b in profile.get("brands", {}).items()
+        if any(h == d or h.endswith("." + d) for h in hosts)
+        or re.search(
+            r"(?<!\w)" + re.escape(b["canonical_name"]) + r"(?!\w)", content, re.I
+        )
+    }
+    page["claim_scope"] = sorted(active)
+    terms = profile.get("restricted_terms", [])
+    if terms and any(
+        restricted(t, terms) for t in (html, content, page["url"], page["final_url"])
+    ):
+        issue(
+            page,
+            "V03.restricted",
+            "Restricted reference detected and redacted.",
+            "error",
+        )
+    checks = [
+        (rule, re.compile(rule["pattern"], re.I))
+        for rule in profile.get("lint_rules", [])
+        if ("brand" not in rule or rule["brand"] in active)
+        and (
+            "scope_pattern" not in rule
+            or re.search(rule["scope_pattern"], content + " " + page["url"], re.I)
+        )
+    ]
+    scopes: dict[int, bool] = {}
+    for i, (tag, text) in enumerate(texts, 1):
+        if tag in HEADINGS:
+            level = int(tag[1])
+            scopes = {k: v for k, v in scopes.items() if k < level}
+            scopes[level] = bool(COMPARE.search(text))
+        if tag == "metadata":
+            scopes.clear()
+        for rule, pattern in checks:
+            if rule.get("allow_comparison") and (
+                COMPARE.search(text) or any(scopes.values())
+            ):
+                continue
+            if affirmative(pattern, text):
+                issue(
+                    page,
+                    "V03." + rule["code"],
+                    f"Review claim in {tag} block {i}.",
+                    "error",
+                )
+
+
+ROLES = {
+    "Googlebot": "search",
+    "Google-Extended": "reuse policy token",
+    "OAI-SearchBot": "search",
+    "GPTBot": "training",
+    "ChatGPT-User": "user request",
+    "PerplexityBot": "search",
+    "ClaudeBot": "training",
+    "Bingbot": "search",
+}
+
+
+def robots_groups(body: str) -> dict[str, list[tuple[str, bool]]]:
+    groups: dict[str, list[tuple[str, bool]]] = defaultdict(list)
+    agents: set[str] = set()
+    directives = False
+    for line in body.removeprefix("\ufeff").splitlines():
+        key, sep, value = line.partition("#")[0].partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if not sep:
+            continue
+        if key == "user-agent":
+            if directives:
+                agents.clear()
+                directives = False
+            if value:
+                agents.add(value.lower())
+        elif key in ("allow", "disallow"):
+            directives = True
+            for agent in agents:
+                bucket = groups[agent]
+                if value:
+                    bucket.append((value, key == "allow"))
+    return dict(groups)
+
+
+def octets(path: str) -> str:
+    def percent(match: re.Match) -> str:
+        char = chr(int(match[1], 16))
+        if char.isascii() and (char.isalnum() or char in "-._~"):
+            return char
+        return match[0].upper()
+
+    return re.sub(
+        r"%([0-9a-fA-F]{2})", percent, quote(path, safe="/%?:@!$&'()*+,;=-._~")
+    )
+
+
+def glob_match(pattern: str, path: str) -> bool:
+    """Anchored prefix with '*' and optional terminal '$', without regex backtracking."""
+    exact = pattern.endswith("$")
+    parts = pattern.removesuffix("$").split("*")
+    if len(parts) == 1:
+        return path == parts[0] if exact else path.startswith(parts[0])
+    if not path.startswith(parts[0]):
+        return False
+    pos = len(parts[0])
+    for part in parts[1:-1]:
+        at = path.find(part, pos)
+        if at < 0:
+            return False
+        pos = at + len(part)
+    return path.endswith(parts[-1], pos) if exact else path.find(parts[-1], pos) >= 0
+
+
+def policy(page: Report, response: Response) -> None:
+    u = urlsplit(page["final_url"])
+    path = octets(u.path or "/") + ("?" + octets(u.query) if u.query else "")
+    matrix: Report = {}
+    page["policy"] = dict(
+        robots_url=response.hops[0]["url"] if response.hops else response.url,
+        path=path,
+        agents=matrix,
+    )
+    for name, role in ROLES.items():
+        matrix[name] = dict(role=role, decision="unknown", group=None, rules=[])
+    body = response.body.removeprefix("\ufeff")
+    if response.status != 200 or response.error or re.match(r"\s*<", body):
+        issue(
+            page,
+            "V12.unavailable",
+            f"Robots file unavailable or invalid (HTTP {response.status}). No verified rules.",
+        )
+        return
+    groups = robots_groups(body)
+    if (
+        body.strip()
+        and not groups
+        and any(
+            line.strip()
+            and not line.lstrip().lower().startswith(("#", "sitemap:", "user-agent:"))
+            for line in body.splitlines()
+        )
+    ):
+        issue(page, "V12.invalid", "Unrecognized robots file. Policy unknown.")
+        return
+    for name, entry in matrix.items():
+        group = name.lower() if name.lower() in groups else "*"
+        entry["group"] = group if group in groups else None
+        matches = []
+        for pattern, allow in groups.get(group, []):
+            p = octets(pattern)
+            if glob_match(p, path):
+                matches.append((len(p), allow, pattern))
+        best = max((m[0] for m in matches), default=-1)
+        winning = [(ok, value) for score, ok, value in matches if score == best]
+        entry["rules"] = sorted(
+            {("Allow: " if ok else "Disallow: ") + value for ok, value in winning}
+        )
+        if len({ok for ok, _ in winning}) > 1:
+            issue(
+                page,
+                "V12.tie",
+                f"{name} has equal-specificity allow and disallow rules. Allow wins.",
+            )
+        allowed = not winning or any(ok for ok, _ in winning)
+        entry["decision"] = "allow" if allowed else "disallow"
+        if not allowed and entry["role"] == "search":
+            issue(
+                page,
+                "V12.search_block",
+                f"{name} is blocked on this path. Verify intent.",
+            )
+        if not allowed and entry["role"] == "user request":
+            issue(
+                page,
+                "V12.user_block",
+                "ChatGPT-User is disallowed. User-initiated retrieval may differ.",
+                "info",
+            )
+    for role in ("search", "training"):
+        if len({a["decision"] for a in matrix.values() if a["role"] == role}) > 1:
+            issue(
+                page,
+                "V12.split",
+                f"Mixed {role} policies. Confirm provider-specific intent.",
+            )
+    for search, reuse in (
+        ("Googlebot", "Google-Extended"),
+        ("OAI-SearchBot", "GPTBot"),
+    ):
+        if matrix[search]["decision"] != matrix[reuse]["decision"]:
+            reverse = matrix[search]["decision"] == "disallow"
+            issue(
+                page,
+                "V12.purpose",
+                f"{search} and {reuse} differ. These controls are independent.",
+                "warning" if reverse else "info",
+            )
+
+
+def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
+    primary, secondary = languages
+    routes: dict[tuple, Report] = defaultdict(dict)
+    for page in pages:
+        if not page["url"]:
+            continue
+        u = urlsplit(page["url"])
+        prefix = re.match(rf"^/({primary}|{secondary})(?=/|$)", u.path)
+        route = u.path[prefix.end() :] if prefix else u.path
+        routes[u.scheme, u.netloc, route or "/", u.query][
+            prefix[1] if prefix else primary
+        ] = page
+    pairs = []
+    for sides in routes.values():
+        if not {primary, secondary} <= sides.keys():
+            continue
+        pair: Report = {
+            primary: sides[primary]["url"],
+            secondary: sides[secondary]["url"],
+            "findings": [],
+        }
+        pairs.append(pair)
+        if any("metrics" not in side for side in sides.values()):
+            issue(pair, "V11.unavailable", "Could not compare both pages.", "error")
+            continue
+        expected = {k: v["final_url"] for k, v in sides.items()}
+        expected["x-default"] = expected[primary]
+        for lang, page in sides.items():
+            if page["lang"].split("-")[0] != lang:
+                issue(
+                    pair,
+                    "V11.lang",
+                    f"{lang} page has missing or incorrect HTML language.",
+                    "error",
+                )
+            for key, target in expected.items():
+                if page["hreflang"].get(key) != [target]:
+                    issue(
+                        pair,
+                        "V11.hreflang",
+                        f"{lang} page must declare one {key} alternate targeting {target}.",
+                        "error",
+                    )
+            nodes = page["schema"]["language_nodes"]
+            if not nodes or any(
+                lang not in {s.split("-")[0] for s in values} for values in nodes
+            ):
+                issue(
+                    pair,
+                    "V11.inLanguage",
+                    f"Check JSON-LD inLanguage on the {lang} page.",
+                )
+        if len(sides[primary]["schema"]["inLanguage"]) != len(
+            sides[secondary]["schema"]["inLanguage"]
+        ):
+            issue(pair, "V11.language_count", "JSON-LD language counts differ.")
+        elif sorted(map(len, sides[primary]["schema"]["language_nodes"])) != sorted(
+            map(len, sides[secondary]["schema"]["language_nodes"])
+        ):
+            issue(
+                pair,
+                "V11.language_count",
+                "JSON-LD language declarations differ by node.",
+            )
+        if any(
+            sides[primary]["metrics"][key] != sides[secondary]["metrics"][key]
+            for key in ("headings", "document_headings")
+        ):
+            issue(
+                pair, "V11.headings", "Main or document heading counts differ by level."
+            )
+        if expected[primary] == expected[secondary]:
+            issue(pair, "V11.redirect", "Both routes resolve to the same URL.", "error")
+    return pairs
+
+
+def inspect_html(page: Report, html: str, headers: list[str], profile=None) -> None:
+    doc = Document(html)
+    preflight(page, doc, page["final_url"], headers)
+    discovery_metadata(page, doc)
+    blocks, counts = extract(doc.root, main_only=True)
+    claim_blocks, all_counts = extract(doc.root, main_only=False)
+    page["data_nosnippet"] = all_counts["data-nosnippet"]
+    if page["data_nosnippet"]:
+        issue(
+            page,
+            "V02.data_nosnippet",
+            f"{page['data_nosnippet']} data-nosnippet attributes. Review affected content.",
+        )
+    passages(page, doc, blocks, counts)
+    raw_headings = {tag: len(doc.tags[tag]) for tag in sorted(HEADINGS)}
+    page["metrics"]["document_headings"] = raw_headings
+    if raw_headings != page["metrics"]["headings"]:
+        issue(
+            page,
+            "V05.heading_scope",
+            "Document heading counts differ from visible main content. Check hidden or peripheral sections.",
+            "info",
+        )
+    statements = structured(page, doc)
+    statements.extend(m.attrs.get("content", "") for m in doc.tags["meta"])
+    statements.append(page["metrics"]["title"])
+    claims(page, html, claim_blocks, statements, profile or {})
+
+
+def audit(
+    urls: list[str],
+    html: str | None = None,
+    profile=None,
+    *,
+    robots_txt: str | None = None,
+) -> Report:
+    terms = (profile or {}).get("restricted_terms", [])
+    pages: list[Report] = []
+    cache: dict[str, Response] = {}
+    for url in urls or [""]:
+        page: Report = dict(url=url, final_url=url, findings=[], http=None)
+        pages.append(page)
+        try:
+            if html is not None:
+                inspect_html(page, html, [], profile)
+                if robots_txt is not None:
+                    robots_url = (
+                        urljoin(url, "/robots.txt") if url else "offline://robots.txt"
+                    )
+                    policy(
+                        page,
+                        Response(
+                            robots_url,
+                            robots_txt,
+                            [{"url": robots_url, "status": 200}],
+                        ),
+                    )
+                continue
+            result = fetch(url, terms)
+            page.update(http=result.evidence(), final_url=result.url)
+            redirects = sum(
+                1
+                for h in result.hops
+                if h["status"] in (301, 302, 303, 307, 308) and h["location"]
+            )
+            if redirects:
+                issue(
+                    page,
+                    "V02.redirect",
+                    f"{redirects} redirect(s). Review final destination.",
+                )
+            if result.error:
+                issue(page, "V02.fetch", result.error, "error")
+                continue
+            elif result.status != 200:
+                issue(
+                    page,
+                    "V02.status",
+                    f"Expected HTTP 200, received {result.status}.",
+                    "error",
+                )
+            else:
+                last = result.hops[-1]
+                if (last["content_type"] or "").split(";")[0].strip().lower() not in (
+                    "text/html",
+                    "application/xhtml+xml",
+                ):
+                    issue(
+                        page,
+                        "V02.content_type",
+                        "HTTP 200 response is not labeled HTML.",
+                        "error",
+                    )
+                else:
+                    inspect_html(page, result.body, last["x_robots_tag"], profile)
+            robots = urljoin(result.url, "/robots.txt")
+            if robots not in cache:
+                cache[robots] = fetch(robots, terms)
+            policy(page, cache[robots])
+        except (ValueError, AssertionError, RecursionError, UnicodeError) as exc:
+            issue(
+                page,
+                "input.parse",
+                f"Cannot parse input ({type(exc).__name__}: {exc}).",
+                "error",
+            )
+    languages = (profile or {}).get("language_pair", ["en", "es"])
+    pairs = parity(pages, languages)
+    totals = Counter(f["severity"] for row in pages + pairs for f in row["findings"])
+    report = dict(
+        generated_utc=datetime.now(timezone.utc).isoformat(),
+        offline=html is not None,
+        summary={k: totals[k] for k in ("error", "warning", "info")},
+        pages=pages,
+        pairs=pairs,
+        language_pair=languages,
+        robots={k: v.evidence() for k, v in cache.items()},
+        notes=NOTES,
+    )
+    return redact(report, terms)
+
+
+NOTES = [
+    "Page excerpts are unverified site copy. Main-text metrics exclude hidden markup and navigation. Claim review includes hidden HTML, metadata and JSON-LD.",
+    "Static HTML only. Passage and claim checks are heuristics for review. They cannot establish ranking, legal accuracy or compliance.",
+    "Targets are one 20–65 character title, ≥150 main words, a sentence and ≥12 words in the first 200 characters, and direct 35–75 word blocks after H2/H3.",
+    "Schema.org class names and application property domains for areaServed and logo use the embedded vocabulary snapshot. The first configured language is the expected x-default.",
+    "Google-Extended is a policy token without an independent crawler. Robots decisions describe file rules only. Search, training and reuse controls are independent.",
+]
+
+
+def markdown(report: Report) -> str:
+    lines = [
+        "# Technical AEO audit",
+        "",
+        report["generated_utc"],
+        "",
+        " · ".join(f"{k.title()} findings {n}" for k, n in report["summary"].items()),
+        "",
+        "| Page | HTTP | Main words | Capsules | Errors | Warnings |",
+        "|---|---|---:|---:|---|---:|",
+    ]
+    for page in report["pages"]:
+        metrics = page.get("metrics")
+        status = page["http"]["status"] if page["http"] else "offline"
+        total = metrics["main_words"] if metrics else "—"
+        coverage = (
+            f"{metrics['covered']}/{metrics['eligible']}"
+            if metrics and metrics["eligible"]
+            else "—"
+        )
+        errors = [f["code"] for f in page["findings"] if f["severity"] == "error"]
+        warnings = sum(f["severity"] == "warning" for f in page["findings"])
+        lines.append(
+            f"| {md(page['url'] or 'Offline document')} | {status or 'unknown'} | {total} | {coverage} | {md(', '.join(errors) or '—')} | {warnings} |"
+        )
+    lines.append("")
+    lines.extend("- " + note for note in report["notes"])
+
+    def findings(row):
+        lines.append("")
+        for f in row["findings"]:
+            lines.append(f"- **{f['severity']}** {f['code']} — {md(f['message'])}")
+        if not row["findings"]:
+            lines.append("No findings.")
+
+    def responses(http):
+        for hop in http["responses"]:
+            lines.append(
+                f"- HTTP {hop['status']} · {md(hop['url'])} · {md(hop['content_type'] or 'no Content-Type')}"
+                + (f" → {md(hop['location'])}" if hop["location"] else "")
+                + f" · X-Robots-Tag {md(' / '.join(hop['x_robots_tag']) or '(absent)')}"
+            )
+        if http["error"]:
+            lines.append("- " + md(http["error"]))
+
+    for page in report["pages"]:
+        lines.extend(["", f"## {md(page['url'] or 'Offline document')}", ""])
+        if page["http"]:
+            responses(page["http"])
+        elif "policy" in page:
+            lines.append(
+                "Offline input. HTTP checks skipped; robots policy evaluated from supplied file."
+            )
+        else:
+            lines.append("Offline input. HTTP and robots.txt checks skipped.")
+        if "metrics" in page:
+            m = page["metrics"]
+            lines.extend(
+                [
+                    f"- Canonical {md(', '.join(page['canonicals']) or '(missing)')}",
+                    "- Robots metadata "
+                    + md(
+                        " / ".join(
+                            x["name"] + " " + x["content"] for x in page["robots_meta"]
+                        )
+                        or "(absent)"
+                    ),
+                    f"- Title ({m['title_chars']}) {md(m['title'])}",
+                    f"- Main text {m['main_words']} words · {m['lists']} lists · {m['tables']} tables · "
+                    f"{'—' if m['structures_per_1000_words'] is None else m['structures_per_1000_words']} structures per 1,000 words",
+                    "- "
+                    + " · ".join(f"{k} {v}" for k, v in m["headings"].items())
+                    + f" · Capsules {m['covered']}/{m['eligible']}",
+                    "- Full HTML "
+                    + " · ".join(f"{k} {v}" for k, v in m["document_headings"].items()),
+                    f"- HTML lang {md(page['lang'])} · JSON-LD inLanguage {md(', '.join(page['schema']['inLanguage']) or '(absent)')}",
+                    "- Schema types "
+                    + md(", ".join(page["schema"]["types"]) or "(none)"),
+                    "",
+                    "> " + md(m["first_200"]),
+                ]
+            )
+            misses = [c for c in m["capsules"] if not c["covered"]]
+            if misses:
+                lines.extend(["", "### Headings without a qualifying answer", ""])
+                for c in misses:
+                    lines.append(
+                        f"- {md(c['heading'])} ({c['words']} words in next block)"
+                    )
+        if "policy" in page:
+            lines.extend(
+                [
+                    "",
+                    "| Token | Purpose | Decision | Group | Winning rules |",
+                    "|---|---|---|---|---|",
+                ]
+            )
+            for key, row in page["policy"]["agents"].items():
+                lines.append(
+                    f"| {key} | {row['role']} | {row['decision']} | {md(row['group'] or '—')} | {md(' / '.join(row['rules']) or '—')} |"
+                )
+        lines.extend(["", "### Findings"])
+        findings(page)
+    primary, secondary = report["language_pair"]
+    for pair in report["pairs"]:
+        lines.extend(
+            [
+                "",
+                f"## {primary.upper()}/{secondary.upper()} parity",
+                "",
+                md(pair[primary]) + " ↔ " + md(pair[secondary]),
+            ]
+        )
+        findings(pair)
+    if report["robots"]:
+        lines.extend(["", "## Robots responses", ""])
+        for http in report["robots"].values():
+            responses(http)
+    return "\n".join(lines) + "\n"
+
+
+def configure(parser):
+    parser.add_argument(
+        "--config", type=Path, help="Optional profile for claim and redaction rules"
+    )
+    report_options(parser)
+    parser.add_argument(
+        "--url",
+        action="append",
+        default=[],
+        help="HTTP(S) page, repeatable. With --html-file sets the offline URL.",
+    )
+    parser.add_argument(
+        "--urls-file",
+        type=Path,
+        help="UTF-8, one URL per line. Blank lines and # comments ignored.",
+    )
+    parser.add_argument(
+        "--html-file", type=Path, help="Audit one UTF-8 file without network requests."
+    )
+    parser.add_argument(
+        "--robots-file",
+        type=Path,
+        help="Optional UTF-8 robots.txt file to evaluate offline with --html-file.",
+    )
+
+    parser.add_argument(
+        "--fail-on-error", action="store_true", help="Exit 1 on audit errors"
+    )
+
+
+def run(args):
+    profile = load_profile(args.config) if args.config else {}
+    raw_urls: list[tuple[str, str]] = [("--url", url) for url in args.url]
+    if args.urls_file:
+        for lineno, line in enumerate(read_text(args.urls_file).splitlines(), 1):
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                raw_urls.append((f"{args.urls_file}:{lineno}", stripped))
+    normalized_urls: list[str] = []
+    for source, value in raw_urls:
+        try:
+            normalized_urls.append(normalized(value))
+        except ValueError as exc:
+            raise ValueError(f"{source} ({value!r}): {exc}") from exc
+    urls = list(dict.fromkeys(normalized_urls))
+    html = None
+    robots_txt = None
+    if args.robots_file and not args.html_file:
+        raise ValueError("--robots-file requires --html-file")
+    if args.html_file:
+        if len(urls) > 1:
+            raise ValueError("--html-file takes at most one reference URL")
+        html = read_text(args.html_file)
+        if args.robots_file:
+            robots_txt = read_text(args.robots_file)
+    elif not urls:
+        raise ValueError("Supply --url, --urls-file or --html-file")
+    report = audit(urls, html, profile, robots_txt=robots_txt)
+    emit(
+        args,
+        report,
+        markdown(report),
+        inputs=(args.config, args.html_file, args.urls_file, args.robots_file),
+    )
+    return int(args.fail_on_error and report["summary"]["error"] > 0)

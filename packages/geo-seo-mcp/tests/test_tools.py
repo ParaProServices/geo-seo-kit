@@ -1,0 +1,281 @@
+import hashlib
+import json
+import unittest
+from unittest.mock import patch
+
+from parapro_aeo_mcp import network
+from parapro_aeo_mcp.tools import call, catalogue
+
+URL = "https://source.example.invalid/news"
+FACTS = {
+    "canonical_name": "Example",
+    "launch_status": "prelaunch",
+    "forbidden_mischaracterizations": ["law firm", "Legacy-retired-example.invalid"],
+}
+GOOD = (
+    '<link rel="canonical" href="/news"><h1>News</h1><h2>What happened?</h2>'
+    "<p>" + "word " * 35 + '</p><script type="application/ld+json">'
+    '{"@context":"https://schema.org","@type":"Article","headline":"News"}</script>'
+)
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        dns = patch("socket.getaddrinfo", side_effect=AssertionError("unexpected DNS"))
+        dns.start()
+        self.addCleanup(dns.stop)
+
+    def test_catalogue_and_arguments(self):
+        tools = catalogue()
+        self.assertEqual(len(tools), 5)
+        for tool in tools:
+            self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            for args in ({}, {"extra": "unexpected"}, [], None):
+                with self.subTest(name=tool["name"], args=args), self.assertRaises(ValueError):
+                    call(tool["name"], args)
+
+    def test_extractable(self):
+        result = call("aeo_lint_html", {"html": GOOD, "canonical_url": URL})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["capsules"], [{"words": 35, "covered": True}])
+        self.assertEqual(result["ssr_words"], 38)
+
+    def test_implied_end_tags_300_items_and_hidden_reset(self):
+        many_li = "<h1>List</h1><ul>" + "".join(f"<li>item{i}" for i in range(300)) + "</ul>"
+        res_li = call("aeo_lint_html", {"html": many_li})
+        self.assertEqual(res_li["ssr_words"], 301)
+
+        many_p = "<h1>Paragraphs</h1>" + "".join(f"<p>para{i}" for i in range(300))
+        res_p = call("aeo_lint_html", {"html": many_p})
+        self.assertEqual(res_p["ssr_words"], 301)
+
+        hidden_reset = "<h1>Title</h1><p hidden>secret<p>visible words here"
+        res_hidden = call("aeo_lint_html", {"html": hidden_reset})
+        self.assertEqual(res_hidden["ssr_words"], 4)
+
+        with self.assertRaisesRegex(ValueError, "excessively nested"):
+            call("aeo_lint_html", {"html": "<div>" * 300 + "deep" + "</div>" * 300})
+
+    def test_hidden_content_robots_and_claims(self):
+        html = (
+            '<meta name="robots" content="noindex"><link rel="canonical" href="/wrong">'
+            '<script type="application/ld+json">bad</script><h2>What?</h2>'
+            "<p hidden>" + "word " * 80 + "</p><p data-nosnippet>We guarantee results.</p>"
+        )
+        result = call("aeo_lint_html", {"html": html, "canonical_url": URL})
+        self.assertEqual(result["ssr_words"], 4)
+        self.assertTrue(
+            {
+                "thin_ssr_content",
+                "canonical_mismatch",
+                "bluf_capsule",
+                "invalid_json_ld",
+                "robots_restricted",
+                "data_nosnippet",
+                "guarantee",
+            }.issubset(result["issues"])
+        )
+
+    def test_schema_graph(self):
+        for data, issue in (
+            ({"@graph": [{}]}, "schema_type"),
+            (
+                {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Q"}]},
+                "faq_answer",
+            ),
+            ({"@type": "Article"}, "article_headline"),
+            ([], "empty_json_ld"),
+        ):
+            html = '<script type="application/ld+json">' + json.dumps(data) + "</script>"
+            result = call("aeo_lint_html", {"html": html})
+            self.assertIn(issue, result["schema_issues"])
+
+    def test_facts_on_all_surfaces(self):
+        for content in (
+            "Example is live and a law firm.",
+            {"description": "Now available. Law firm."},
+            [{"description": "Launched! Law firm."}],
+            '<meta name="description" content="Example is live."><p>A law firm</p>',
+            '<script type="application/ld+json">{"description":"Live. Law firm."}</script>',
+        ):
+            result = call("aeo_check_brand_claims", {"content": content, "facts": FACTS})
+            self.assertCountEqual(
+                [f["code"] for f in result["findings"]], ["launch_status", "mischaracterization"]
+            )
+            if isinstance(content, str) and content.startswith("<meta"):
+                self.assertEqual(
+                    {f["code"]: f["surface"] for f in result["findings"]},
+                    {"launch_status": "metadata", "mischaracterization": "html"},
+                )
+            elif not isinstance(content, str) or content.startswith("<script"):
+                self.assertTrue(all(f["surface"] == "json_ld" for f in result["findings"]))
+        result = call(
+            "aeo_check_brand_claims",
+            {"content": "Coming soon.", "facts": {**FACTS, "launch_status": "live"}},
+        )
+        self.assertFalse(result["ok"])
+
+    def test_negations_and_phrase_escaping(self):
+        result = call(
+            "aeo_check_brand_claims",
+            {
+                "content": "Not yet live. It isn't a law firm. Legacy-retired-exampleXinvalid.",
+                "facts": FACTS,
+            },
+        )
+        self.assertTrue(result["ok"])
+        rules = {
+            "forbidden_claims": ["sold subscriptions"],
+            "required_claims": ["free"],
+            "legal_risks": ["attorney service"],
+            "sources": [URL],
+        }
+        answer = (
+            "Free. We have never sold subscriptions. This isn’t an attorney service. "
+            "We do not provide legal advice or guarantee results. [Source](" + URL + ")"
+        )
+        result = call("aeo_audit_llm_accuracy", {"answer": answer, "rules": rules})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["matched_sources"], [URL])
+
+    def test_later_affirmative_and_false_citation(self):
+        result = call(
+            "aeo_audit_llm_accuracy",
+            {
+                "answer": "Not a law firm, but a law firm guarantees approval. It sold subscriptions. "
+                + URL
+                + "2",
+                "rules": {
+                    "forbidden_claims": ["sold subscriptions"],
+                    "required_claims": ["free"],
+                    "sources": [URL],
+                },
+            },
+        )
+        self.assertEqual(result["hallucinations"], ["sold subscriptions"])
+        self.assertEqual(result["legal_risks"], ["law_firm", "guarantee"])
+        self.assertEqual(result["missing_claims"], ["free"])
+        self.assertTrue(result["missing_citation"])
+        self.assertEqual(result["unmatched_citation_count"], 1)
+
+    def test_negation_does_not_hide_new_assertion(self):
+        result = call(
+            "aeo_audit_llm_accuracy",
+            {
+                "answer": "It is not a law firm and provides legal advice. Source https://.",
+                "rules": {"require_citation": True},
+            },
+        )
+        self.assertEqual(result["legal_risks"], ["legal_advice"])
+        self.assertTrue(result["missing_citation"])
+
+    def test_disclaimer_referral_to_licensed_attorney_not_flagged(self):
+        disclaimer_html = (
+            "<html><head><title>Guide</title>"
+            "<link rel='canonical' href='https://example.invalid/guide'></head>"
+            "<body><main><h1>Oklahoma Guide</h1><h2>Overview</h2>"
+            "<p>" + " ".join(["facts"] * 45) + "</p>"
+            "<p>This tool does not create an attorney-client relationship. "
+            "Consult a licensed attorney for advice about your specific situation.</p>"
+            "</main></body></html>"
+        )
+        res = call("aeo_lint_html", {"html": disclaimer_html, "canonical_url": "https://example.invalid/guide"})
+        self.assertNotIn("law_firm", res["issues"])
+        claim_html = disclaimer_html.replace(
+            "Consult a licensed attorney for advice about your specific situation.",
+            "We are a licensed attorney ready to represent you.",
+        )
+        res2 = call("aeo_lint_html", {"html": claim_html, "canonical_url": "https://example.invalid/guide"})
+        self.assertIn("law_firm", res2["issues"])
+
+    def test_root_canonical_without_trailing_slash_matches_root_url(self):
+        root_html = (
+            "<html><head><title>Home</title>"
+            "<link rel='canonical' href='https://example.invalid'></head>"
+            "<body><main><h1>Home</h1><h2>Overview</h2>"
+            "<p>" + " ".join(["word"] * 45) + "</p></main></body></html>"
+        )
+        res = call("aeo_lint_html", {"html": root_html, "canonical_url": "https://example.invalid/"})
+        self.assertNotIn("canonical_mismatch", res["issues"])
+
+
+class Online(unittest.TestCase):
+    def run_tool(self, body, name="aeo_check_source_freshness", media="text/html", **kwargs):
+        headers = {
+            "content-type": media,
+            "etag": '"new"',
+            "last-modified": "Mon, 01 Jan 2024 00:00:00 GMT",
+            "x-robots-tag": "nosnippet",
+        }
+        with patch.object(
+            network,
+            "request",
+            side_effect=[
+                network.Response(URL, 200, {}, b"User-agent: *\nAllow: /"),
+                network.Response(URL, 200, headers, body),
+            ],
+        ) as request:
+            report = call(name, {"url": URL, **kwargs})
+            self.assertEqual(request.call_count, 2)
+            return report
+
+    def test_lint_url(self):
+        report = self.run_tool(GOOD.encode(), "aeo_lint_url")
+        self.assertEqual(report["robots_txt"]["status"], "checked")
+        self.assertEqual(report["issues"], ["robots_restricted"])
+        self.assertEqual(set(report["robots_txt"]["ai_crawlers"]), set(network.AI_CRAWLERS))
+        self.assertTrue(all(v == "allowed" for v in report["robots_txt"]["ai_crawlers"].values()))
+
+    def test_lint_url_flags_blocked_ai_crawler(self):
+        headers = {"content-type": "text/html"}
+        with patch.object(
+            network,
+            "request",
+            side_effect=[
+                network.Response(URL, 200, {}, b"User-agent: *\nAllow: /\nUser-agent: GPTBot\nDisallow: /\n"),
+                network.Response(URL, 200, headers, GOOD.encode()),
+            ],
+        ):
+            report = call("aeo_lint_url", {"url": URL})
+        self.assertFalse(report["ok"])
+        self.assertIn("ai_crawler_blocked", report["issues"])
+        self.assertEqual(report["robots_txt"]["ai_crawlers"]["GPTBot"], "disallowed")
+
+    def test_snapshot_and_diff(self):
+        first = self.run_tool(b"<p>Hello   world</p><script>ignore()</script>")
+        self.assertIsNone(first["changed"])
+        self.assertIsNone(first["content_changed"])
+        self.assertIsNone(first["headers_changed"])
+        snapshot = first["snapshot"]
+        self.assertEqual(snapshot["sha256"], hashlib.sha256(b"Hello world").hexdigest())
+        unchanged = self.run_tool(b"Hello\nworld", prior=snapshot)
+        self.assertFalse(unchanged["changed"])
+        self.assertFalse(unchanged["content_changed"])
+        self.assertFalse(unchanged["headers_changed"])
+        header_only_prior = {**snapshot, "etag": '"old"'}
+        header_only = self.run_tool(b"Hello world", prior=header_only_prior)
+        self.assertTrue(header_only["changed"])
+        self.assertFalse(header_only["content_changed"])
+        self.assertTrue(header_only["headers_changed"])
+        prior = {**snapshot, "etag": None, "last_modified": None}
+        result = self.run_tool(b"Modified", prior=prior)
+        self.assertTrue(result["changed"])
+        self.assertTrue(result["content_changed"])
+        self.assertTrue(result["headers_changed"])
+        self.assertEqual(set(result["diff"]), {"sha256", "etag", "last_modified"})
+        self.assertEqual(result["diff"]["etag"]["after"], '"new"')
+
+    def test_text_pdf_and_invalid_content(self):
+        result = self.run_tool("e\u0301\r\ntext".encode(), media="text/plain")
+        self.assertEqual(
+            result["snapshot"]["sha256"], hashlib.sha256("é text".encode()).hexdigest()
+        )
+        body = b"%PDF-1.7\n%%EOF"
+        self.assertEqual(
+            self.run_tool(body, media="application/pdf")["snapshot"]["sha256"],
+            hashlib.sha256(body).hexdigest(),
+        )
+        for media in ("image/png", "application/pdf"):
+            with self.assertRaises(ValueError):
+                self.run_tool(b"truncated", media=media)

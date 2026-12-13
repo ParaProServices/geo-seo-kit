@@ -1,0 +1,10 @@
+[
+  {
+    "brand": "atlas",
+    "url": "https://trail.invalid/notes",
+    "prompt_ids": ["packing"],
+    "status": "placed",
+    "placed_url": "https://trail.invalid/notes",
+    "placed_date": "2026-01-12"
+  }
+]

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parapro-aeo-installer"
+version = "0.1.0"
+description = "Offline multi-client MCP registration, Agent Skills installer, and doctor for ParaPro AEO"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ParaProServices/geo-seo-kit"
+Repository = "https://github.com/ParaProServices/geo-seo-kit"
+Issues = "https://github.com/ParaProServices/geo-seo-kit/issues"
+
+[project.scripts]
+geo-seo-setup = "aeo_universal_setup:main"
+aeo-setup = "aeo_universal_setup:main"
+
+[tool.setuptools]
+py-modules = ["aeo_universal_setup"]

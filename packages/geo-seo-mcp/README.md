@@ -1,0 +1,170 @@
+# parapro-aeo-mcp
+
+Five read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts and whether a source has changed. Three tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+
+## Install from this checkout
+
+Use Python 3.11 or later. Run this from the directory containing `pyproject.toml` in the environment you want your client to use.
+
+```sh
+python -m pip install .
+parapro-aeo-mcp --self-test
+```
+
+`parapro-aeo-mcp --self-test` verifies the installation in-process and prints `OK 5 tools`. Running `parapro-aeo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `parapro-aeo-mcp --version`, `parapro-aeo-mcp --help`, or `python -m parapro_aeo_mcp`.
+
+If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
+
+```sh
+python -c "import shutil; print(shutil.which('parapro-aeo-mcp'))"
+```
+
+## Connect a client
+
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that five tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+
+### Antigravity
+
+Open **View raw config** in the MCP manager. Use [Antigravity's configuration](https://antigravity.google/docs/mcp/) in `~/.gemini/config/mcp_config.json` globally or `.agents/mcp_config.json` in a workspace.
+
+```json
+{
+  "mcpServers": {
+    "parapro-aeo": { "command": "parapro-aeo-mcp", "args": [] }
+  }
+}
+```
+
+### Claude Code
+
+Use [project scope](https://code.claude.com/docs/en/mcp) in `.mcp.json` at the project root.
+
+```json
+{
+  "mcpServers": {
+    "parapro-aeo": { "type": "stdio", "command": "parapro-aeo-mcp", "args": [] }
+  }
+}
+```
+
+### Codex
+
+Add a [stdio server](https://developers.openai.com/codex/mcp/) to `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.parapro-aeo]
+command = "parapro-aeo-mcp"
+args = []
+```
+
+### Cursor
+
+Use [Cursor's MCP configuration](https://cursor.com/docs/mcp) in `.cursor/mcp.json` for a project or `~/.cursor/mcp.json` globally.
+
+```json
+{
+  "mcpServers": {
+    "parapro-aeo": { "command": "parapro-aeo-mcp", "args": [] }
+  }
+}
+```
+
+### Grok CLI
+
+Add a stdio server to `~/.grok/config.toml` globally or `.grok/config.toml` in a project.
+
+```toml
+[mcp_servers.parapro-aeo]
+command = "parapro-aeo-mcp"
+args = []
+```
+
+## Tool arguments and results
+
+Each example is the `arguments` object of a `tools/call` request. Read the JSON report in `result.content[0].text`. An audit finding is a successful call. Check `result.isError` for input or execution failures. The tool catalogue provides the complete input schemas.
+
+### `aeo_lint_html` · offline
+
+```json
+{"html":"<h1>Guide</h1><h2>What changed?</h2><p>A short answer.</p>"}
+```
+
+Optionally supply `canonical_url` to compare the page's canonical link with an expected HTTPS URL. No links are fetched. The report counts visible server-rendered words, checks for one H1 and measures the first block after each H2 or H3. A bottom-line-up-front (BLUF) answer passes the length heuristic at 35–75 words. Results include up to 100 block measurements, robots directives, claim risks and Schema.org JSON-LD issues.
+
+The parser checks JSON syntax, context, types, graph shape and selected Article and FAQPage fields. It cannot validate the entire Schema.org vocabulary, run JavaScript or evaluate external CSS. Treat findings as review prompts.
+
+### `aeo_lint_url` · network
+
+```json
+{"url":"https://schema.org/"}
+```
+
+Reads robots.txt before the page, follows permitted redirects and checks the final HTML, including the X-Robots-Tag header and major AI crawler directives (`GPTBot`, `OAI-SearchBot`, `ChatGPT-User`, `PerplexityBot`, `ClaudeBot`, `Google-Extended`, `Bingbot`). A disallowed path for `ParaproAEO` returns a tool error without fetching the page; a disallowed AI crawler adds `ai_crawler_blocked` to `issues`.
+
+### `aeo_check_brand_claims` · offline
+
+```json
+{
+  "content": {"description":"Example is now available."},
+  "facts": {
+    "canonical_name":"Example",
+    "launch_status":"prelaunch",
+    "forbidden_mischaracterizations":["law firm"]
+  }
+}
+```
+
+Supply one brand's plain text, HTML or parsed JSON-LD object or array. Use `live` or `prelaunch` for launch status. The optional forbidden phrases are literal strings. Findings identify visible text, metadata or JSON-LD. Scope the input to one brand because the tool does not infer who made a claim.
+
+### `aeo_audit_llm_accuracy` · offline
+
+```json
+{
+  "answer":"Example is not a law firm. It offers a free guide.",
+  "rules": {
+    "required_claims":["free guide"],
+    "forbidden_claims":["paid subscription"],
+    "legal_risks":["represents clients"],
+    "require_citation":true
+  }
+}
+```
+
+Supply at least one rule field. You can add `sources`, an array of accepted HTTPS URLs. A nonempty list defaults to requiring a citation. The audit compares cited URLs exactly, flags unlisted citations when a list is present and reports missing support. Without a list it checks citation presence only when requested. It does not open citations or establish that they substantiate a claim.
+
+The two claim tools use case-insensitive literal phrases and local English negation cues. The audit and linter also screen for common legal-service and outcome guarantees. Review ambiguous, quoted or multi-clause statements manually. This is a consistency check, not a legal opinion.
+
+### `aeo_check_source_freshness` · network
+
+```json
+{"url":"https://schema.org/"}
+```
+
+Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare the provided fields and report `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs), `changed` (either differs), and before/after values under `diff`.
+
+HTML uses extracted visible text. Text, JSON and XML use decoded text. Both normalize Unicode to NFC and collapse whitespace before hashing UTF-8 bytes. PDF files use original bytes after basic header and end-marker checks. Changes to markup or link targets alone can go undetected. No snapshots are stored by the server.
+
+## Protocol and tests
+
+The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.
+
+Run the offline suite from the checkout on POSIX systems.
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+On PowerShell use the following commands.
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m unittest discover -s tests -v
+```
+
+## Distribution
+
+[SECURITY.md](SECURITY.md) documents network limits and trust boundaries. [LICENSE](LICENSE) contains the MIT license.
+
+[server.json](server.json) targets the [Official MCP Registry](https://modelcontextprotocol.io/registry/quickstart) under `io.github.paraproservices/parapro-aeo-mcp`. The local install above works independently of any publication.
+
+<!-- mcp-name: io.github.paraproservices/parapro-aeo-mcp -->

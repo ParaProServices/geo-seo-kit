@@ -1,0 +1,226 @@
+"""Tool catalogue and argument validation shared by both wire formats."""
+
+import hashlib
+import re
+
+from . import network
+from .analysis import Page, audit_llm_accuracy, check_brand_claims, lint_html, normalize
+
+
+def lint_url(url):
+    response, robots = network.fetch(url)
+    if response.media not in {"text/html", "application/xhtml+xml"}:
+        raise ValueError("Expected HTML")
+    report = lint_html(response.text(), response.url, response.headers)
+    if any(status == "disallowed" for status in robots.get("ai_crawlers", {}).values()):
+        report["issues"].append("ai_crawler_blocked")
+        report["ok"] = not report["issues"]
+    return {**report, "url": response.url, "robots_txt": robots}
+
+
+def check_source_freshness(url, prior=None):
+    if prior is not None and prior.get("url", url) != url:
+        raise ValueError("Prior snapshot belongs to a different URL")
+    response, robots = network.fetch(url)
+    if response.media in {"text/html", "application/xhtml+xml"}:
+        data = Page(response.text()).visible.encode()
+        mode = "visible-html"
+    elif response.media.startswith("text/") or response.media in {
+        "application/json",
+        "application/xml",
+    }:
+        data = normalize(response.text()).encode()
+        mode = "text"
+    elif response.media == "application/pdf":
+        data = response.body
+        if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
+            raise ValueError("Incomplete PDF")
+        mode = "binary-pdf"
+    else:
+        raise ValueError("Unsupported media type")
+    if not data:
+        raise ValueError("Source contains no extractable content")
+    snapshot = {
+        "url": url,
+        "final_url": response.url,
+        "normalization": mode,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "etag": response.headers.get("etag"),
+        "last_modified": response.headers.get("last-modified"),
+    }
+    diff = {
+        key: {"before": value, "after": snapshot[key]}
+        for key, value in (prior or {}).items()
+        if value != snapshot[key]
+    }
+    return {
+        "snapshot": snapshot,
+        "changed": bool(diff) if prior else None,
+        "content_changed": ("sha256" in diff) if prior else None,
+        "headers_changed": bool(set(diff) & {"etag", "last_modified"}) if prior else None,
+        "diff": diff,
+        "robots_txt": robots,
+    }
+
+
+def obj(properties, *required):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+def string(limit=1_000_000):
+    return {"type": "string", "minLength": 1, "maxLength": limit, "pattern": r"\S"}
+
+
+def array(items):
+    return {"type": "array", "items": items, "maxItems": 64}
+
+
+URL = {**string(4096), "pattern": r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$"}
+TERMS = array(string(200))
+FACTS = obj(
+    {
+        "canonical_name": string(200),
+        "launch_status": {**string(64), "description": "Use prelaunch or live."},
+        "forbidden_mischaracterizations": TERMS,
+    },
+    "canonical_name",
+    "launch_status",
+)
+RULES = {
+    **obj(
+        {
+            "forbidden_claims": TERMS,
+            "required_claims": TERMS,
+            "legal_risks": TERMS,
+            "require_citation": {"type": "boolean"},
+            "sources": array(URL),
+        }
+    ),
+    "minProperties": 1,
+}
+HEADER = {"type": ["string", "null"], "maxLength": 65536}
+PRIOR = obj(
+    {
+        "url": URL,
+        "final_url": URL,
+        "normalization": string(32),
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "etag": HEADER,
+        "last_modified": HEADER,
+    },
+    "sha256",
+)
+
+TOOLS = {
+    "aeo_lint_html": (
+        "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots and risky claims.",
+        obj({"html": string(), "canonical_url": URL}, "html"),
+        lint_html,
+    ),
+    "aeo_lint_url": (
+        "Read a public HTTPS page subject to robots.txt and run HTML checks.",
+        obj({"url": URL}, "url"),
+        lint_url,
+    ),
+    "aeo_check_brand_claims": (
+        "Compare one brand's HTML, plain text or parsed JSON-LD against facts and literal phrases.",
+        obj(
+            {
+                "content": {
+                    "anyOf": [
+                        string(),
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object"}), "minItems": 1},
+                    ]
+                },
+                "facts": FACTS,
+            },
+            "content",
+            "facts",
+        ),
+        check_brand_claims,
+    ),
+    "aeo_audit_llm_accuracy": (
+        "Flag affirmative false claims, legal risks and missing or unlisted citations offline.",
+        obj({"answer": string(), "rules": RULES}, "answer", "rules"),
+        audit_llm_accuracy,
+    ),
+    "aeo_check_source_freshness": (
+        "Read one public HTTPS source. Compare normalized SHA-256 and headers with a prior snapshot.",
+        obj({"url": URL, "prior": PRIOR}, "url"),
+        check_source_freshness,
+    ),
+}
+
+
+def catalogue():
+    return [
+        {
+            "name": name,
+            "description": description,
+            "inputSchema": schema,
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": handler in (lint_url, check_source_freshness),
+            },
+        }
+        for name, (description, schema, handler) in TOOLS.items()
+    ]
+
+
+def validate(value, schema, path="arguments"):
+    """Validate only the JSON Schema keywords used in the catalogue."""
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                validate(value, option, path)
+                return
+            except ValueError:
+                continue
+        raise ValueError(f"Invalid {path}")
+    types = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+    kind = schema["type"]
+    names = [kind] if isinstance(kind, str) else kind
+    if type(value) not in [types[n] for n in names]:
+        raise ValueError(f"Invalid type for {path}")
+    if isinstance(value, dict):
+        if len(value) < schema.get("minProperties", 0):
+            raise ValueError(f"Empty {path}")
+        for key in schema.get("required", []):
+            if key not in value:
+                raise ValueError(f"Missing {path}.{key}")
+        if "properties" in schema:
+            for key, child in value.items():
+                if key not in schema["properties"]:
+                    raise ValueError(f"Unexpected field in {path}")
+                validate(child, schema["properties"][key], f"{path}.{key}")
+    if isinstance(value, list):
+        if not schema.get("minItems", 0) <= len(value) <= schema["maxItems"]:
+            raise ValueError(f"Invalid list size for {path}")
+        for child in value:
+            validate(child, schema["items"], path)
+    if isinstance(value, str):
+        pattern = schema.get("pattern")
+        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
+            raise ValueError(f"Invalid string for {path}")
+        if pattern is not None:
+            matched = (
+                re.fullmatch(pattern[1:-1], value)
+                if pattern.startswith("^") and pattern.endswith("$")
+                else re.search(pattern, value)
+            )
+            if not matched:
+                raise ValueError(f"Invalid string for {path}")
+
+
+def call(name, arguments):
+    _, schema, handler = TOOLS[name]
+    validate(arguments, schema)
+    return handler(**arguments)

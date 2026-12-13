@@ -1,0 +1,227 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import unittest
+
+from parapro_aeo_mcp.__main__ import MAX_MESSAGE, Session, serve
+
+ROOT = Path(__file__).resolve().parents[1]
+PARAMS = {
+    "protocolVersion": "2025-11-25",
+    "capabilities": {},
+    "clientInfo": {"name": "test", "version": "1.0"},
+}
+EXPECTED = {
+    "aeo_lint_html",
+    "aeo_lint_url",
+    "aeo_check_brand_claims",
+    "aeo_audit_llm_accuracy",
+    "aeo_check_source_freshness",
+}
+
+
+def request(method, rid=1, **params):
+    return {"jsonrpc": "2.0", "method": method, "id": rid, "params": params}
+
+
+READY = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+
+
+def exchange(raw):
+    sink = io.BytesIO()
+    serve(io.BytesIO(raw), sink)
+    return sink.getvalue()
+
+
+class Protocol(unittest.TestCase):
+    def test_malformed_and_recovery(self):
+        for bad, code in [
+            (b"{", -32700),
+            (b"\xff", -32700),
+            (b"NaN", -32700),
+            (b'{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}', -32700),
+            (b'{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}', -32700),
+            (b'{"a":' * 3000 + b"1" + b"}" * 3000, -32700),
+            (b"null", -32600),
+            (b"[]", -32600),
+            (b"{}", -32600),
+            (b'{"jsonrpc":"2.0","id":false,"method":"ping"}', -32600),
+            (b'{"jsonrpc":"2.0","id":null,"method":"ping"}', -32600),
+            (b'{"jsonrpc":"2.0","id":1.5,"method":"ping"}', -32600),
+            (b'{"jsonrpc":"2.0","id":[],"method":"ping"}', -32600),
+            (b'{"jsonrpc":"2.0","id":1,"method":"ping","params":[]}', -32602),
+        ]:
+            with self.subTest(bad=bad):
+                lines = exchange(
+                    bad + b"\n" + json.dumps(request("ping", 0)).encode() + b"\n"
+                ).splitlines()
+                self.assertEqual(len(lines), 2)
+                self.assertEqual(json.loads(lines[0])["error"]["code"], code)
+                self.assertEqual(json.loads(lines[1]), {"jsonrpc": "2.0", "id": 0, "result": {}})
+
+    def test_limits_and_framing_errors(self):
+        for frame in (
+            b"Content-Length: -1\r\n\r\n",
+            b"Content-Length: 5\n\n{}",
+            b"Content-Length: 2\nContent-Length: 4\n\n{}",
+            b"Content-Length: 99999999\n\n",
+        ):
+            out = exchange(frame)
+            head, body = out.split(b"\r\n\r\n")
+            self.assertEqual(head, f"Content-Length: {len(body)}".encode())
+            self.assertEqual(json.loads(body)["error"]["code"], -32700)
+        self.assertEqual(json.loads(exchange(b"x" * (MAX_MESSAGE + 1)))["error"]["code"], -32700)
+
+    def test_lifecycle_and_errors(self):
+        session = Session()
+        handle = session.handle
+        self.assertIsNone(handle(READY))
+        self.assertEqual(handle(request("tools/list"))["error"]["code"], -32002)
+        self.assertEqual(handle(request("unknown"))["error"]["code"], -32601)
+        self.assertEqual(handle(request("initialize"))["error"]["code"], -32602)
+        init = handle(request("initialize", **{**PARAMS, "protocolVersion": "unknown"}))
+        self.assertEqual(init["result"]["protocolVersion"], PARAMS["protocolVersion"])
+        self.assertEqual(handle(request("tools/list"))["error"]["code"], -32002)
+        self.assertIsNone(handle(READY))
+        self.assertIsNone(handle({"jsonrpc": "2.0", "method": "ignored"}))
+        self.assertEqual(handle(request("initialize", **PARAMS))["error"]["code"], -32600)
+        self.assertEqual(handle(request("tools/call", name="aeo.lint"))["error"]["code"], -32602)
+        self.assertEqual(handle(request("tools/list", cursor="bad"))["error"]["code"], -32602)
+        for args in (
+            {},
+            {"html": 4},
+            {"html": "hi", "extra": True},
+            {"html": "<h1>ok</h1>", "canonical_url": "https://example.invalid/\n"},
+        ):
+            self.assertTrue(
+                handle(request("tools/call", name="aeo_lint_html", arguments=args))["result"][
+                    "isError"
+                ]
+            )
+        self.assertTrue(
+            handle(
+                request(
+                    "tools/call",
+                    name="aeo_check_source_freshness",
+                    arguments={
+                        "url": "https://example.invalid/",
+                        "prior": {"sha256": "a" * 64 + "\n"},
+                    },
+                )
+            )["result"]["isError"]
+        )
+        self.assertIsNone(handle({"jsonrpc": "2.0", "id": 9, "result": {}}))
+        self.assertEqual(exchange(b'{"jsonrpc":"2.0","method":"notifications/unknown"}\n'), b"")
+
+
+class LivePipes(unittest.TestCase):
+    def exercise(self, framed):
+        with subprocess.Popen(
+            [sys.executable, "-B", "-m", "parapro_aeo_mcp"],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as process:
+            watchdog = threading.Timer(10, process.kill)
+            watchdog.start()
+            try:
+
+                def send(message):
+                    body = json.dumps(message, ensure_ascii=False).encode()
+                    if framed:
+                        head = (
+                            f"Content-Length: {len(body)}\r\nContent-Type: application/json\r\n\r\n"
+                        )
+                        process.stdin.write(head.encode() + body)
+                    else:
+                        process.stdin.write(body + b"\n")
+                    process.stdin.flush()
+                    if "id" not in message:
+                        return
+                    if framed:
+                        line = process.stdout.readline()
+                        self.assertRegex(line, rb"^Content-Length: \d+\r\n$")
+                        self.assertEqual(process.stdout.readline(), b"\r\n")
+                        data = process.stdout.read(int(line.split(b":")[1]))
+                    else:
+                        data = process.stdout.readline()
+                        self.assertTrue(data.endswith(b"\n"))
+                    response = json.loads(data)
+                    self.assertEqual(response["jsonrpc"], "2.0")
+                    self.assertEqual(response["id"], message["id"])
+                    return response["result"]
+
+                init = send(request("initialize", **PARAMS))
+                self.assertEqual(init["protocolVersion"], PARAMS["protocolVersion"])
+                self.assertIn("tools", init["capabilities"])
+                send(READY)
+                self.assertEqual(send(request("ping", "alive")), {})
+                listed = send(request("tools/list", 2))
+                self.assertEqual({t["name"] for t in listed["tools"]}, EXPECTED)
+                result = send(
+                    request(
+                        "tools/call",
+                        3,
+                        name="aeo_lint_html",
+                        arguments={"html": "<h1>Résumé</h1>\n<p>Café</p>"},
+                    )
+                )
+                self.assertFalse(result["isError"])
+                self.assertEqual(json.loads(result["content"][0]["text"])["ssr_words"], 2)
+                blocked = send(
+                    request(
+                        "tools/call",
+                        4,
+                        name="aeo_lint_url",
+                        arguments={"url": "https://127.0.0.1/"},
+                    )
+                )
+                self.assertTrue(blocked["isError"])
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+                self.assertEqual(process.stdout.read(), b"")
+                self.assertEqual(process.stderr.read(), b"")
+            finally:
+                watchdog.cancel()
+                if process.poll() is None:
+                    process.kill()
+
+    def test_newline_stdio(self):
+        self.exercise(False)
+
+    def test_content_length_stdio(self):
+        self.exercise(True)
+
+    def test_cli_flags(self):
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+        for flag, expected in (
+            ("--version", "parapro-aeo-mcp"),
+            ("--help", "Usage:"),
+            ("--self-test", "OK 5 tools"),
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-B", "-m", "parapro_aeo_mcp", flag],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(expected, proc.stdout)
+        bad = subprocess.run(
+            [sys.executable, "-B", "-m", "parapro_aeo_mcp", "--bogus"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("Usage:", bad.stderr)

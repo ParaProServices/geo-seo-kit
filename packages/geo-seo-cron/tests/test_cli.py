@@ -1,0 +1,330 @@
+import io
+import json
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from parapro_aeo_langgraph.cli import main
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory(dir=ROOT)
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "config.json"
+        self.out = self.path.parent / "reports"
+        self.original = json.loads(
+            (ROOT / "examples/run_config.json").read_text(encoding="utf-8")
+        )
+        self.args = ["--config", str(self.path), "--out-dir", str(self.out)]
+
+    def invoke(self, expected, **changes):
+        self.path.write_text(json.dumps(self.original | changes), encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(self.args)
+        self.assertEqual(code, expected, stderr.getvalue())
+        return stdout.getvalue(), stderr.getvalue()
+
+    def report(self, stem="2026-W50"):
+        return json.loads((self.out / (stem + ".json")).read_bytes())
+
+    def files(self):
+        return {p.name: p.read_bytes() for p in self.out.iterdir()}
+
+    def test_idempotent_byte_for_byte(self):
+        self.invoke(0)
+        first = self.files()
+        self.assertEqual(set(first), {"2026-W50.json", "2026-W50.md"})
+        self.assertIn(b"40.00% (4/10)", first["2026-W50.md"])
+        self.assertIsNone(self.report()["baseline_week"])
+        self.invoke(0)
+        self.assertEqual(first, self.files())
+
+    def test_approval_output_stable_and_no_dispatch(self):
+        changes = dict(proposed_actions=["draft_email", "publish"])
+        stdout, _ = self.invoke(3, **changes)
+        first = self.files()
+        self.assertIn("AWAITING_HUMAN_APPROVAL", stdout)
+        self.assertEqual(
+            self.report()["pending_approvals"], changes["proposed_actions"]
+        )
+        self.assertNotIn("__interrupt__", self.report())
+        self.invoke(3, **changes)
+        self.assertEqual(first, self.files())
+
+    def test_regression_exit_and_rerun_use_prior_week(self):
+        self.invoke(0)
+        changes = dict(week="2026-W51", run_id="next", mentions=2)
+        stdout, _ = self.invoke(5, **changes)
+        self.assertIn("regressions=1", stdout)
+        report = self.report("2026-W51")
+        self.assertEqual(report["baseline_week"], "2026-W50")
+        self.assertEqual(report["regressions"], ["Share of voice declined"])
+        self.assertEqual(report["freshness_diff"]["unchanged"], report["target_urls"])
+        first = self.files()
+        self.invoke(5, **changes)
+        self.assertEqual(first, self.files())
+        self.invoke(3, **changes, proposed_actions=["publish"])
+        self.assertEqual(self.report("2026-W51")["regressions"], report["regressions"])
+
+    def test_missing_sample_and_missing_week_are_distinct(self):
+        self.invoke(0)
+        self.invoke(5, week="2026-W51", mentions=0, total_mentions=0)
+        self.assertIn(
+            "Share of voice sample missing", self.report("2026-W51")["regressions"]
+        )
+        self.invoke(0, week="2026-W53", mentions=0)
+        w53 = self.report("2026-W53")
+        self.assertEqual(w53["baseline_week"], "2026-W51")
+        self.assertTrue(w53["baseline_gap"])
+
+    def test_partial_preserves_complete_baseline(self):
+        self.invoke(0)
+        before = self.files()
+        self.invoke(4, max_steps=1, proposed_actions=["publish"])
+        partial = self.report("2026-W50.partial")
+        self.assertEqual(partial["pending_approvals"], ["publish"])
+        self.assertTrue(partial["budget_exhausted"])
+        for name, data in before.items():
+            self.assertEqual(self.files()[name], data)
+        self.invoke(0, week="2026-W51")
+        self.assertEqual(self.report("2026-W51")["baseline_week"], "2026-W50")
+
+    def test_cost_stop_cannot_seed_baseline(self):
+        self.invoke(4, step_cost_micros=1, max_cost_micros=2)
+        self.assertEqual(self.report("2026-W50.partial")["cost_micros_used"], 2)
+        self.invoke(0, week="2026-W51")
+        self.assertIsNone(self.report("2026-W51")["baseline_week"])
+
+    def test_reject_cross_monitor_and_corrupt_history(self):
+        self.invoke(0)
+        before = self.files()
+        self.invoke(2, monitor_id="different")
+        self.invoke(2, monitor_id="different", week="2026-W51")
+        self.assertEqual(before, self.files())
+        (self.out / "2026-W50.json").write_bytes(b"{")
+        self.invoke(2, week="2026-W51")
+        self.assertFalse((self.out / "2026-W51.json").exists())
+
+    def test_bad_config_and_io_failures(self):
+        self.invoke(2, max_steps=-1)
+        self.assertFalse(self.out.exists())
+        self.path.write_bytes(b'{"max_steps":1,"max_steps":5}')
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(main(self.args), 2)
+        self.assertIn("duplicate JSON field", stderr.getvalue())
+        self.out.write_bytes(b"occupied")
+        self.invoke(1)
+        self.assertEqual(self.out.read_bytes(), b"occupied")
+
+    def test_protect_input_from_overwrite(self):
+        self.out.mkdir()
+        self.path = self.out / "2026-W50.json"
+        self.args[1] = str(self.path)
+        self.invoke(2)
+        self.assertEqual(self.report(), self.original)
+
+    def test_network_share_rejected_before_io(self):
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(
+                main(
+                    [
+                        "--config",
+                        str(self.path),
+                        "--out-dir",
+                        "//legacy-retired-example.invalid/share",
+                    ]
+                ),
+                2,
+            )
+        self.assertIn("local paths", stderr.getvalue())
+
+    @staticmethod
+    def cli_process(args):
+        # Only the running interpreter, our fixed module, and test-owned arguments.
+        return subprocess.run(  # noqa: S603
+            [sys.executable, "-B", "-m", "parapro_aeo_langgraph.cli", *args],
+            capture_output=True,
+        )
+
+    def test_cli_process_exit_codes(self):
+        for args, code in [([], 2), (self.args, 1), (["--help"], 0)]:
+            with self.subTest(args=args):
+                result = self.cli_process(args)
+                self.assertEqual(result.returncode, code, result.stderr)
+        self.path.write_text(
+            json.dumps(self.original | {"proposed_actions": ["create_pr"]}),
+            encoding="utf-8",
+        )
+        result = self.cli_process(self.args)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn(b"AWAITING_HUMAN_APPROVAL", result.stdout)
+
+    def test_utf8_bom_config_nan_rejection_and_bool_schema_version(self):
+        self.path.write_bytes(b"\xef\xbb\xbf" + json.dumps(self.original).encode("utf-8"))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(self.args), 0)
+        # Reject NaN in JSON input
+        self.path.write_text('{"monitor_id": "x", "max_steps": NaN}', encoding="utf-8")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(self.args), 2)
+        self.assertIn("NaN", err.getvalue())
+        # Reject boolean schema_version in prior week baseline
+        prior = self.out / "2026-W50.json"
+        bad = json.loads(prior.read_text(encoding="utf-8"))
+        bad["schema_version"] = True
+        prior.write_text(json.dumps(bad), encoding="utf-8")
+        self.invoke(2, week="2026-W51", run_id="catalog-2026-W51")
+
+    def test_weekly_history_collection_and_locking(self):
+        from parapro_aeo_langgraph import collect
+
+        # Skipped/partial week still detects regression against latest completed snapshot
+        self.invoke(0)  # 2026-W50 (4/10)
+        self.invoke(4, week="2026-W51", max_steps=1)  # partial W51
+        self.invoke(5, week="2026-W52", run_id="r52", mentions=1)  # compares to W50
+        w52 = self.report("2026-W52")
+        self.assertEqual(w52["baseline_week"], "2026-W50")
+        self.assertTrue(w52["baseline_gap"])
+        self.assertIn("Share of voice declined", w52["regressions"])
+        self.assertIn("Baseline gap", (self.out / "2026-W52.md").read_text(encoding="utf-8"))
+
+        # Completed rerun removes superseded .partial.* files; partial notes completed exists
+        self.invoke(0, week="2026-W51", run_id="r51-done")
+        self.assertFalse((self.out / "2026-W51.partial.json").exists())
+        self.assertFalse((self.out / "2026-W51.partial.md").exists())
+        self.invoke(4, week="2026-W51", run_id="r51-part", max_steps=1)
+        self.assertIn(
+            "completed snapshot for 2026-W51 already exists",
+            (self.out / "2026-W51.partial.md").read_text(encoding="utf-8"),
+        )
+
+        # Protect input config named <week>.partial.json from cleanup deletion
+        partial_in = self.out / "2026-W50.partial.json"
+        partial_bytes = json.dumps(self.original).encode("utf-8")
+        partial_in.write_bytes(partial_bytes)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err_pi:
+            self.assertEqual(main(["--config", str(partial_in), "--out-dir", str(self.out)]), 2)
+        self.assertTrue(partial_in.exists())
+        self.assertEqual(partial_in.read_bytes(), partial_bytes)
+        self.assertIn("input", err_pi.getvalue())
+        partial_in.unlink()
+
+        # Non-adjacent cross-monitor ownership rejected
+        _, err = self.invoke(2, monitor_id="other-monitor", week="2026-W53")
+        self.assertIn("output directory belongs to another monitor", err)
+
+        # Field-named validation errors
+        _, err_num = self.invoke(2, max_steps="5")
+        self.assertIn("max_steps", err_num)
+        _, err_unk = self.invoke(2, mystery_flag=1)
+        self.assertIn("mystery_flag", err_unk)
+
+        # Lockfile contention fails cleanly with exit 1
+        lock = self.out / ".aeo-cron.lock"
+        lock.write_text("99999\n", encoding="utf-8")
+        try:
+            _, err_lock = self.invoke(1, week="2026-W50")
+            self.assertIn("lock file", err_lock)
+        finally:
+            lock.unlink(missing_ok=True)
+
+        # Real aeo-kit lint report envelope (pages[].metrics.title/first_200) -> collect -> run
+        kit_src = ROOT.parent / "open-aeo-kit/src"
+        lint_file = self.path.parent / "lint.json"
+        if kit_src.is_dir():
+            html_file = self.path.parent / "sample.html"
+            html_file.write_text(
+                "<!doctype html><html lang='en'><head><title>Guide</title></head>"
+                "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
+                encoding="utf-8",
+            )
+            kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
+            res = subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "parapro_aeo",
+                    "lint",
+                    "--html-file",
+                    str(html_file),
+                    "--url",
+                    "https://example.invalid/guide",
+                    "--json-out",
+                    str(lint_file),
+                ],
+                capture_output=True,
+                text=True,
+                env=kit_env,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+        else:
+            lint_file.write_text(
+                json.dumps(
+                    {
+                        "pages": [
+                            {
+                                "url": "https://example.invalid/guide",
+                                "final_url": "https://example.invalid/guide",
+                                "metrics": {
+                                    "title": "Guide",
+                                    "first_200": "Direct answer about public records.",
+                                    "main_words": 5,
+                                },
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+        tracker_file = self.path.parent / "tracker.json"
+        tracker_file.write_text(
+            json.dumps(
+                {
+                    "prompts": [{"id": "p1", "brand": "demo"}],
+                    "weekly_runs": [
+                        {"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": True}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        collected = self.path.parent / "collected.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = collect.main(
+                [
+                    "--monitor-id",
+                    "demo-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_file),
+                    "--tracker-state",
+                    str(tracker_file),
+                    "--brand",
+                    "demo",
+                    "--out",
+                    str(collected),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        cfg_data = json.loads(collected.read_text(encoding="utf-8"))
+        self.assertEqual(cfg_data["pages"][0]["title"], "Guide")
+        self.assertIn("Direct answer", cfg_data["pages"][0]["text"])
+        out2 = self.path.parent / "reports2"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--config", str(collected), "--out-dir", str(out2)]), 0)
+        rep2 = json.loads((out2 / "2026-W50.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep2["sov_summary"]["mentions"], 1)
+        self.assertEqual(rep2["sov_summary"]["total_mentions"], 1)
+
+        # Public architecture doc describes neutral checkpointer injection
+        arch = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        self.assertIn("synchronous LangGraph checkpointer interface", arch)

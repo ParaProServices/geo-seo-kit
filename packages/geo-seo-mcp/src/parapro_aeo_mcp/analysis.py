@@ -1,0 +1,381 @@
+"""Offline page and claim analysis. All supplied rules are literal strings."""
+
+import json
+import re
+import unicodedata
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+
+
+def normalize(text):
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def reject_constant(_):
+    raise ValueError("Invalid JSON number")
+
+
+def strings(data):
+    if isinstance(data, dict):
+        for k, value in data.items():
+            if k not in ("@id", "@context", "url"):
+                yield from strings(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from strings(value)
+    elif isinstance(data, str):
+        yield data
+
+
+class Page(HTMLParser):
+    VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+    BLOCK = set(
+        "article aside div footer header section nav main h1 h2 h3 h4 h5 h6 li p blockquote td tr ul ol br".split()
+    )
+    P_CLOSERS = frozenset(
+        "address article aside blockquote details div dl dt dd fieldset figcaption figure footer form "
+        "h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section table ul".split()
+    )
+
+    def __init__(self, html):
+        super().__init__()
+        self.stack = []
+        self.blocks = []
+        self.buffer = []
+        self.tag = ""
+        self.metadata = []
+        self.robots = []
+        self.canonicals = []
+        self.jsonld = []
+        self.invalid = 0
+        self.nosnippet = False
+        try:
+            self.feed(html)
+            self.close()
+        except (AssertionError, RecursionError, ValueError) as exc:
+            raise ValueError("Malformed or excessively nested markup") from exc
+        self.flush()
+        self.visible = normalize(" ".join(s for _, s in self.blocks))
+
+    def flush(self):
+        text = normalize("".join(self.buffer))
+        if text:
+            self.blocks.append((self.tag, text))
+        self.buffer.clear()
+
+    def _close_open(self, targets, boundaries):
+        for i in range(len(self.stack) - 1, -1, -1):
+            open_tag, was_hidden, _ = self.stack[i]
+            if open_tag in targets:
+                if open_tag in self.BLOCK and not was_hidden:
+                    self.flush()
+                    self.tag = ""
+                del self.stack[i:]
+                return
+            if open_tag in boundaries:
+                return
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "li":
+            self._close_open({"li"}, {"ul", "ol", "menu"})
+        elif tag in {"dt", "dd"}:
+            self._close_open({"dt", "dd"}, {"dl"})
+        elif tag in {"td", "th"}:
+            self._close_open({"td", "th"}, {"tr", "table"})
+        elif tag == "tr":
+            self._close_open({"tr", "td", "th"}, {"table"})
+        elif tag == "option":
+            self._close_open({"option"}, {"select", "optgroup"})
+        if tag in self.P_CLOSERS:
+            self._close_open({"p"}, {"table", "td", "th", "caption", "template", "svg"})
+        a = {k: (v or "").strip() for k, v in attrs}
+        hidden = bool(self.stack and self.stack[-1][1])
+        if not hidden:
+            if tag == "link" and "canonical" in a.get("rel", "").lower().split():
+                self.canonicals.append(a.get("href", ""))
+            if tag == "meta":
+                name = a.get("name", a.get("property", "")).lower()
+                if name == "robots" or name.endswith("bot"):
+                    self.robots.append(a.get("content", "").lower())
+                if name in ("description", "og:title", "og:description"):
+                    self.metadata.append(a.get("content", ""))
+            if "data-nosnippet" in a:
+                self.nosnippet = True
+        hidden = (
+            hidden
+            or tag in {"script", "style", "template", "noscript", "svg"}
+            or "hidden" in a
+            or a.get("aria-hidden", "").lower() == "true"
+            or bool(
+                re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I)
+            )
+        )
+        if not hidden and tag in self.BLOCK:
+            self.flush()
+            self.tag = tag
+        if tag not in self.VOID:
+            if len(self.stack) >= 256:
+                raise ValueError("Excessive nesting")
+            self.stack.append((tag, hidden, a.get("type", "").lower().split(";")[0]))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                if tag in self.BLOCK and not self.stack[i][1]:
+                    self.flush()
+                    self.tag = ""
+                del self.stack[i:]
+                break
+
+    def handle_data(self, data):
+        if self.stack:
+            tag, hidden, kind = self.stack[-1]
+            if tag == "script" and kind == "application/ld+json":
+                try:
+                    self.jsonld.append(json.loads(data, parse_constant=reject_constant))
+                except (ValueError, RecursionError):
+                    self.invalid += 1
+            if tag == "title":
+                self.metadata.append(data)
+                return
+            if hidden:
+                return
+        self.buffer.append(data)
+
+    def surfaces(self):
+        yield "html", self.visible
+        yield "metadata", ". ".join(self.metadata)
+        for obj in self.jsonld:
+            yield "json_ld", ". ".join(strings(obj))
+
+
+def many(obj):
+    return obj if isinstance(obj, list) else [obj]
+
+
+def schema_issues(page):
+    issues = set()
+    if page.invalid:
+        issues.add("invalid_json_ld")
+    if not page.jsonld and not page.invalid:
+        issues.add("missing_json_ld")
+    for document in page.jsonld:
+        if not document:
+            issues.add("empty_json_ld")
+        for root in many(document):
+            if not isinstance(root, dict):
+                issues.add("invalid_json_ld_root")
+                continue
+            if not any(
+                isinstance(c, str) and c.rstrip("/") in ("https://schema.org", "http://schema.org")
+                for c in many(root.get("@context"))
+            ):
+                issues.add("schema_context")
+            nodes = root.get("@graph", [root])
+            if not isinstance(nodes, list) or not nodes:
+                issues.add("invalid_graph")
+                continue
+            for node in nodes:
+                types = many(node.get("@type")) if isinstance(node, dict) else []
+                if not types or not all(isinstance(t, str) and t.strip() for t in types):
+                    issues.add("schema_type")
+                    continue
+                if "Article" in types and not node.get("headline"):
+                    issues.add("article_headline")
+                if "FAQPage" in types:
+                    questions = many(node.get("mainEntity"))
+                    if not questions:
+                        issues.add("faq_question")
+                    for q in questions:
+                        if (
+                            not isinstance(q, dict)
+                            or q.get("@type") != "Question"
+                            or not q.get("name")
+                        ):
+                            issues.add("faq_question")
+                            continue
+                        answer = q.get("acceptedAnswer")
+                        if (
+                            not isinstance(answer, dict)
+                            or answer.get("@type") != "Answer"
+                            or not answer.get("text")
+                        ):
+                            issues.add("faq_answer")
+    return sorted(issues)
+
+
+RISK = {
+    "law_firm": r"law firm|licensed (?:lawyer|attorney)",
+    "legal_advice": r"(?:is|constitutes?|provides?|offers?|gives?|delivers?) (?:personalized )?legal advice",
+    "guarantee": r"guarantee[sd]? (?:a |an |your )?(?:approval|success|outcomes?|results?|clemency|pardon|win)|100% accurate",
+}
+LAUNCH = r"(?:publicly |already )?(?:live|launched|available now)|now available|open to (?:the )?public|publicly available|sign up (?:today|now)"
+NEGATION = re.compile(
+    r"(?:\b(?:no|not(?! only\b)|never|without|neither|nor|cannot)|n't)\b(?: [\w'-]+){0,5} $"
+)
+DISCLAIMER_REFERRAL = re.compile(
+    r"\b(?:consult(?:ing)?|contact(?:ing)?|hire|hiring|retain(?:ing)?|seek(?:ing)?|"
+    r"speak(?:ing)? (?:to|with)|talk(?:ing)? (?:to|with)|ask(?:ing)?|"
+    r"advice from|reviewed by|find(?:ing)?|refer(?:ral)? to)\b(?: [\w'-]+){0,4} $"
+)
+BREAK = re.compile(
+    r"[.!?;,\n]|\b(?:but|however|instead|although)\b|(?<!not )\byet\b|\band (?:it |they |we )?(?:does |do |is |are )?$"
+)
+
+
+def affirmative(text, pattern, *, allow_referral=False):
+    text = text.lower().replace("’", "'")
+    for m in re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", text):
+        prefix = BREAK.split(text[max(0, m.start() - 120) : m.start()])[-1]
+        if NEGATION.search(prefix):
+            continue
+        if allow_referral and DISCLAIMER_REFERRAL.search(prefix):
+            continue
+        if re.match(r" (?:is|are|was|were) (?:not|never)\b", text[m.end() : m.end() + 16]):
+            continue
+        return True
+    return False
+
+
+def risks(text):
+    return [
+        code
+        for code, pattern in RISK.items()
+        if affirmative(text, pattern, allow_referral=(code == "law_firm"))
+    ]
+
+
+def _norm_canonical(url):
+    p = urlsplit(url)
+    scheme = p.scheme.lower()
+    host = (p.hostname or "").lower()
+    port = p.port
+    default_port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    netloc = f"[{host}]" if ":" in host else host
+    if port and port != default_port:
+        netloc = f"{netloc}:{port}"
+    return p._replace(scheme=scheme, netloc=netloc, path=p.path or "/", fragment="").geturl()
+
+
+def lint_html(html, canonical_url=None, headers=None):
+    page = Page(html)
+    issues = []
+    if len(page.visible.split()) < 35:
+        issues.append("thin_ssr_content")
+    if sum(tag == "h1" for tag, _ in page.blocks) != 1:
+        issues.append("expected_one_h1")
+    capsules = []
+    for i, (tag, _) in enumerate(page.blocks):
+        if tag in ("h2", "h3"):
+            following, text = page.blocks[i + 1] if i + 1 < len(page.blocks) else ("", "")
+            count = 0 if following.startswith("h") else len(text.split())
+            capsules.append({"words": count, "covered": 35 <= count <= 75})
+    if not capsules or not all(c["covered"] for c in capsules):
+        issues.append("bluf_capsule")
+    if len(page.canonicals) != 1 or not page.canonicals[0]:
+        issues.append("canonical_missing_or_duplicate")
+    elif canonical_url and _norm_canonical(urljoin(canonical_url, page.canonicals[0])) != _norm_canonical(canonical_url):
+        issues.append("canonical_mismatch")
+    directives = page.robots + [(headers or {}).get("x-robots-tag", "").lower()]
+    if any(re.search(r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b", d) for d in directives):
+        issues.append("robots_restricted")
+    if page.nosnippet:
+        issues.append("data_nosnippet")
+    schema = schema_issues(page)
+    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize(text))})
+    issues.extend(schema + claims)
+    return {
+        "ok": not issues,
+        "issues": issues,
+        "ssr_words": len(page.visible.split()),
+        "capsules": capsules[:100],
+        "capsule_count": len(capsules),
+        "schema_issues": schema,
+        "robots_meta": [d[:256] for d in page.robots[:20]],
+        "claim_risks": claims,
+    }
+
+
+def check_brand_claims(content, facts):
+    if isinstance(content, str):
+        page = Page(content)
+        surfaces = list(page.surfaces())
+        if page.invalid:
+            raise ValueError("Malformed JSON-LD")
+    else:
+        surfaces = [("json_ld", ". ".join(strings(content)))]
+    status = facts["launch_status"].lower().strip().replace("-", "_").replace(" ", "_")
+    pending = status in {
+        "prelaunch",
+        "pre_launch",
+        "not_launched",
+        "coming_soon",
+        "private",
+        "private_beta",
+        "waitlist",
+        "planned",
+        "unreleased",
+    }
+    live = status in {"launched", "live", "public", "available"}
+    if not (pending or live):
+        raise ValueError("Unknown launch_status. Use prelaunch or live")
+    findings = []
+    for surface, text in surfaces:
+        text = normalize(text)
+        if (pending and affirmative(text, LAUNCH)) or (
+            live
+            and affirmative(
+                text, r"pre[- ]?launch|coming soon|not (?:yet )?(?:live|launched|available)"
+            )
+        ):
+            findings.append({"code": "launch_status", "surface": surface})
+        for term in facts.get("forbidden_mischaracterizations", []):
+            if affirmative(text, re.escape(normalize(term).lower())):
+                findings.append({"code": "mischaracterization", "surface": surface, "term": term})
+    return {"brand": facts["canonical_name"], "ok": not findings, "findings": findings}
+
+
+def cited_urls(answer):
+    for match in re.finditer(r"""(?<![\w/])https://[^\s<>"'\])]+""", answer):
+        url = match[0].rstrip(".,;:")
+        try:
+            parts = urlsplit(url)
+            if parts.hostname and parts.username is None:
+                yield url
+        except ValueError:
+            continue
+
+
+def audit_llm_accuracy(answer, rules):
+    text = normalize(answer)
+    hallucinations = [
+        s
+        for s in rules.get("forbidden_claims", [])
+        if affirmative(text, re.escape(normalize(s).lower()))
+    ]
+    missing = [
+        s
+        for s in rules.get("required_claims", [])
+        if not affirmative(text, re.escape(normalize(s).lower()))
+    ]
+    legal = risks(text)
+    for s in rules.get("legal_risks", []):
+        if affirmative(text, re.escape(normalize(s).lower())):
+            legal.append(s)
+    citations = set(cited_urls(answer))
+    sources = set(rules.get("sources", []))
+    supported = sorted(sources.intersection(citations))
+    unsupported = len(citations - sources)
+    needs = rules.get("require_citation", bool(sources))
+    missing_citation = needs and not (supported if sources else citations)
+    return {
+        "ok": not (
+            hallucinations or missing or legal or missing_citation or (sources and unsupported)
+        ),
+        "hallucinations": hallucinations,
+        "missing_claims": missing,
+        "legal_risks": legal,
+        "matched_sources": supported,
+        "unmatched_citation_count": unsupported,
+        "missing_citation": missing_citation,
+    }
