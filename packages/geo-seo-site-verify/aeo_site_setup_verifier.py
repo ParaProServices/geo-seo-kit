@@ -684,6 +684,7 @@ def crawl(
     queue = deque([(site.seed, 0, None)])
     seen = {site.seed}
     linked_targets = {site.seed.partition("?")[0]}
+    robots_skipped = set()
     pages = []
     broken_links = []
     ignored = 0
@@ -710,7 +711,11 @@ def crawl(
             except ValueError:
                 ignored += 1
                 continue
-            linked_targets.add(link.partition("?")[0])
+            clean_target = link.partition("?")[0]
+            linked_targets.add(clean_target)
+            if site.policy is not None and not site.policy.allows(link[len(site.root) :]):
+                robots_skipped.add(clean_target)
+                continue
             if len(queue) + len(pages) >= max_pages:
                 continue
             if link not in seen:
@@ -730,6 +735,7 @@ def crawl(
         "host": site.host,
         "robots": site.robot_report(),
         "pages": pages,
+        "robots_skipped": sorted(robots_skipped)[:200],
         "broken_links": broken_links,
         "orphan_sitemap_urls": orphan_sitemap_urls,
         "crawl_truncated": crawl_truncated,
@@ -1046,6 +1052,17 @@ def _crawl_findings(report):
                 }
             )
     for page in report.get("pages", []):
+        if page.get("error") == "robots denied":
+            if page.get("depth", 0) == 0:
+                findings.append(
+                    {
+                        "code": "seed_robots_denied",
+                        "severity": "medium",
+                        "message": f"Seed URL {page.get('url')} is disallowed by robots.txt.",
+                        "fix": "Confirm whether the seed URL should be publicly crawlable in robots.txt.",
+                    }
+                )
+            continue
         if page.get("error") or page.get("status") != 200:
             findings.append(
                 {

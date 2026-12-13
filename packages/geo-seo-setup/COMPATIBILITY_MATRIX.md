@@ -99,7 +99,7 @@ agy mcp list
 
 In a session, `/mcp` shows server status and `/skills` lists [discovered customizations](https://antigravity.google/docs/customization-discovery/). Global skills can live under `~/.gemini/config/skills/`.
 
-Use `^[a-zA-Z0-9_-]{1,64}$` for tool names. Doctor checks declared names and, for Antigravity and AEO captures, the qualified form `mcp_<server>_<tool>`. The prefix `mcp_aeo_` leaves 56 characters. Use `aeo_lint_html` instead of dotted names. See the [Antigravity MCP documentation](https://antigravity.google/docs/mcp/) for client tool naming requirements. This is a client compatibility check, not a universal MCP limit.
+Use `^[a-zA-Z0-9_-]{1,64}$` for tool names. Doctor checks declared names and, for Antigravity and AEO captures, the qualified form `mcp_<server>_<tool>`. The prefix `mcp_geo_seo_` leaves 52 characters. Use `aeo_lint_html` instead of dotted names. See the [Antigravity MCP documentation](https://antigravity.google/docs/mcp/) for client tool naming requirements. This is a client compatibility check, not a universal MCP limit.
 
 ## Cursor
 

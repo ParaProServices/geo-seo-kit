@@ -809,6 +809,33 @@ class ParserHardening(unittest.TestCase):
         self.assertIn("sitemap_missing_lastmod", setup_codes)
         self.assertIn("markdown_negotiation_missing_vary", setup_codes)
 
+    def test_crawl_skips_and_deduplicates_robots_disallowed_links(self):
+        routes = {
+            ROBOTS: plain("User-agent: *\nAllow: /\nDisallow: /login\n"),
+            SEED: v.Response(
+                SEED,
+                200,
+                b'<body><h1>Home</h1><a href="/login">Sign in</a><a href="/login?next=/app">Login</a><a href="/about">About</a></body>',
+                mime="text/html",
+            ),
+            ROOT + "/about": v.Response(
+                ROOT + "/about",
+                200,
+                b"<body><h1>About</h1><p>Public guide content.</p></body>",
+                mime="text/html",
+            ),
+        }
+        with (
+            patch.object(v, "get_once", side_effect=routes.__getitem__) as mock_get,
+            patch.object(v.time, "sleep"),
+        ):
+            rep = v.crawl(SEED, max_pages=10, max_depth=2)
+        self.assertEqual(rep["robots_skipped"], [ROOT + "/login"])
+        self.assertEqual([p["url"] for p in rep["pages"]], [SEED, ROOT + "/about"])
+        codes = {f["code"] for f in rep["findings"]}
+        self.assertNotIn("page_fetch_failed", codes)
+        self.assertEqual(mock_get.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

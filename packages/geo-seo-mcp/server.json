@@ -1,12 +1,12 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.paraproservices/parapro-aeo-mcp",
+  "name": "io.github.paraproservices/geo-seo-mcp",
   "description": "Read-only HTML extractability, brand accuracy and public source freshness checks.",
   "version": "0.1.0",
   "packages": [
     {
       "registryType": "pypi",
-      "identifier": "parapro-aeo-mcp",
+      "identifier": "geo-seo-mcp",
       "version": "0.1.0",
       "runtimeHint": "uvx",
       "transport": {"type": "stdio"}

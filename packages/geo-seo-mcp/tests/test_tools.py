@@ -13,6 +13,10 @@ FACTS = {
     "forbidden_mischaracterizations": ["law firm", "Legacy-retired-example.invalid"],
 }
 GOOD = (
+    '<meta name="description" content="Official public news summary covering recent verified updates, primary source citations, and structured reference links for readers.">'
+    '<meta property="og:title" content="News"><meta property="og:description" content="Verified public news summary.">'
+    '<meta property="og:image" content="https://source.example.invalid/og.png"><meta property="og:url" content="https://source.example.invalid/news">'
+    '<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="News"><meta name="twitter:description" content="Verified public news summary.">'
     '<link rel="canonical" href="/news"><h1>News</h1><h2>What happened?</h2>'
     "<p>" + "word " * 35 + '</p><script type="application/ld+json">'
     '{"@context":"https://schema.org","@type":"Article","headline":"News"}</script>'
@@ -198,6 +202,11 @@ class Offline(unittest.TestCase):
         )
         res = call("aeo_lint_html", {"html": root_html, "canonical_url": "https://example.invalid/"})
         self.assertNotIn("canonical_mismatch", res["issues"])
+        self.assertIn("description_missing", res["issues"])
+        self.assertIn("social_meta_missing", res["issues"])
+        self.assertEqual(res["meta_discovery"]["description_length"], 0)
+        self.assertIn("og:title", res["meta_discovery"]["missing_social_tags"])
+        self.assertIn("twitter:card", res["meta_discovery"]["missing_social_tags"])
 
 
 class Online(unittest.TestCase):

@@ -44,6 +44,7 @@ class Page(HTMLParser):
         self.buffer = []
         self.tag = ""
         self.metadata = []
+        self.meta_tags = {}
         self.robots = []
         self.canonicals = []
         self.jsonld = []
@@ -94,6 +95,12 @@ class Page(HTMLParser):
             if tag == "link" and "canonical" in a.get("rel", "").lower().split():
                 self.canonicals.append(a.get("href", ""))
             if tag == "meta":
+                content = normalize(a.get("content", ""))
+                if content:
+                    for attr_key in ("name", "property"):
+                        key_val = a.get(attr_key, "").lower()
+                        if key_val:
+                            self.meta_tags.setdefault((attr_key, key_val), []).append(content)
                 name = a.get("name", a.get("property", "")).lower()
                 if name == "robots" or name.endswith("bot"):
                     self.robots.append(a.get("content", "").lower())
@@ -257,6 +264,17 @@ def _norm_canonical(url):
     return p._replace(scheme=scheme, netloc=netloc, path=p.path or "/", fragment="").geturl()
 
 
+SOCIAL_META_TAGS = (
+    ("property", "og:title"),
+    ("property", "og:description"),
+    ("property", "og:image"),
+    ("property", "og:url"),
+    ("name", "twitter:card"),
+    ("name", "twitter:title"),
+    ("name", "twitter:description"),
+)
+
+
 def lint_html(html, canonical_url=None, headers=None):
     page = Page(html)
     issues = []
@@ -276,6 +294,19 @@ def lint_html(html, canonical_url=None, headers=None):
         issues.append("canonical_missing_or_duplicate")
     elif canonical_url and _norm_canonical(urljoin(canonical_url, page.canonicals[0])) != _norm_canonical(canonical_url):
         issues.append("canonical_mismatch")
+    descriptions = page.meta_tags.get(("name", "description"), [])
+    description_length = len(descriptions[0]) if descriptions else 0
+    if not descriptions:
+        issues.append("description_missing")
+    elif not 120 <= description_length <= 160:
+        issues.append("description_length")
+    missing_social = [
+        tag_name
+        for attr_key, tag_name in SOCIAL_META_TAGS
+        if not page.meta_tags.get((attr_key, tag_name))
+    ]
+    if missing_social:
+        issues.append("social_meta_missing")
     directives = page.robots + [(headers or {}).get("x-robots-tag", "").lower()]
     if any(re.search(r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b", d) for d in directives):
         issues.append("robots_restricted")
@@ -291,6 +322,10 @@ def lint_html(html, canonical_url=None, headers=None):
         "capsules": capsules[:100],
         "capsule_count": len(capsules),
         "schema_issues": schema,
+        "meta_discovery": {
+            "description_length": description_length,
+            "missing_social_tags": missing_social,
+        },
         "robots_meta": [d[:256] for d in page.robots[:20]],
         "claim_risks": claims,
     }

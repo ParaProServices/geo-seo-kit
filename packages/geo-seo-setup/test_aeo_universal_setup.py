@@ -30,7 +30,7 @@ SKILLS = {
     "antigravity": ".agents/skills",
     "cursor": ".agents/skills",
 }
-STDIO = {"command": "parapro-aeo-mcp", "args": []}
+STDIO = {"command": "geo-seo-mcp", "args": []}
 MANIFEST = '---\nname: aeo-test\ndescription: "Review: local fixtures."\n---\n\n# Test\nReview.\n'
 
 
@@ -79,7 +79,7 @@ class Generation(InstallerCase):
         for flags in ((), ("--dry-run",)):
             out = self.generate(*flags)
             self.assertIn("DRY RUN", out)
-            self.assertIn("parapro-aeo-mcp", out)
+            self.assertIn("geo-seo-mcp", out)
             self.assertEqual(out.count("create "), 5)
             self.assertFalse(self.root.exists())
 
@@ -108,10 +108,10 @@ class Generation(InstallerCase):
                 self.assertEqual(files, [self.root / rel])
                 text = files[0].read_text(encoding="utf-8")
                 if platform in ("grok", "codex"):
-                    self.assertEqual(tomllib.loads(text), {"mcp_servers": {"aeo": STDIO}})
+                    self.assertEqual(tomllib.loads(text), {"mcp_servers": {"geo_seo": STDIO}})
                 else:
                     entry = STDIO if platform == "antigravity" else {**STDIO, "type": "stdio"}
-                    self.assertEqual(json.loads(text), {"mcpServers": {"aeo": entry}})
+                    self.assertEqual(json.loads(text), {"mcpServers": {"geo_seo": entry}})
                 self.doctor()
 
     def test_all_second_apply_skips_replacement(self):
@@ -128,7 +128,7 @@ class Generation(InstallerCase):
         path = save(self.root / rel, '{"mcpServers":{"keep":{"command":"old"}}}')
         self.generate("--antigravity-global", "--apply", platform="antigravity")
         self.assertEqual(json.loads(path.read_bytes())["mcpServers"],
-                         {"keep": {"command": "old"}, "aeo": STDIO})
+                         {"keep": {"command": "old"}, "geo_seo": STDIO})
         self.assertFalse((self.root / ".agents").exists())
         self.doctor()
 
@@ -142,7 +142,7 @@ class Generation(InstallerCase):
                 text = path.read_bytes().decode()
                 self.assertIn("1.234567890123456789", text)
                 value = json.loads(text)
-                self.assertEqual(value["mcpServers"].pop("aeo")["command"], STDIO["command"])
+                self.assertEqual(value["mcpServers"].pop("geo_seo")["command"], STDIO["command"])
                 self.assertEqual(value, json.loads(original))
                 self.generate("--apply", platform=platform)
                 self.assertEqual(path.read_bytes(), text.encode())
@@ -152,7 +152,7 @@ class Generation(InstallerCase):
             path = save(self.root / ".mcp.json", text)
             self.generate("--apply", platform="claude")
             data = json.loads(path.read_bytes())
-            self.assertIn("aeo", data["mcpServers"])
+            self.assertIn("geo_seo", data["mcpServers"])
             if "other" in text:
                 self.assertEqual(data["other"], ["a"])
 
@@ -166,7 +166,7 @@ class Generation(InstallerCase):
                 after = path.read_bytes()
                 self.assertTrue(after.startswith(original))
                 data = tomllib.loads(after.decode())
-                self.assertEqual(data["mcp_servers"].pop("aeo"), STDIO)
+                self.assertEqual(data["mcp_servers"].pop("geo_seo"), STDIO)
                 self.assertEqual(data, tomllib.loads(original.decode()))
                 self.generate("--apply", platform=platform)
                 self.assertEqual(path.read_bytes(), after)
@@ -181,22 +181,22 @@ class Generation(InstallerCase):
                 text = path.read_bytes().decode()
                 self.assertIn("# kept", text)
                 result = tomllib.loads(text)
-                self.assertEqual(result["mcp_servers"].pop("aeo"), STDIO)
+                self.assertEqual(result["mcp_servers"].pop("geo_seo"), STDIO)
                 self.assertEqual(result, tomllib.loads(source))
 
     def test_same_name_conflict_prevents_entire_batch(self):
         for platform, rel in CONFIGS.items():
             with self.subTest(platform=platform):
                 self.root = self.base / platform
-                save(self.root / rel, 'mcp_servers.aeo.command = "local"'
-                     if rel.endswith(".toml") else '{"mcpServers":{"aeo":{"command":"local"}}}')
+                save(self.root / rel, 'mcp_servers.geo_seo.command = "local"'
+                     if rel.endswith(".toml") else '{"mcpServers":{"geo_seo":{"command":"local"}}}')
                 before = snapshot(self.root)
                 self.assertIn("conflict", self.generate("--apply", expected=1))
                 self.assertEqual(snapshot(self.root), before)
 
     def test_compatible_external_settings_preserved(self):
         path = save(self.root / ".codex/config.toml",
-                    '[mcp_servers.aeo]\ncommand = "parapro-aeo-mcp"\nenabled = false')
+                    '[mcp_servers.geo_seo]\ncommand = "geo-seo-mcp"\nenabled = false')
         before = path.read_bytes()
         self.generate("--apply")
         self.assertEqual(path.read_bytes(), before)
@@ -363,7 +363,7 @@ class Diagnostics(InstallerCase):
     def test_invalid_structure_or_command(self):
         for value in ({"mcp_servers": {}}, {"mcpServers": []},
                       {"mcpServers": {"other": 1}}, {"mcpServers": {"other": {}}},
-                      {"mcpServers": {"aeo": {"command": "unexpected"}}},
+                      {"mcpServers": {"geo_seo": {"command": "unexpected"}}},
                       {"mcpServers": {"other": {"args": "oops", "command": "other"}}}):
             with self.subTest(data=value):
                 save(self.root / ".mcp.json", json.dumps(value))
@@ -376,11 +376,11 @@ class Diagnostics(InstallerCase):
                 with self.subTest(key=key, name=name):
                     names = {name: {"eager": True}} if key == "tools" else [name]
                     save(self.root / CONFIGS["antigravity"],
-                         json.dumps({"mcpServers": {"aeo": {**STDIO, key: names}}}))
+                         json.dumps({"mcpServers": {"geo_seo": {**STDIO, key: names}}}))
                     self.assertIn("unsafe tool", self.doctor(expected=1))
-        for name in ("A-b_012", "a" * 56):
+        for name in ("A-b_012", "a" * 52):
             save(self.root / CONFIGS["antigravity"], json.dumps(
-                {"mcpServers": {"aeo": {**STDIO, "enabledTools": [name]}}}))
+                {"mcpServers": {"geo_seo": {**STDIO, "enabledTools": [name]}}}))
             self.doctor()
         path = self.root / CONFIGS["codex"]
         save(path, path.read_bytes() + b'enabled_tools = ["x.y"]\n')
@@ -389,11 +389,11 @@ class Diagnostics(InstallerCase):
     def test_raw_and_qualified_length_limits(self):
         self.assertTrue(setup.safe_tool("X" * 64))
         self.assertFalse(setup.safe_tool("X" * 65))
-        self.assertTrue(setup.safe_tool("X" * 56, "aeo"))
-        self.assertFalse(setup.safe_tool("X" * 57, "aeo"))
+        self.assertTrue(setup.safe_tool("X" * 52, "geo_seo"))
+        self.assertFalse(setup.safe_tool("X" * 53, "geo_seo"))
 
     def test_skill_tool_examples(self):
-        for tool in ("aeo_lint_html", "aeo.lint", "x" * 57):
+        for tool in ("aeo_lint_html", "aeo.lint", "x" * 53):
             block = json.dumps({"name": tool, "arguments": {}})
             save(self.manifest, MANIFEST + "```json\n" + block + "\n```\n")
             save(self.root / ".agents/skills/aeo-test/SKILL.md", self.manifest.read_bytes())
@@ -488,7 +488,7 @@ class Diagnostics(InstallerCase):
         marker = "ghp_1234567890abcdef1234567890"
         save(
             self.root / ".grok/config.toml",
-            f'[mcp_servers.aeo]\ncommand = "parapro-aeo-mcp" # {marker}\nargs = []\n',
+            f'[mcp_servers.geo_seo]\ncommand = "geo-seo-mcp" # {marker}\nargs = []\n',
         )
         out = self.doctor(expected=1)
         self.assertIn("possible literal secret", out)
@@ -496,7 +496,7 @@ class Diagnostics(InstallerCase):
 
     def test_hardening_backup_and_secret_regressions(self):
         # --command abs path, PATH warning, and Next steps
-        abs_cmd = os.path.abspath(str(self.base / "parapro-aeo-mcp"))
+        abs_cmd = os.path.abspath(str(self.base / "geo-seo-mcp"))
         with patch.object(setup.shutil, "which", return_value=None):
             out = self.generate("--platform", "claude", "--command", abs_cmd, "--apply")
             self.assertIn("Next:", out)

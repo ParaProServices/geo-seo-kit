@@ -201,7 +201,7 @@ class LivePipes(unittest.TestCase):
     def test_cli_flags(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
         for flag, expected in (
-            ("--version", "parapro-aeo-mcp"),
+            ("--version", "geo-seo-mcp"),
             ("--help", "Usage:"),
             ("--self-test", "OK 5 tools"),
         ):

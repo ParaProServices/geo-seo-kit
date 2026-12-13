@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "parapro-aeo-langgraph"
+name = "geo-seo-cron"
 version = "0.1.0"
 description = "Read-only weekly answer engine optimization audits with optional LangGraph orchestration"
 readme = "README.md"

@@ -30,7 +30,7 @@ Open **View raw config** in the MCP manager. Use [Antigravity's configuration](h
 ```json
 {
   "mcpServers": {
-    "parapro-aeo": { "command": "parapro-aeo-mcp", "args": [] }
+    "geo-seo": { "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -42,7 +42,7 @@ Use [project scope](https://code.claude.com/docs/en/mcp) in `.mcp.json` at the p
 ```json
 {
   "mcpServers": {
-    "parapro-aeo": { "type": "stdio", "command": "parapro-aeo-mcp", "args": [] }
+    "geo-seo": { "type": "stdio", "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -52,8 +52,8 @@ Use [project scope](https://code.claude.com/docs/en/mcp) in `.mcp.json` at the p
 Add a [stdio server](https://developers.openai.com/codex/mcp/) to `~/.codex/config.toml`.
 
 ```toml
-[mcp_servers.parapro-aeo]
-command = "parapro-aeo-mcp"
+[mcp_servers.geo-seo]
+command = "geo-seo-mcp"
 args = []
 ```
 
@@ -64,7 +64,7 @@ Use [Cursor's MCP configuration](https://cursor.com/docs/mcp) in `.cursor/mcp.js
 ```json
 {
   "mcpServers": {
-    "parapro-aeo": { "command": "parapro-aeo-mcp", "args": [] }
+    "geo-seo": { "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -74,8 +74,8 @@ Use [Cursor's MCP configuration](https://cursor.com/docs/mcp) in `.cursor/mcp.js
 Add a stdio server to `~/.grok/config.toml` globally or `.grok/config.toml` in a project.
 
 ```toml
-[mcp_servers.parapro-aeo]
-command = "parapro-aeo-mcp"
+[mcp_servers.geo-seo]
+command = "geo-seo-mcp"
 args = []
 ```
 
@@ -165,6 +165,6 @@ python -m unittest discover -s tests -v
 
 [SECURITY.md](SECURITY.md) documents network limits and trust boundaries. [LICENSE](LICENSE) contains the MIT license.
 
-[server.json](server.json) targets the [Official MCP Registry](https://modelcontextprotocol.io/registry/quickstart) under `io.github.paraproservices/parapro-aeo-mcp`. The local install above works independently of any publication.
+[server.json](server.json) targets the [Official MCP Registry](https://modelcontextprotocol.io/registry/quickstart) under `io.github.paraproservices/geo-seo-mcp`. The local install above works independently of any publication.
 
-<!-- mcp-name: io.github.paraproservices/parapro-aeo-mcp -->
+<!-- mcp-name: io.github.paraproservices/geo-seo-mcp -->

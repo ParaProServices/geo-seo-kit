@@ -77,7 +77,7 @@ class Session:
             result = {
                 "protocolVersion": version if version in VERSIONS else VERSIONS[0],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "parapro-aeo-mcp", "version": __version__},
+                "serverInfo": {"name": "geo-seo-mcp", "version": __version__},
             }
             self.state = "initializing"
         elif method not in ("tools/list", "tools/call"):
@@ -235,7 +235,7 @@ def main(argv=None):
         print("Runs the read-only AEO MCP server over stdio when invoked without flags.")
         return
     if args == ["--version"]:
-        print(f"parapro-aeo-mcp {__version__}")
+        print(f"geo-seo-mcp {__version__}")
         return
     if args == ["--self-test"]:
         ok, message = self_test()

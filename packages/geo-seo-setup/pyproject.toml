@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "parapro-aeo-installer"
+name = "geo-seo-setup"
 version = "0.1.0"
 description = "Offline multi-client MCP registration, Agent Skills installer, and doctor for ParaPro AEO"
 readme = "README.md"

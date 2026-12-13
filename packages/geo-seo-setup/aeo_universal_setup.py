@@ -34,8 +34,8 @@ SKILLS = {
     "antigravity": ".agents/skills",
     "cursor": ".agents/skills",
 }
-SERVER = "aeo"
-COMMAND = "parapro-aeo-mcp"
+SERVER = "geo_seo"
+COMMAND = "geo-seo-mcp"
 TOOL = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -526,7 +526,7 @@ def _command_path_warning(cmd=COMMAND):
     if resolved is None:
         return (
             f"WARN {cmd} not found on PATH: run "
-            '"python -m pip install parapro-aeo-mcp" in the environment your client launches, '
+            '"python -m pip install geo-seo-mcp" in the environment your client launches, '
             "or register an absolute path with --command."
         )
     return None
@@ -537,13 +537,13 @@ def _next_steps_for(platforms, command=COMMAND):
     if "claude" in platforms:
         steps.append("Claude Code: approve the project MCP server on first open, then run `claude mcp list`.")
     if "grok" in platforms:
-        steps.append("Grok CLI: run `grok --trust mcp doctor aeo` (first time in a project) to verify stdio connectivity.")
+        steps.append("Grok CLI: run `grok --trust mcp doctor geo_seo` (first time in a project) to verify stdio connectivity.")
     if "codex" in platforms:
         steps.append("Codex CLI: ensure this project is trusted so `.codex/config.toml` loads, then run `codex mcp list`.")
     if "antigravity" in platforms:
         steps.append("Antigravity CLI: restart session or run `/mcp` and `/skills` (or `agy mcp list`).")
     if "cursor" in platforms:
-        steps.append("Cursor: restart or open Settings -> MCP to enable the `aeo` server.")
+        steps.append("Cursor: restart or open Settings -> MCP to enable the `geo_seo` server.")
     warn = _command_path_warning(command)
     if warn:
         steps.append(warn)
@@ -692,7 +692,7 @@ def main(argv=None):
             next_steps = _next_steps_for(platforms, args.command)
         else:
             plan = skill_plan(root_dir(args.skills_src), root_dir(args.target_dir), platforms)
-            next_steps = ["Run `aeo-setup doctor --project-dir <dir>` to verify installed skills and configs."]
+            next_steps = ["Run `geo-seo-setup doctor --project-dir <dir>` to verify installed skills and configs."]
         execute(plan, args.apply, next_steps=next_steps)
         return 0
     except Problem as exc:

@@ -16,7 +16,7 @@ class Distribution(unittest.TestCase):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
         self.assertEqual(project["dependencies"], [])
-        self.assertEqual(project["name"], "parapro-aeo-mcp")
+        self.assertEqual(project["name"], "geo-seo-mcp")
         self.assertEqual(project["scripts"][project["name"]], "parapro_aeo_mcp.__main__:main")
         self.assertIn("mcp-name: " + manifest["name"], README)
         self.assertEqual(manifest["version"], __version__)
@@ -26,7 +26,7 @@ class Distribution(unittest.TestCase):
         self.assertEqual(manifest["packages"][0]["transport"], {"type": "stdio"})
         self.assertRegex(manifest["name"], r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
         self.assertFalse(manifest["name"].startswith("io.github.example/"))
-        self.assertEqual(manifest["name"], "io.github.paraproservices/parapro-aeo-mcp")
+        self.assertEqual(manifest["name"], "io.github.paraproservices/geo-seo-mcp")
         self.assertLessEqual(len(manifest["description"]), 100)
         self.assertNotEqual(manifest["packages"][0]["version"], "latest")
         self.assertTrue(manifest["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/"))
@@ -49,8 +49,8 @@ class Distribution(unittest.TestCase):
                 if fmt == "json"
                 else tomllib.loads(data)["mcp_servers"]
             )
-            config = servers["parapro-aeo"]
-            self.assertEqual(config["command"], "parapro-aeo-mcp")
+            config = servers["geo-seo"]
+            self.assertEqual(config["command"], "geo-seo-mcp")
             self.assertEqual(config["args"], [])
             self.assertEqual(config.get("type", "stdio"), "stdio")
 

@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "parapro-aeo-mcp"
+name = "geo-seo-mcp"
 version = "0.1.0"
 description = "Read-only MCP tools for answer extractability, brand claims and source freshness"
 readme = "README.md"

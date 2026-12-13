@@ -2,27 +2,27 @@
 
 Use Python 3.12 to register the local AEO MCP server, copy the AEO skills and check the result offline. The installer uses only the standard library. **Preview is the default.** Only `generate --apply` and `install-skills --apply` write files.
 
-The three layers can be used independently. The `aeo-kit` command runs individual checks. The `parapro-aeo-mcp` executable exposes tools over stdio. The skills tell the agent when to use each check and how to review the evidence. Supply the companion executables separately and make the server available on the client’s PATH. Setup never downloads software, starts a server, contacts providers or edits project instructions.
+The three layers can be used independently. The `aeo-kit` command runs individual checks. The `geo-seo-mcp` executable exposes tools over stdio. The skills tell the agent when to use each check and how to review the evidence. Supply the companion executables separately and make the server available on the client’s PATH. Setup never downloads software, starts a server, contacts providers or edits project instructions.
 
 ## Install prerequisites
 
-Install this installer (`aeo-setup`) and the companion MCP server (`parapro-aeo-mcp`) in the Python 3.12+ environment your AI client launches (use `python3` on macOS/Linux or `py -3.12` on Windows):
+Install this installer (`aeo-setup`) and the companion MCP server (`geo-seo-mcp`) in the Python 3.12+ environment your AI client launches (use `python3` on macOS/Linux or `py -3.12` on Windows):
 
 ```sh
 python -m pip install .
-python -m pip install parapro-aeo-mcp parapro-aeo-setup
+python -m pip install geo-seo-mcp parapro-aeo-setup
 ```
 
-If `parapro-aeo-mcp` lives inside a virtualenv that GUI clients do not inherit on `PATH`, pass `--command /abs/path/to/parapro-aeo-mcp` to `generate`.
+If `geo-seo-mcp` lives inside a virtualenv that GUI clients do not inherit on `PATH`, pass `--command /abs/path/to/geo-seo-mcp` to `generate`.
 
 ## Preview first
 
 Run `aeo-setup` (or `python aeo_universal_setup.py` from this directory). The examples use the adjacent `open-aeo-skills` and `open-aeo-setup-automation` sibling checkouts and a project named `aeo-project`. Replace every occurrence of `./aeo-project` with your intended project path. Quote paths containing spaces.
 
 ```sh
-aeo-setup generate --platform all --project-dir ./aeo-project
-aeo-setup install-skills --platform all --skills-src ../open-aeo-skills/skills --target-dir ./aeo-project --dry-run
-aeo-setup install-skills --platform all --skills-src ../open-aeo-setup-automation/skills --target-dir ./aeo-project --dry-run
+geo-seo-setup generate --platform all --project-dir ./aeo-project
+geo-seo-setup install-skills --platform all --skills-src ../open-aeo-skills/skills --target-dir ./aeo-project --dry-run
+geo-seo-setup install-skills --platform all --skills-src ../open-aeo-setup-automation/skills --target-dir ./aeo-project --dry-run
 ```
 
 Review the server command and proposed file paths. You can also pass the pack root or a single skill directory to `--skills-src`. Use a trusted source because the installer copies supporting files, including scripts.
@@ -64,16 +64,16 @@ python aeo_universal_setup.py generate --platform cursor --project-dir ./aeo-pro
 **All five (core + setup skills)**
 
 ```sh
-aeo-setup generate --platform all --project-dir ./aeo-project --apply && aeo-setup install-skills --platform all --skills-src ../open-aeo-skills/skills --target-dir ./aeo-project --apply && aeo-setup install-skills --platform all --skills-src ../open-aeo-setup-automation/skills --target-dir ./aeo-project --apply && aeo-setup doctor --project-dir ./aeo-project
+geo-seo-setup generate --platform all --project-dir ./aeo-project --apply && geo-seo-setup install-skills --platform all --skills-src ../open-aeo-skills/skills --target-dir ./aeo-project --apply && geo-seo-setup install-skills --platform all --skills-src ../open-aeo-setup-automation/skills --target-dir ./aeo-project --apply && geo-seo-setup doctor --project-dir ./aeo-project
 ```
 
 ## Verify the result
 
 ```sh
-aeo-setup doctor --project-dir ./aeo-project
+geo-seo-setup doctor --project-dir ./aeo-project
 ```
 
-Doctor checks the supported files it finds and warns (without failing) if `parapro-aeo-mcp` is not yet on `PATH`. With all five configs and the six-skill core pack, expect **23 files** on a fresh project; adding the five `setup-*` skills from `open-aeo-setup-automation/skills` brings the total to **38 files** across the three skill directories. A project with only skills or only configs is valid. An empty project returns an error.
+Doctor checks the supported files it finds and warns (without failing) if `geo-seo-mcp` is not yet on `PATH`. With all five configs and the six-skill core pack, expect **23 files** on a fresh project; adding the five `setup-*` skills from `open-aeo-setup-automation/skills` brings the total to **38 files** across the three skill directories. A project with only skills or only configs is valid. An empty project returns an error.
 
 - Config checks cover JSON or TOML parsing, duplicate keys, server maps, basic command and argument shapes, the `aeo` registration if present, and configured tool names.
 - Secret screening flags common credential fields, recognizable key patterns, authorization headers, credential URLs and sensitive command arguments. Diagnostics withhold values. This is a heuristic. Review the actual diff for other sensitive material, including comments and unrelated files, before sharing.
