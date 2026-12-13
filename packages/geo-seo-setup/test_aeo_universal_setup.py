@@ -590,6 +590,27 @@ class Diagnostics(InstallerCase):
         )
         self.assertEqual(help_run.returncode, 0, help_run.stderr)
         self.assertIn("usage: geo-seo-setup", help_run.stdout)
+        if HERE.parent.name == "packages":
+            cli_checks = [
+                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--help"], "usage: geo-seo"),
+                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 0.1.0"),
+                (HERE.parent / "geo-seo-mcp", True, ["-m", "parapro_aeo_mcp", "--help"], "Usage: geo-seo-mcp"),
+                (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.cli", "--help"], "usage: geo-seo-cron-run"),
+                (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.collect", "--help"], "usage: geo-seo-cron-collect"),
+                (HERE.parent / "geo-seo-site-verify", False, ["aeo_site_setup_verifier.py", "--help"], "usage: geo-seo-site-verify"),
+            ]
+            stale_cli = ("aeo-kit", "parapro-aeo-mcp", "aeo-cron-run", "aeo-cron-collect")
+            for cwd, use_src, argv, expected in cli_checks:
+                env = os.environ.copy()
+                env["PYTHONDONTWRITEBYTECODE"] = "1"
+                if use_src:
+                    env["PYTHONPATH"] = str(cwd / "src")
+                res = subprocess.run([sys.executable, "-B", *argv], cwd=str(cwd), env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f"{argv} failed: {res.stderr}")
+                combined = res.stdout + "\n" + res.stderr
+                self.assertIn(expected, combined, f"{argv} missing {expected!r}")
+                for stale in stale_cli:
+                    self.assertNotIn(stale, combined, f"{argv} help still contains stale name {stale!r}")
 
 
 if __name__ == "__main__":

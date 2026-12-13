@@ -195,10 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         action="append",
         required=True,
-        help="Path to aeo-kit lint JSON output or page array (repeatable)",
+        help="Path to geo-seo lint JSON output or page array (repeatable)",
     )
     parser.add_argument("--expected-claims", type=Path, help="JSON object of expected claims")
-    parser.add_argument("--tracker-state", type=Path, help="Optional aeo-kit tracker state.json for SOV counts")
+    parser.add_argument("--tracker-state", type=Path, help="Optional geo-seo tracker state.json for SOV counts")
     parser.add_argument("--brand", help="Brand ID in tracker state.json (required with --tracker-state)")
     parser.add_argument("--mentions", type=int, help="Override brand mention count")
     parser.add_argument("--total-mentions", type=int, help="Override total mention count")
