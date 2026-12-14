@@ -84,10 +84,13 @@ def join_gsc_and_ai(
     ai_prompts: list[dict[str, Any]],
     *,
     min_similarity: float = 0.25,
+    min_impressions: int = 0,
 ) -> dict[str, Any]:
     """Cross-reference GSC search demand against AI citation/mention consensus."""
     if not gsc_rows:
         raise ValueError("gsc_rows must be non-empty")
+    if min_impressions < 0:
+        raise ValueError("min_impressions must be >= 0")
 
     matched_prompt_indices: set[int] = set()
     aligned: list[dict[str, Any]] = []
@@ -98,6 +101,8 @@ def join_gsc_and_ai(
         if not q:
             continue
         imp = int(row.get("impressions", 0))
+        if imp < min_impressions:
+            continue
         clicks = int(row.get("clicks", 0))
         pos = float(row.get("position", 0.0))
 
@@ -221,6 +226,12 @@ def configure(parser) -> None:
         default=0.25,
         help="Minimum keyword overlap threshold (0.0-1.0, default 0.25)",
     )
+    parser.add_argument(
+        "--min-impressions",
+        type=int,
+        default=0,
+        help="Minimum GSC impression threshold to exclude 1-impression noise (default 0)",
+    )
     report_options(parser)
 
 
@@ -228,6 +239,11 @@ def run(args) -> int:
     gsc_rows = _load_gsc_rows(args.gsc)
     ai_report = decode_json(read_text(args.brand_audit), str(args.brand_audit))
     ai_prompts = _extract_ai_prompts(ai_report)
-    report = join_gsc_and_ai(gsc_rows, ai_prompts, min_similarity=args.min_similarity)
+    report = join_gsc_and_ai(
+        gsc_rows,
+        ai_prompts,
+        min_similarity=args.min_similarity,
+        min_impressions=args.min_impressions,
+    )
     emit(args, report, _render_md(report), inputs=(args.gsc, args.brand_audit))
     return 0

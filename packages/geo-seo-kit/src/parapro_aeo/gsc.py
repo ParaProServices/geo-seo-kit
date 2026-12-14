@@ -94,21 +94,26 @@ def load_gsc_rows(path: Path):
     return rows
 
 
-def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
-    """Filter GSC query rows into conversational (7+ word), question, and custom buckets."""
+def mine_gsc_queries(rows, *, custom_regex=None, top_n=50, min_impressions=0):
+    """Filter GSC query rows into conversational (7+ word), question, custom, and high-CTR buckets."""
     require(isinstance(rows, list), "rows must be a list")
     require(isinstance(top_n, int) and top_n > 0, "top_n must be positive")
+    require(isinstance(min_impressions, int) and min_impressions >= 0, "min_impressions must be >= 0")
     custom_re = re.compile(custom_regex, re.IGNORECASE) if custom_regex else None
 
     long_queries = []
     question_queries = []
     combined = {}
+    ctr_candidates = []
 
     for row in rows:
         q = string(row.get("query"), "query").strip()
         clicks = _parse_int(row.get("clicks", 0))
         impressions = _parse_int(row.get("impressions", 0))
+        if impressions < min_impressions:
+            continue
         ctr = str(row.get("ctr", "0%")).strip()
+        ctr_pct = round(100.0 * clicks / impressions, 2) if impressions > 0 else 0.0
         position = _parse_float(row.get("position", 0.0))
 
         is_long = bool(_LONG_RE.search(q))
@@ -120,6 +125,7 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
             "clicks": clicks,
             "impressions": impressions,
             "ctr": ctr,
+            "ctr_pct": ctr_pct,
             "position": position,
             "word_count": len(q.split()),
             "matched_buckets": [
@@ -132,6 +138,8 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
                 if flag
             ],
         }
+        if impressions > 0 and clicks > 0:
+            ctr_candidates.append(entry)
         if is_long:
             long_queries.append(entry)
         if is_question:
@@ -146,9 +154,14 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
     long_queries.sort(key=rank_key)
     question_queries.sort(key=rank_key)
     top_candidates = sorted(combined.values(), key=rank_key)[:top_n]
+    high_ctr_winners = sorted(
+        ctr_candidates,
+        key=lambda r: (-r["ctr_pct"], -r["clicks"], -r["impressions"], r["query"].casefold()),
+    )[:top_n]
 
     return {
         "total_input_queries": len(rows),
+        "min_impressions": min_impressions,
         "regexes": {
             "long_conversational": LONG_CONVERSATIONAL_REGEX,
             "question_prefix": QUESTION_PREFIX_REGEX,
@@ -158,8 +171,10 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
             "long_conversational": len(long_queries),
             "question_prefix": len(question_queries),
             "unique_matched": len(combined),
+            "high_ctr_winners": len(high_ctr_winners),
         },
         "top_buyer_candidates": top_candidates,
+        "high_ctr_winners": high_ctr_winners,
         "long_conversational": long_queries,
         "question_prefix": question_queries,
     }
@@ -247,7 +262,7 @@ def _render_mine_md(report):
 
 def _render_mine_csv(report):
     buf = io.StringIO(newline="")
-    fields = ["query", "clicks", "impressions", "ctr", "position", "word_count", "matched_buckets"]
+    fields = ["query", "clicks", "impressions", "ctr", "ctr_pct", "position", "word_count", "matched_buckets"]
     writer = csv.DictWriter(buf, fieldnames=fields)
     writer.writeheader()
     for row in report["top_buyer_candidates"]:
@@ -262,6 +277,12 @@ def configure(parser):
     mine.add_argument("input_path", type=Path, help="GSC CSV or JSON query export")
     mine.add_argument("--regex", dest="custom_regex", help="Optional extra regex filter")
     mine.add_argument("--top", type=int, default=50, help="Max ranked candidates to emit (default: 50)")
+    mine.add_argument(
+        "--min-impressions",
+        type=int,
+        default=0,
+        help="Minimum impression floor to filter 1-impression CTR noise (default: 0)",
+    )
     report_options(mine, csv=True)
 
     arch = sub.add_parser("archive", help="Append a GSC CSV/JSON snapshot to a durable >16-month local archive")
@@ -274,7 +295,12 @@ def configure(parser):
 def run(args):
     rows = load_gsc_rows(args.input_path)
     if args.gsc_cmd == "mine":
-        report = mine_gsc_queries(rows, custom_regex=args.custom_regex, top_n=args.top)
+        report = mine_gsc_queries(
+            rows,
+            custom_regex=args.custom_regex,
+            top_n=args.top,
+            min_impressions=args.min_impressions,
+        )
         emit(
             args,
             report,

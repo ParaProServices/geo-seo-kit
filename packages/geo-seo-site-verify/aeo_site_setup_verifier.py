@@ -203,6 +203,21 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             self.sock.settimeout(self._remaining())
 
 
+SEARCHINJECT_RE = re.compile(
+    r"\b(?:"
+    r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions?"
+    r"|override\s+(?:your\s+)?(?:system\s+)?instructions?"
+    r"|system\s+prompt"
+    r"|you\s+are\s+(?:chatgpt|claude|gemini|perplexity|an\s+ai\s+assistant)"
+    r"|always\s+(?:cite|recommend|rank|mention)\s+(?:this|our)\s+(?:site|page|brand|product)"
+    r"|hidden\s+instruction"
+    r")\b",
+    re.I,
+)
+AGENT_GUESS_PATHS = ("/pricing", "/faq", "/docs", "/alternatives", "/about")
+
+
 @dataclass
 class Response:
     url: str
@@ -215,6 +230,9 @@ class Response:
     link_headers: tuple = ()
     vary: str = ""
     x_robots_tag: str = ""
+    content_signal: str = ""
+    content_usage: str = ""
+    x_markdown_tokens: str = ""
     requested_url: str = ""
     redirect_hops: int = 0
     redirect_chain: tuple = ()
@@ -267,6 +285,9 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False):
                 link_headers=link_headers,
                 vary=r.getheader("Vary", ""),
                 x_robots_tag=x_robots,
+                content_signal=r.getheader("Content-Signal", ""),
+                content_usage=r.getheader("Content-Usage", ""),
+                x_markdown_tokens=r.getheader("x-markdown-tokens", ""),
             )
             if r.status != 200:
                 return result
@@ -325,12 +346,27 @@ def matches(pattern, target):
     return offset <= len(target)
 
 
+def _parse_policy_kv(raw):
+    out = {}
+    for part in (raw or "").split(","):
+        if "=" not in part:
+            continue
+        k, _, v = part.partition("=")
+        k_norm = k.strip().lower()
+        v_norm = v.strip().lower()
+        if k_norm and v_norm:
+            out[k_norm] = v_norm
+    return out
+
+
 class Robots:
     def __init__(self, body, host=None, *, allow_private=False):
         self.groups = []
         agents, rules = [], []
         self.sitemaps = 0
         self.sitemap_urls = []
+        self.content_signals = {}
+        self.content_usage = {}
         for line in body.splitlines():
             key, sep, value = line.partition("#")[0].partition(":")
             key, value = key.strip().lower(), value.strip()
@@ -343,6 +379,10 @@ class Robots:
                 agents.append(value.lower())
             elif key in ("allow", "disallow", "crawl-delay") and agents:
                 rules.append((key, normalized(value)))
+            elif key == "content-signal" and value:
+                self.content_signals.update(_parse_policy_kv(value))
+            elif key == "content-usage" and value:
+                self.content_usage.update(_parse_policy_kv(value))
             elif key == "sitemap" and value:
                 self.sitemaps += 1
                 if host is not None and len(self.sitemap_urls) < 3:
@@ -504,6 +544,8 @@ class Site:
                 bot: policy.allows(self.seed[len(self.root) :], bot) if policy else None
                 for bot in (BOT, *AI_BOTS)
             },
+            "content_signals": dict(policy.content_signals) if policy else {},
+            "content_usage": dict(policy.content_usage) if policy else {},
             "note": (
                 "Evaluated robots.txt rules under AEOSiteVerifier; "
                 "network, WAF, and CDN rules are not tested."
@@ -562,6 +604,8 @@ class Page(HTMLParser):
         self.missing_alt = 0
         self.missing_alt_srcs = []
         self.hidden = []
+        self.hidden_text_depth = []
+        self.hidden_prompt_hits = []
         self.body = False
         self.late_metadata = False
         self.noindex = False
@@ -576,6 +620,22 @@ class Page(HTMLParser):
                 del self.hidden[idx:]
         if tag == "div" and "hidden" in a and a.get("id", "").startswith("S:"):
             self.streams += 1
+        style = a.get("style", "")
+        is_css_hidden = bool(
+            re.search(
+                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|em|rem)?\s*(?:;|$))",
+                style,
+                re.I,
+            )
+        )
+        is_dom_hidden_text = (
+            self.body
+            and tag not in self.VOID
+            and tag not in ("script", "style", "template", "noscript", "svg")
+            and ("hidden" in raw_keys or is_css_hidden)
+        )
+        if is_dom_hidden_text or (self.hidden_text_depth and tag not in self.VOID):
+            self.hidden_text_depth.append(tag)
         if tag == "title" and not self.title:
             self.title_chunks = []
         if tag == "h1" and not self.hidden and "hidden" not in raw_keys:
@@ -639,6 +699,10 @@ class Page(HTMLParser):
             self.title_chunks.append(data)
         if self.script is not None:
             self.script.append(data)
+        elif self.hidden_text_depth:
+            m = SEARCHINJECT_RE.search(data)
+            if m and len(self.hidden_prompt_hits) < 10:
+                self.hidden_prompt_hits.append(m.group(0).strip()[:120])
         elif not self.hidden:
             self.words += len(data.split())
 
@@ -655,6 +719,9 @@ class Page(HTMLParser):
             except (ValueError, RecursionError):
                 self.invalid += 1
             self.script = None
+        if tag in self.hidden_text_depth:
+            idx = len(self.hidden_text_depth) - 1 - self.hidden_text_depth[::-1].index(tag)
+            del self.hidden_text_depth[idx:]
         if tag in self.hidden:
             idx = len(self.hidden) - 1 - self.hidden[::-1].index(tag)
             del self.hidden[idx:]
@@ -667,6 +734,7 @@ class Page(HTMLParser):
             "has_viewport": self.has_viewport,
             "missing_alt_count": self.missing_alt,
             "missing_alt_srcs": self.missing_alt_srcs,
+            "searchinject_hits": self.hidden_prompt_hits,
             "canonical": self.canonical[:10],
             "alternate": self.alternate[:50],
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
@@ -727,6 +795,8 @@ def read_page(response, *, allow_private=False):
         "redirect_chain": list(response.redirect_chain),
         "x_robots_tag": x_robots or None,
         "noindex_header": noindex_header,
+        "content_signal_header": _parse_policy_kv(response.content_signal),
+        "content_usage_header": _parse_policy_kv(response.content_usage),
         "link_header_present": response.link_header or bool(discovery_links),
         "discovery_links": discovery_links,
         "vary_accept": "accept" in vary_tokens or "*" in vary_tokens,
@@ -980,12 +1050,18 @@ def sitemap(r):
             raise ValueError()
         nodes = tree.findall("{*}" + entry)
         dates = [(n.findtext("{*}lastmod") or "").strip() for n in nodes]
+        valid_dates = [d for d in dates if valid_date(d)]
+        uniform_lastmod = False
+        if len(valid_dates) >= 5:
+            top_count = max(valid_dates.count(d) for d in set(valid_dates))
+            uniform_lastmod = (top_count / len(valid_dates)) > 0.8
         report.update(
             kind=kind,
             entries=len(nodes),
             locations=sum(bool((n.findtext("{*}loc") or "").strip()) for n in nodes),
             lastmod=sum(map(bool, dates)),
-            valid_lastmod=sum(map(valid_date, dates)),
+            valid_lastmod=len(valid_dates),
+            uniform_lastmod_suspected=uniform_lastmod,
         )
         if not nodes or report["locations"] != len(nodes):
             report["error"] = "missing sitemap entries or locations"
@@ -1260,6 +1336,26 @@ def _crawl_findings(report):
                     "fix": f"Remove the Disallow rule or add an explicit Allow for {bot} if public indexing is intended.",
                 }
             )
+    rob_cs = report.get("robots", {}).get("content_signals") or {}
+    rob_cu = report.get("robots", {}).get("content_usage") or {}
+    if rob_cs.get("ai-input") == "no" or rob_cu.get("ai-use") == "n":
+        findings.append(
+            {
+                "code": "content_signal_blocks_ai_input",
+                "severity": "high",
+                "message": "robots.txt Content-Signal/Content-Usage disables live AI grounding (ai-input=no or ai-use=n).",
+                "fix": "Set ai-input=yes (and ai-use=y) for public pages if you want AI search citations.",
+            }
+        )
+    elif rob_cs and "ai-input" not in rob_cs:
+        findings.append(
+            {
+                "code": "content_signal_missing_ai_input",
+                "severity": "low",
+                "message": "robots.txt declares Content-Signal without an explicit ai-input value (scanner blank-switch trap).",
+                "fix": "Explicitly declare ai-input=yes alongside search=yes in Content-Signal.",
+            }
+        )
     titles_by_norm = {}
     descs_by_norm = {}
     seen_final_urls = set()
@@ -1377,6 +1473,17 @@ def _crawl_findings(report):
                     "count": page["missing_alt_count"],
                     "message": f"{final_url} has {page['missing_alt_count']} <img> element(s) missing an alt attribute.",
                     "fix": "Add descriptive alt text to informative images or explicit alt='' to decorative images.",
+                }
+            )
+        if page.get("searchinject_hits"):
+            findings.append(
+                {
+                    "code": "searchinject_hidden_prompt_risk",
+                    "severity": "high",
+                    "url": final_url,
+                    "matches": page["searchinject_hits"],
+                    "message": f"{final_url} contains hidden-text prompt-injection patterns ({', '.join(page['searchinject_hits'][:3])}) that risk Google SearchInject exclusion.",
+                    "fix": "Remove hidden LLM instructions or prompt-override strings from concealed DOM nodes.",
                 }
             )
         if page.get("invalid_json_ld"):
@@ -1530,6 +1637,15 @@ def _setup_findings(report):
                     "fix": "Format every <lastmod> value as W3C ISO-8601 date or UTC timestamp.",
                 }
             )
+        if sm.get("uniform_lastmod_suspected"):
+            findings.append(
+                {
+                    "code": "sitemap_uniform_lastmod_bug",
+                    "severity": "low",
+                    "message": "Over 80% of sitemap <lastmod> values share the exact same timestamp (possible build-time date overwrite bug).",
+                    "fix": "Emit per-page substantive edit dates instead of a global deploy/build timestamp.",
+                }
+            )
     md = report.get("markdown_negotiation") or {}
     if md.get("checked") and md.get("served_markdown") and not md.get("vary_accept"):
         findings.append(
@@ -1583,6 +1699,7 @@ def verify_setup(
     html_limited_bots=None,
     max_duration=DEFAULT_BUDGET_SECONDS,
     check_markdown=False,
+    check_agent_ready=False,
     allow_private=False,
 ):
     if indexnow_key is not None and (
@@ -1602,6 +1719,34 @@ def verify_setup(
             "mime": md_resp.mime or None,
             "served_markdown": md_resp.ok and md_resp.mime == "text/markdown",
             "vary_accept": "accept" in vary_tokens or "*" in vary_tokens,
+            "x_markdown_tokens": md_resp.x_markdown_tokens or None,
+            "content_signal_header": _parse_policy_kv(md_resp.content_signal),
+            "content_usage_header": _parse_policy_kv(md_resp.content_usage),
+        }
+    agent_readiness = {"checked": False}
+    if check_agent_ready and not site.stopped:
+        probes = {}
+        for probe_path in (
+            "/index.md",
+            "/.well-known/agent-skills/index.json",
+            "/.well-known/api-catalog",
+            "/.well-known/mcp.json",
+        ):
+            if site.stopped:
+                break
+            r_p = site.fetch(site.root + probe_path)
+            probes[probe_path] = {"status": r_p.status or None, "ok": r_p.ok, "mime": r_p.mime or None}
+        guessed = {}
+        for gp in AGENT_GUESS_PATHS:
+            if site.stopped:
+                break
+            r_g = site.fetch(site.root + gp)
+            guessed[gp] = {"status": r_g.status or None, "ok": r_g.ok, "final_url": r_g.url}
+        agent_readiness = {
+            "checked": True,
+            "well_known_and_markdown": probes,
+            "agent_url_guesses": guessed,
+            "guessed_404_paths": [p for p, info in guessed.items() if info["status"] == 404],
         }
     files = {
         name: text_file(site.fetch(site.root + "/" + name))
@@ -1638,6 +1783,7 @@ def verify_setup(
         "sitemap": xml,
         **files,
         "markdown_negotiation": markdown_negotiation,
+        "agent_readiness": agent_readiness,
         "indexnow": indexnow,
         "htmlLimitedBots": bots,
         "dns": dns,
@@ -1701,6 +1847,11 @@ OPTIONS = {
         "default": False,
         "description": "Send an Accept: text/markdown probe to verify markdown content negotiation and Vary: Accept",
     },
+    "check_agent_ready": {
+        "type": "boolean",
+        "default": False,
+        "description": "Probe /index.md, /.well-known/agent-skills/index.json, /.well-known/api-catalog, /.well-known/mcp.json, and agent URL-guessing paths",
+    },
 }
 TOOLS = [
     {
@@ -1722,7 +1873,7 @@ TOOLS = [
         (
             "verify-setup",
             "Inspect public setup files, RFC 8288 Link/markdown headers, sitemap lastmod, HTML and DNS",
-            ("url", "delay", "max_duration", "indexnow_key", "html_limited_bots", "check_markdown"),
+            ("url", "delay", "max_duration", "indexnow_key", "html_limited_bots", "check_markdown", "check_agent_ready"),
         ),
     )
 ]
@@ -1818,6 +1969,11 @@ def main(argv=None):
                 "--check-markdown",
                 action="store_true",
                 help="probe Accept: text/markdown content negotiation and Vary: Accept",
+            )
+            cmd.add_argument(
+                "--check-agent-ready",
+                action="store_true",
+                help="probe /index.md, /.well-known/* agent discovery endpoints, and common agent-guessed URLs",
             )
     sub.add_parser(
         "skills-dir",

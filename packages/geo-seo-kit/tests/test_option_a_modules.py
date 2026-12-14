@@ -91,9 +91,13 @@ class NextJsScaffoldTests(unittest.TestCase):
                 description="Structured document preparation for appeals.",
                 routes=["/pricing", "/alternatives"],
             )
-            self.assertEqual(len(res["files_written"]), 8)
+            self.assertEqual(len(res["files_written"]), 11)
             self.assertTrue((out_dir / "app/robots.ts").is_file())
             self.assertTrue((out_dir / "app/llms.txt/route.ts").is_file())
+            self.assertTrue((out_dir / "app/index.md/route.ts").is_file())
+            self.assertTrue((out_dir / "public/.well-known/agent-skills/index.json").is_file())
+            self.assertTrue((out_dir / "components/AiAttributionSurvey.tsx").is_file())
+            self.assertIn("ai-train=yes", (out_dir / "app/index.md/route.ts").read_text(encoding="utf-8"))
             self.assertIn("OAI-SearchBot", (out_dir / "app/robots.ts").read_text(encoding="utf-8"))
             self.assertIn("htmlLimitedBots", (out_dir / "next.config.htmlLimitedBots.snippet.ts").read_text(encoding="utf-8"))
             # Must refuse overwrite without force
@@ -159,6 +163,8 @@ class JoinGscTests(unittest.TestCase):
         reasons = {r["query"]: r["gap_reason"] for r in res["google_visible_ai_blindspots"]}
         self.assertEqual(reasons["oklahoma pardon board docket schedule"], "untracked_in_ai_audit")
         self.assertEqual(reasons["commutation attorney comparison"], "matched_prompt_zero_ai_mentions")
+        filtered = join_gsc.join_gsc_and_ai(gsc_rows, ai_prompts, min_impressions=150)
+        self.assertEqual(filtered["summary"]["google_visible_ai_blindspots"], 1)
 
     def test_cli_end_to_end_attribution_scaffold_link_graph_and_join_gsc(self):
         with tempfile.TemporaryDirectory() as td:

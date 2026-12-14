@@ -249,6 +249,7 @@ def mine_gsc_queries(rows, custom_regex=None):
 
 def analyze_bot_logs(lines):
     total = parsed = bot_hits = 0
+    hallucinated_404s = Counter()
     stats = defaultdict(
         lambda: {"role": "", "hits": 0, "s2xx": 0, "s3xx": 0, "s4xx": 0, "s5xx": 0, "blocked": 0, "paths": Counter()}
     )
@@ -301,6 +302,8 @@ def analyze_bot_logs(lines):
             e["s4xx"] += 1
         elif 500 <= status < 600:
             e["s5xx"] += 1
+        if status == 404:
+            hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
             e["blocked"] += 1
         e["paths"][path] += 1
@@ -343,6 +346,10 @@ def analyze_bot_logs(lines):
         "ai_search_bot_hits": bot_hits,
         "bots": bots_out,
         "silent_block_alerts": alerts,
+        "hallucinated_404_paths": [
+            {"path": p, "hits": c}
+            for p, c in sorted(hallucinated_404s.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+        ],
     }
 
 

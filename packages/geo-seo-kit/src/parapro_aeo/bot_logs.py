@@ -130,6 +130,7 @@ def analyze_bot_logs(lines, *, top_paths=10):
         }
     )
     global_paths = Counter()
+    hallucinated_404s = Counter()
 
     for line in lines:
         if not str(line).strip():
@@ -155,6 +156,8 @@ def analyze_bot_logs(lines, *, top_paths=10):
             entry["s4xx"] += 1
         elif 500 <= status < 600:
             entry["s5xx"] += 1
+        if status == 404:
+            hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
             entry["blocked"] += 1
         entry["paths"][path] += 1
@@ -198,6 +201,10 @@ def analyze_bot_logs(lines, *, top_paths=10):
         "ai_search_bot_hits": bot_hits,
         "bots": bots_out,
         "silent_block_alerts": silent_blocks,
+        "hallucinated_404_paths": [
+            {"path": p, "hits": c}
+            for p, c in sorted(hallucinated_404s.items(), key=lambda kv: (-kv[1], kv[0]))[:top_paths]
+        ],
         "top_crawled_paths": [
             {"path": p, "hits": c}
             for p, c in sorted(global_paths.items(), key=lambda kv: (-kv[1], kv[0]))[:top_paths]

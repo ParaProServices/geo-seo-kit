@@ -59,6 +59,7 @@ def generate_nextjs_files(
     description: str,
     routes: list[str] | None = None,
     disallow: list[str] | None = None,
+    ai_train: bool = True,
 ) -> dict[str, str]:
     """Return relative-path -> file-content map of production Next.js App Router SEO/AEO files."""
     if not site_name.strip():
@@ -250,11 +251,104 @@ export function buildPageMetadata(input: {{
 }}
 """
 
+    train_sig = "yes" if ai_train else "no"
+    train_cu = "y" if ai_train else "n"
+    index_md_route_ts = f"""import {{ NextResponse }} from "next/server";
+
+const SITE_URL = {_js_str(origin)};
+const MARKDOWN = [
+  "# {site_name.strip()}",
+  "",
+  "> {description.strip()}",
+  "",
+  "## Key Public Pages",
+{chr(10).join(f'  "- [{r}](${{SITE_URL}}{r})",' for r in pub_routes)}
+  "",
+].join("\\n");
+
+export async function GET() {{
+  const approxTokens = Math.max(1, Math.ceil(MARKDOWN.length / 4));
+  return new NextResponse(MARKDOWN, {{
+    status: 200,
+    headers: {{
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Vary": "Accept",
+      "x-markdown-tokens": String(approxTokens),
+      "Content-Signal": "search=yes, ai-input=yes, ai-train={train_sig}",
+      "Content-Usage": "search=y, ai-use=y, train-ai={train_cu}",
+      "Link": `<${{SITE_URL}}/llms.txt>; rel="describedby"; type="text/markdown"`,
+      "Cache-Control": "public, max-age=3600, s-maxage=3600",
+    }},
+  }});
+}}
+"""
+
+    agent_skills_json = json.dumps(
+        {
+            "schema_version": "0.1",
+            "site": origin,
+            "name": site_name.strip(),
+            "llms_txt": f"{origin}/llms.txt",
+            "markdown_index": f"{origin}/index.md",
+            "content_signal": f"search=yes, ai-input=yes, ai-train={train_sig}",
+            "content_usage": f"search=y, ai-use=y, train-ai={train_cu}",
+            "skills": [],
+        },
+        indent=2,
+    ) + "\n"
+
+    attribution_survey_tsx = """"use client";
+
+import React from "react";
+
+export const AI_DISCOVERY_CHANNELS = [
+  "ChatGPT",
+  "Perplexity",
+  "Google AI Overviews / AI Mode",
+  "Claude",
+  "Grok",
+  "Google Search",
+  "YouTube",
+  "Referral / Colleague",
+  "Other",
+] as const;
+
+export function AiAttributionSurvey({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (channel: string) => void;
+}) {
+  return (
+    <label className="block text-sm">
+      <span>How did you hear about us? (Optional)</span>
+      <select
+        name="discovery_source"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="mt-1 block w-full rounded border px-3 py-2"
+      >
+        <option value="">Select an option…</option>
+        {AI_DISCOVERY_CHANNELS.map((channel) => (
+          <option key={channel} value={channel}>
+            {channel}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+"""
+
     return {
         "app/robots.ts": robots_ts,
         "app/sitemap.ts": sitemap_ts,
         "app/llms.txt/route.ts": llms_route_ts,
+        "app/index.md/route.ts": index_md_route_ts,
+        "public/.well-known/agent-skills/index.json": agent_skills_json,
         "components/JsonLd.tsx": jsonld_tsx,
+        "components/AiAttributionSurvey.tsx": attribution_survey_tsx,
         "lib/ai-referrer.ts": ai_referrer_ts,
         "lib/ai-bot-telemetry.ts": ai_bot_telemetry_ts,
         "lib/metadata.ts": metadata_ts,
@@ -270,6 +364,7 @@ def write_scaffold(
     description: str,
     routes: list[str] | None = None,
     disallow: list[str] | None = None,
+    ai_train: bool = True,
     force: bool = False,
 ) -> dict[str, Any]:
     require(not is_linked(out_dir), f"Refusing linked output directory: {out_dir}")
@@ -281,6 +376,7 @@ def write_scaffold(
         description=description,
         routes=routes,
         disallow=disallow,
+        ai_train=ai_train,
     )
     targets: dict[Path, str] = {}
     for rel, content in files_map.items():
@@ -307,6 +403,12 @@ def configure(parser) -> None:
     parser.add_argument("--route", action="append", default=[], help="Additional public route (repeatable, e.g. /pricing)")
     parser.add_argument("--disallow", action="append", default=[], help="Disallowed robots.txt prefix (repeatable)")
     parser.add_argument("--out-dir", required=True, type=Path, help="Destination directory for generated Next.js files")
+    parser.add_argument(
+        "--ai-train",
+        choices=("yes", "no"),
+        default="yes",
+        help="Content-Signal ai-train / Content-Usage train-ai value for public pages (default: yes)",
+    )
     parser.add_argument("--force", action="store_true", help="Overwrite existing files in --out-dir")
     report_options(parser)
 
@@ -319,6 +421,7 @@ def run(args) -> int:
         description=args.description,
         routes=args.route or None,
         disallow=args.disallow or None,
+        ai_train=(args.ai_train == "yes"),
         force=args.force,
     )
     md_lines = [
