@@ -1,0 +1,294 @@
+"""Google Search Console query mining (conversational & question regexes) and >16-month archiving."""
+
+import csv
+import io
+import re
+from datetime import date
+from pathlib import Path
+
+from .common import emit, md, pretty, publish, read_json, read_text, report_options, require, string
+
+# Verified GSC regexes for long AI-style conversational searches and buyer questions.
+LONG_CONVERSATIONAL_REGEX = r"^(\S+\s){6,}\S+$"
+QUESTION_PREFIX_REGEX = r"^(who|what|when|where|why|how|which|can|should|does|is|are)\b"
+
+_LONG_RE = re.compile(LONG_CONVERSATIONAL_REGEX)
+_QUESTION_RE = re.compile(QUESTION_PREFIX_REGEX, re.IGNORECASE)
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _parse_int(val):
+    cleaned = re.sub(r"[^0-9-]", "", str(val or "0"))
+    return int(cleaned) if cleaned else 0
+
+
+def _parse_float(val):
+    cleaned = re.sub(r"[^0-9.-]", "", str(val or "0"))
+    return float(cleaned) if cleaned else 0.0
+
+
+def load_gsc_rows(path: Path):
+    """Load GSC query rows from either CSV export or JSON export."""
+    suffix = path.suffix.casefold()
+    if suffix == ".json":
+        payload = read_json(path)
+        raw_rows = payload.get("rows", payload) if isinstance(payload, dict) else payload
+        require(isinstance(raw_rows, list), "Expected list of GSC rows")
+        rows = []
+        for idx, item in enumerate(raw_rows):
+            if isinstance(item, dict):
+                q = str(item.get("query") or item.get("Query") or item.get("Top queries") or "").strip()
+                if not q:
+                    continue
+                rows.append(
+                    {
+                        "query": q,
+                        "clicks": _parse_int(item.get("clicks", item.get("Clicks", 0))),
+                        "impressions": _parse_int(item.get("impressions", item.get("Impressions", 0))),
+                        "ctr": str(item.get("ctr", item.get("CTR", "0%"))).strip(),
+                        "position": _parse_float(item.get("position", item.get("Position", 0.0))),
+                    }
+                )
+            elif isinstance(item, list) and len(item) >= 2:
+                q = str(item[0]).strip()
+                if not q:
+                    continue
+                rows.append(
+                    {
+                        "query": q,
+                        "clicks": _parse_int(item[1]),
+                        "impressions": _parse_int(item[2]) if len(item) > 2 else 0,
+                        "ctr": str(item[3]).strip() if len(item) > 3 else "0%",
+                        "position": _parse_float(item[4]) if len(item) > 4 else 0.0,
+                    }
+                )
+            else:
+                raise ValueError(f"Unsupported GSC row shape at index {idx}")
+        return rows
+
+    text = read_text(path)
+    reader = csv.DictReader(io.StringIO(text))
+    require(reader.fieldnames is not None, f"Empty CSV: {path}")
+    field_map = {name.strip().casefold(): name for name in reader.fieldnames if name}
+    q_col = field_map.get("query") or field_map.get("top queries")
+    require(q_col is not None, "CSV missing Query / Top queries column")
+    c_col = field_map.get("clicks")
+    i_col = field_map.get("impressions")
+    ctr_col = field_map.get("ctr")
+    pos_col = field_map.get("position")
+
+    rows = []
+    for raw in reader:
+        q = str(raw.get(q_col, "")).strip()
+        if not q:
+            continue
+        rows.append(
+            {
+                "query": q,
+                "clicks": _parse_int(raw.get(c_col, 0)) if c_col else 0,
+                "impressions": _parse_int(raw.get(i_col, 0)) if i_col else 0,
+                "ctr": str(raw.get(ctr_col, "0%")).strip() if ctr_col else "0%",
+                "position": _parse_float(raw.get(pos_col, 0.0)) if pos_col else 0.0,
+            }
+        )
+    return rows
+
+
+def mine_gsc_queries(rows, *, custom_regex=None, top_n=50):
+    """Filter GSC query rows into conversational (7+ word), question, and custom buckets."""
+    require(isinstance(rows, list), "rows must be a list")
+    require(isinstance(top_n, int) and top_n > 0, "top_n must be positive")
+    custom_re = re.compile(custom_regex, re.IGNORECASE) if custom_regex else None
+
+    long_queries = []
+    question_queries = []
+    combined = {}
+
+    for row in rows:
+        q = string(row.get("query"), "query").strip()
+        clicks = _parse_int(row.get("clicks", 0))
+        impressions = _parse_int(row.get("impressions", 0))
+        ctr = str(row.get("ctr", "0%")).strip()
+        position = _parse_float(row.get("position", 0.0))
+
+        is_long = bool(_LONG_RE.search(q))
+        is_question = bool(_QUESTION_RE.search(q))
+        is_custom = bool(custom_re.search(q)) if custom_re else False
+
+        entry = {
+            "query": q,
+            "clicks": clicks,
+            "impressions": impressions,
+            "ctr": ctr,
+            "position": position,
+            "word_count": len(q.split()),
+            "matched_buckets": [
+                name
+                for name, flag in (
+                    ("long_conversational", is_long),
+                    ("question_prefix", is_question),
+                    ("custom", is_custom),
+                )
+                if flag
+            ],
+        }
+        if is_long:
+            long_queries.append(entry)
+        if is_question:
+            question_queries.append(entry)
+        if entry["matched_buckets"]:
+            key = q.casefold()
+            existing = combined.get(key)
+            if existing is None or impressions > existing["impressions"]:
+                combined[key] = entry
+
+    rank_key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+    long_queries.sort(key=rank_key)
+    question_queries.sort(key=rank_key)
+    top_candidates = sorted(combined.values(), key=rank_key)[:top_n]
+
+    return {
+        "total_input_queries": len(rows),
+        "regexes": {
+            "long_conversational": LONG_CONVERSATIONAL_REGEX,
+            "question_prefix": QUESTION_PREFIX_REGEX,
+            **({"custom": custom_regex} if custom_regex else {}),
+        },
+        "counts": {
+            "long_conversational": len(long_queries),
+            "question_prefix": len(question_queries),
+            "unique_matched": len(combined),
+        },
+        "top_buyer_candidates": top_candidates,
+        "long_conversational": long_queries,
+        "question_prefix": question_queries,
+    }
+
+
+def archive_gsc_snapshot(archive_path: Path, rows, *, snapshot_date: str, site: str):
+    """Merge a GSC snapshot into an append-only local archive (prevents 16-month data loss)."""
+    site_clean = string(site, "site").strip()
+    require(bool(_ISO_DATE_RE.match(snapshot_date)), "snapshot_date must be YYYY-MM-DD")
+    date.fromisoformat(snapshot_date)
+
+    if archive_path.exists():
+        archive = read_json(archive_path)
+        require(isinstance(archive, dict) and isinstance(archive.get("records"), list), "Invalid archive file")
+    else:
+        archive = {"site": site_clean, "snapshots": [], "records": []}
+
+    existing = {
+        (rec["snapshot_date"], rec["query"].casefold()): rec
+        for rec in archive["records"]
+    }
+    added = 0
+    updated = 0
+    for row in rows:
+        q = string(row.get("query"), "query").strip()
+        key = (snapshot_date, q.casefold())
+        rec = {
+            "snapshot_date": snapshot_date,
+            "site": site_clean,
+            "query": q,
+            "clicks": _parse_int(row.get("clicks", 0)),
+            "impressions": _parse_int(row.get("impressions", 0)),
+            "ctr": str(row.get("ctr", "0%")).strip(),
+            "position": _parse_float(row.get("position", 0.0)),
+        }
+        if key in existing:
+            updated += 1
+        else:
+            added += 1
+        existing[key] = rec
+
+    snapshots = sorted(set(archive.get("snapshots", [])) | {snapshot_date})
+    records = sorted(
+        existing.values(),
+        key=lambda r: (r["snapshot_date"], -r["impressions"], r["query"].casefold()),
+    )
+    new_archive = {
+        "site": site_clean,
+        "snapshots": snapshots,
+        "total_records": len(records),
+        "records": records,
+    }
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    publish({archive_path: pretty(new_archive)})
+    return {
+        "archive": str(archive_path),
+        "site": site_clean,
+        "snapshot_date": snapshot_date,
+        "added": added,
+        "updated": updated,
+        "total_records": len(records),
+        "total_snapshots": len(snapshots),
+    }
+
+
+def _render_mine_md(report):
+    lines = [
+        "# GSC Conversational & Question Query Mining",
+        "",
+        f"- Total input queries: {report['total_input_queries']}",
+        f"- Long conversational (`{report['regexes']['long_conversational']}`): {report['counts']['long_conversational']}",
+        f"- Question prefix (`{report['regexes']['question_prefix']}`): {report['counts']['question_prefix']}",
+        f"- Unique matched candidates: {report['counts']['unique_matched']}",
+        "",
+        "| Query | Clicks | Impressions | CTR | Position | Buckets |",
+        "| --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for row in report["top_buyer_candidates"]:
+        lines.append(
+            f"| {md(row['query'])} | {row['clicks']} | {row['impressions']} | "
+            f"{md(row['ctr'])} | {row['position']} | {md(', '.join(row['matched_buckets']))} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _render_mine_csv(report):
+    buf = io.StringIO(newline="")
+    fields = ["query", "clicks", "impressions", "ctr", "position", "word_count", "matched_buckets"]
+    writer = csv.DictWriter(buf, fieldnames=fields)
+    writer.writeheader()
+    for row in report["top_buyer_candidates"]:
+        writer.writerow({**row, "matched_buckets": ",".join(row["matched_buckets"])})
+    return buf.getvalue()
+
+
+def configure(parser):
+    sub = parser.add_subparsers(dest="gsc_cmd", required=True)
+
+    mine = sub.add_parser("mine", help="Filter GSC CSV/JSON queries with AI-conversational and question regexes")
+    mine.add_argument("input_path", type=Path, help="GSC CSV or JSON query export")
+    mine.add_argument("--regex", dest="custom_regex", help="Optional extra regex filter")
+    mine.add_argument("--top", type=int, default=50, help="Max ranked candidates to emit (default: 50)")
+    report_options(mine, csv=True)
+
+    arch = sub.add_parser("archive", help="Append a GSC CSV/JSON snapshot to a durable >16-month local archive")
+    arch.add_argument("input_path", type=Path, help="GSC CSV or JSON query export")
+    arch.add_argument("--archive", type=Path, required=True, help="Path to local JSON archive file")
+    arch.add_argument("--site", required=True, help="Site property identifier (e.g. https://commutation.app)")
+    arch.add_argument("--date", dest="snapshot_date", default=date.today().isoformat(), help="Snapshot date YYYY-MM-DD")
+
+
+def run(args):
+    rows = load_gsc_rows(args.input_path)
+    if args.gsc_cmd == "mine":
+        report = mine_gsc_queries(rows, custom_regex=args.custom_regex, top_n=args.top)
+        emit(
+            args,
+            report,
+            _render_mine_md(report),
+            _render_mine_csv(report),
+            inputs=(args.input_path,),
+        )
+        return 0
+
+    summary = archive_gsc_snapshot(
+        args.archive,
+        rows,
+        snapshot_date=args.snapshot_date,
+        site=args.site,
+    )
+    print(pretty(summary), end="")
+    return 0

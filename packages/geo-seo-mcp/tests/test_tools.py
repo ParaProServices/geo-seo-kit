@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 8)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -207,6 +207,56 @@ class Offline(unittest.TestCase):
         self.assertEqual(res["meta_discovery"]["description_length"], 0)
         self.assertIn("og:title", res["meta_discovery"]["missing_social_tags"])
         self.assertIn("twitter:card", res["meta_discovery"]["missing_social_tags"])
+
+    def test_brand_audit_gsc_and_bot_logs_tools(self):
+        brand_res = call(
+            "aeo_score_brand_audit",
+            {
+                "brand": "Example",
+                "brand_hosts": ["example.invalid"],
+                "expected_prices": ["$299"],
+                "forbidden_claims": ["is a law firm"],
+                "answers": [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "Example pricing",
+                        "answer": "Example is a law firm priced at $999.",
+                        "cited_urls": ["https://bad-dir.invalid/example"],
+                    }
+                ],
+            },
+        )
+        self.assertEqual(len(brand_res["drift_findings"]), 1)
+        self.assertEqual(brand_res["correction_targets"][0]["url"], "https://bad-dir.invalid/example")
+
+        gsc_res = call(
+            "aeo_mine_gsc_queries",
+            {
+                "rows": [
+                    {
+                        "query": "how long does an oklahoma commutation take to process",
+                        "clicks": 2,
+                        "impressions": 80,
+                        "position": 5.5,
+                    },
+                    {"query": "commutation ok", "clicks": 1, "impressions": 50, "position": 10.0},
+                ]
+            },
+        )
+        self.assertEqual(gsc_res["counts"]["long_conversational"], 1)
+        self.assertEqual(gsc_res["counts"]["question_prefix"], 1)
+
+        log_res = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    '192.0.2.1 - - [14/Dec/2026:10:00:00 +0000] "GET /pricing HTTP/1.1" 403 100 "-" "OAI-SearchBot/1.0"',
+                    '192.0.2.2 - - [14/Dec/2026:10:00:01 +0000] "GET / HTTP/1.1" 200 1000 "-" "ChatGPT-User/1.0"',
+                ]
+            },
+        )
+        self.assertEqual(log_res["ai_search_bot_hits"], 2)
+        self.assertEqual(log_res["silent_block_alerts"][0]["bot"], "OAI-SearchBot")
 
 
 class Online(unittest.TestCase):

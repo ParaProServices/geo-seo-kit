@@ -1,6 +1,6 @@
 # parapro-aeo-mcp
 
-Five read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts and whether a source has changed. Three tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Eight read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, and server-log AI crawler blocks. Six tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 ## Install from this checkout
 
@@ -11,7 +11,7 @@ python -m pip install .
 parapro-aeo-mcp --self-test
 ```
 
-`parapro-aeo-mcp --self-test` verifies the installation in-process and prints `OK 5 tools`. Running `parapro-aeo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `parapro-aeo-mcp --version`, `parapro-aeo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`parapro-aeo-mcp --self-test` verifies the installation in-process and prints `OK 8 tools`. Running `parapro-aeo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `parapro-aeo-mcp --version`, `parapro-aeo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -143,6 +143,52 @@ The two claim tools use case-insensitive literal phrases and local English negat
 Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare the provided fields and report `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs), `changed` (either differs), and before/after values under `diff`.
 
 HTML uses extracted visible text. Text, JSON and XML use decoded text. Both normalize Unicode to NFC and collapse whitespace before hashing UTF-8 bytes. PDF files use original bytes after basic header and end-marker checks. Changes to markup or link targets alone can go undetected. No snapshots are stored by the server.
+
+### `aeo_score_brand_audit` · offline
+
+```json
+{
+  "brand": "Example",
+  "brand_hosts": ["example.invalid"],
+  "expected_prices": ["$299"],
+  "forbidden_claims": ["is a law firm"],
+  "answers": [
+    {
+      "engine": "perplexity",
+      "prompt": "What is Example?",
+      "answer": "Example is a document preparation tool priced at $299.",
+      "cited_urls": ["https://example.invalid/pricing"]
+    }
+  ]
+}
+```
+
+Scores multi-run stateless LLM answers offline for mention rate, direct brand-link rate, cross-run consensus stability, boilerplate overlap, pricing drift, forbidden claims, and third-party cited URLs carrying drift.
+
+### `aeo_mine_gsc_queries` · offline
+
+```json
+{
+  "rows": [
+    {"query": "how long does an oklahoma commutation take to process", "clicks": 3, "impressions": 120, "position": 6.2},
+    {"query": "what is a commutation hearing", "clicks": 1, "impressions": 45, "position": 12.0}
+  ]
+}
+```
+
+Applies the conversational (`^(\S+\s){6,}\S+$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions.
+
+### `aeo_analyze_bot_logs` · offline
+
+```json
+{
+  "lines": [
+    "192.0.2.1 - - [14/Dec/2026:10:00:00 +0000] \"GET /pricing HTTP/1.1\" 200 1234 \"-\" \"ChatGPT-User/1.0\""
+  ]
+}
+```
+
+Parses Apache/NGINX Combined or JSONL/Vercel server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `ClaudeBot`, `Googlebot`, `Bingbot`, `GrokAgent`) and alert on silent 401/403/429/451 blocks.
 
 ## Protocol and tests
 

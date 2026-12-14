@@ -5,6 +5,7 @@ import re
 
 from . import network
 from .analysis import Page, audit_llm_accuracy, check_brand_claims, lint_html, normalize
+from .audits import analyze_bot_logs, mine_gsc_queries, score_brand_audit
 
 
 def lint_url(url):
@@ -76,8 +77,8 @@ def string(limit=1_000_000):
     return {"type": "string", "minLength": 1, "maxLength": limit, "pattern": r"\S"}
 
 
-def array(items):
-    return {"type": "array", "items": items, "maxItems": 64}
+def array(items, max_items=64):
+    return {"type": "array", "items": items, "maxItems": max_items}
 
 
 URL = {**string(4096), "pattern": r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$"}
@@ -155,6 +156,71 @@ TOOLS = {
         obj({"url": URL, "prior": PRIOR}, "url"),
         check_source_freshness,
     ),
+    "aeo_score_brand_audit": (
+        "Score multi-run LLM brand answers offline for mention/link consensus, pricing drift, and offending cited URLs.",
+        obj(
+            {
+                "brand": string(200),
+                "answers": {
+                    **array(
+                        obj(
+                            {
+                                "prompt": string(1000),
+                                "engine": string(100),
+                                "answer": {"type": "string", "maxLength": 100_000},
+                                "cited_urls": array(URL, max_items=100),
+                            },
+                            "prompt",
+                        ),
+                        max_items=250,
+                    ),
+                    "minItems": 1,
+                },
+                "brand_hosts": array(string(255)),
+                "canonical_boilerplate": string(1000),
+                "expected_prices": array(string(64)),
+                "forbidden_claims": TERMS,
+            },
+            "brand",
+            "answers",
+        ),
+        score_brand_audit,
+    ),
+    "aeo_mine_gsc_queries": (
+        "Filter exported Google Search Console query rows offline with conversational (7+ words) and question-prefix regexes.",
+        obj(
+            {
+                "rows": {
+                    **array(
+                        obj(
+                            {
+                                "query": string(500),
+                                "clicks": {"type": "integer"},
+                                "impressions": {"type": "integer"},
+                                "position": {"type": "number"},
+                            },
+                            "query",
+                        ),
+                        max_items=5000,
+                    ),
+                    "minItems": 1,
+                },
+                "custom_regex": string(256),
+            },
+            "rows",
+        ),
+        mine_gsc_queries,
+    ),
+    "aeo_analyze_bot_logs": (
+        "Analyze Combined or JSONL server logs offline for AI crawler/live-fetch hits and silent 401/403/429/451 blocks.",
+        obj(
+            {
+                "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=5000), "minItems": 1},
+            },
+            "lines",
+        ),
+        analyze_bot_logs,
+    ),
 }
 
 
@@ -185,10 +251,23 @@ def validate(value, schema, path="arguments"):
             except ValueError:
                 continue
         raise ValueError(f"Invalid {path}")
-    types = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+    types = {
+        "object": dict,
+        "array": list,
+        "string": str,
+        "boolean": bool,
+        "null": type(None),
+        "integer": int,
+        "number": (int, float),
+    }
     kind = schema["type"]
     names = [kind] if isinstance(kind, str) else kind
-    if type(value) not in [types[n] for n in names]:
+    allowed = tuple(
+        t
+        for n in names
+        for t in (types[n] if isinstance(types[n], tuple) else (types[n],))
+    )
+    if type(value) not in allowed:
         raise ValueError(f"Invalid type for {path}")
     if isinstance(value, dict):
         if len(value) < schema.get("minProperties", 0):

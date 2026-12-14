@@ -6,7 +6,19 @@ import re
 import sys
 from pathlib import Path
 
-from . import __version__, accuracy, claims, cwv, freshness, lint, sov, tracker
+from . import (
+    __version__,
+    accuracy,
+    bot_logs,
+    brand_audit,
+    claims,
+    cwv,
+    freshness,
+    gsc,
+    lint,
+    sov,
+    tracker,
+)
 from .common import is_linked, publish, require
 
 
@@ -56,6 +68,18 @@ COMMANDS = {
     "accuracy": (accuracy, "Score saved answers against reviewed rules and URLs"),
     "freshness": (freshness, "Compare source digests against a saved ledger"),
     "cwv": (cwv, "Check local Lighthouse reports against mobile lab budgets"),
+    "brand-audit": (
+        brand_audit,
+        "Generate 5-part brand prompts and score multi-run LLM consensus and drift",
+    ),
+    "gsc": (
+        gsc,
+        "Mine conversational/question GSC queries and archive snapshots beyond 16 months",
+    ),
+    "bot-logs": (
+        bot_logs,
+        "Analyze server logs for non-JS AI crawlers and silent 403/429 blocks",
+    ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }
 
