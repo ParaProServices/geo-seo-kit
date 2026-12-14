@@ -5,7 +5,14 @@ import re
 
 from . import network
 from .analysis import Page, audit_llm_accuracy, check_brand_claims, lint_html, normalize
-from .audits import analyze_bot_logs, mine_gsc_queries, score_brand_audit
+from .audits import (
+    analyze_bot_logs,
+    analyze_link_graph,
+    attribute_ai_traffic,
+    join_gsc_ai,
+    mine_gsc_queries,
+    score_brand_audit,
+)
 
 
 def lint_url(url):
@@ -220,6 +227,118 @@ TOOLS = {
             "lines",
         ),
         analyze_bot_logs,
+    ),
+    "aeo_attribute_ai_traffic": (
+        "Join AI-referred visits/leads/revenue with optional bot hit counts and citation rates offline.",
+        obj(
+            {
+                "referrals": {
+                    **array(
+                        obj(
+                            {
+                                "engine": string(100),
+                                "visits": {"type": "integer"},
+                                "leads": {"type": "integer"},
+                                "conversions": {"type": "integer"},
+                                "revenue_usd": {"type": "number"},
+                            },
+                            "engine",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "bot_counts": array(
+                    obj(
+                        {
+                            "bot": string(100),
+                            "hits": {"type": "integer"},
+                            "blocked_hits": {"type": "integer"},
+                        },
+                        "bot",
+                    ),
+                    max_items=100,
+                ),
+                "citation_rates": array(
+                    obj(
+                        {
+                            "engine": string(100),
+                            "mention_rate_pct": {"type": "number"},
+                            "link_rate_pct": {"type": "number"},
+                        },
+                        "engine",
+                    ),
+                    max_items=50,
+                ),
+            },
+            "referrals",
+        ),
+        attribute_ai_traffic,
+    ),
+    "aeo_analyze_link_graph": (
+        "Compute internal link-graph click depth, orphan pages, PageRank equity, and internal-link recommendations offline.",
+        obj(
+            {
+                "pages": {
+                    **array(
+                        obj(
+                            {
+                                "url": string(2048),
+                                "links": array(string(2048), max_items=500),
+                            },
+                            "url",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "root_url": string(2048),
+                "sitemap_urls": array(string(2048), max_items=500),
+            },
+            "pages",
+        ),
+        analyze_link_graph,
+    ),
+    "aeo_join_gsc_ai": (
+        "Join Google Search Console query rows with AI prompt consensus offline to surface AI blindspots.",
+        obj(
+            {
+                "gsc_rows": {
+                    **array(
+                        obj(
+                            {
+                                "query": string(500),
+                                "clicks": {"type": "integer"},
+                                "impressions": {"type": "integer"},
+                                "position": {"type": "number"},
+                            },
+                            "query",
+                        ),
+                        max_items=5000,
+                    ),
+                    "minItems": 1,
+                },
+                "ai_prompts": {
+                    **array(
+                        obj(
+                            {
+                                "prompt": string(1000),
+                                "engine": string(100),
+                                "mention_rate_pct": {"type": "number"},
+                                "link_rate_pct": {"type": "number"},
+                            },
+                            "prompt",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "min_similarity": {"type": "number"},
+            },
+            "gsc_rows",
+            "ai_prompts",
+        ),
+        join_gsc_ai,
     ),
 }
 

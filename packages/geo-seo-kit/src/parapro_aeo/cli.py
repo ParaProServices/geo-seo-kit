@@ -9,13 +9,18 @@ from pathlib import Path
 from . import (
     __version__,
     accuracy,
+    attribution,
     bot_logs,
     brand_audit,
+    ci_gate,
     claims,
     cwv,
     freshness,
     gsc,
+    join_gsc,
+    link_graph,
     lint,
+    nextjs_scaffold,
     sov,
     tracker,
 )
@@ -79,6 +84,26 @@ COMMANDS = {
     "bot-logs": (
         bot_logs,
         "Analyze server logs for non-JS AI crawlers and silent 403/429 blocks",
+    ),
+    "ci-gate": (
+        ci_gate,
+        "Evaluate JSON audit reports against CI severity limits and baseline regressions",
+    ),
+    "attribution": (
+        attribution,
+        "Join bot logs, AI brand citations, and PostHog/GA4 referrals into per-engine funnel metrics",
+    ),
+    "nextjs-scaffold": (
+        nextjs_scaffold,
+        "Generate Next.js App Router SEO/AEO/GEO templates (robots, sitemap, llms.txt, JSON-LD, AI telemetry)",
+    ),
+    "link-graph": (
+        link_graph,
+        "Compute internal link click depth, orphans, PageRank equity, and internal-link recommendations",
+    ),
+    "join-gsc": (
+        join_gsc,
+        "Join exported GSC query demand with AI brand-audit consensus to surface AI blindspots",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

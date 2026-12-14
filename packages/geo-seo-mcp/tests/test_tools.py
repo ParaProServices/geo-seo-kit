@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 8)
+        self.assertEqual(len(tools), 11)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -257,6 +257,47 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(log_res["ai_search_bot_hits"], 2)
         self.assertEqual(log_res["silent_block_alerts"][0]["bot"], "OAI-SearchBot")
+
+        attr_res = call(
+            "aeo_attribute_ai_traffic",
+            {
+                "referrals": [
+                    {"engine": "perplexity", "visits": 20, "leads": 5, "conversions": 2, "revenue_usd": 598.0}
+                ],
+                "bot_counts": [{"bot": "PerplexityBot", "hits": 50, "blocked_hits": 0}],
+                "citation_rates": [{"engine": "perplexity", "mention_rate_pct": 100.0, "link_rate_pct": 80.0}],
+            },
+        )
+        self.assertEqual(attr_res["totals"]["revenue_usd"], 598.0)
+        self.assertEqual(attr_res["engines"][0]["crawler_hits"], 50)
+
+        graph_res = call(
+            "aeo_analyze_link_graph",
+            {
+                "pages": [
+                    {"url": "https://example.invalid/", "links": ["https://example.invalid/pricing"]},
+                    {"url": "https://example.invalid/pricing", "links": ["https://example.invalid/"]},
+                ],
+                "sitemap_urls": ["https://example.invalid/orphan"],
+            },
+        )
+        self.assertEqual(graph_res["orphans"], ["https://example.invalid/orphan"])
+        self.assertEqual(graph_res["summary"]["total_nodes"], 3)
+
+        join_res = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [
+                    {"query": "example pricing", "clicks": 3, "impressions": 100, "position": 4.0},
+                    {"query": "untracked query", "clicks": 1, "impressions": 80, "position": 8.0},
+                ],
+                "ai_prompts": [
+                    {"prompt": "Example pricing", "engine": "perplexity", "mention_rate_pct": 100.0, "link_rate_pct": 100.0}
+                ],
+            },
+        )
+        self.assertEqual(join_res["summary"]["google_and_ai_aligned"], 1)
+        self.assertEqual(join_res["summary"]["google_visible_ai_blindspots"], 1)
 
 
 class Online(unittest.TestCase):

@@ -207,11 +207,22 @@ def _check_directory_ownership(out_dir: Path, monitor_id: str) -> list[str]:
     return completed_weeks
 
 
-def execute(config: Path, out_dir: Path) -> int:
+def execute(
+    config: Path,
+    out_dir: Path,
+    *,
+    max_budget_usd: float | None = None,
+    dry_run: bool = False,
+) -> int:
     for path in (config, out_dir):
         if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
             raise ValueError("use local paths for configuration and output")
     state = initial_state(_read(config))
+    if max_budget_usd is not None:
+        if max_budget_usd < 0:
+            raise ValueError("--max-budget-usd must be >= 0")
+        cap_micros = int(round(max_budget_usd * 1_000_000))
+        state["max_cost_micros"] = min(state["max_cost_micros"], cap_micros) if state["max_cost_micros"] > 0 else cap_micros
     week = state["week"]
     week_key = parse_week(week)
     previous = prior_week(week)
@@ -242,6 +253,16 @@ def execute(config: Path, out_dir: Path) -> int:
             baseline_gap = True
 
     result = run_audit(state)
+    if dry_run:
+        print(
+            f"[dry-run] {week} {result['status']} regressions={len(result['regressions'])} "
+            f"cost_micros={result['cost_micros_used']}/{result['max_cost_micros']}"
+        )
+        if result["budget_exhausted"]:
+            return 4
+        if result["pending_approvals"]:
+            return 3
+        return 5 if result["regressions"] else 0
     suffix = ".partial" if result["budget_exhausted"] else ""
     stem = week + suffix
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -289,9 +310,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out-dir", required=True, type=Path, help="local history for one monitor"
     )
+    parser.add_argument(
+        "--max-budget-usd",
+        type=float,
+        default=None,
+        help="optional invocation-time USD spend cap (fail-closed ceiling)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run audit and evaluate budget/regression gates without writing output files",
+    )
     args = parser.parse_args(argv)
     try:
-        return execute(args.config, args.out_dir)
+        return execute(
+            args.config,
+            args.out_dir,
+            max_budget_usd=args.max_budget_usd,
+            dry_run=args.dry_run,
+        )
     except (OSError, ValueError, RecursionError) as exc:
         print(f"aeo-cron-run: {exc}", file=sys.stderr)
         return 2 if isinstance(exc, (ValueError, RecursionError)) else 1

@@ -69,7 +69,31 @@ def domain(value):
     return name
 
 
-def clean_url(value, host=None):
+def _private_netloc(parts):
+    host = parts.hostname
+    if not host:
+        raise Refused("invalid host")
+    try:
+        ip = ipaddress.ip_address(host)
+        host_repr = f"[{ip}]" if ip.version == 6 else str(ip)
+    except ValueError:
+        name = host.lower()
+        if not re.fullmatch(rf"(?:localhost|(?:{LABEL}\.)*{LABEL})", name):
+            raise Refused("invalid host")
+        host_repr = name
+    try:
+        port = parts.port
+    except ValueError:
+        raise Refused("invalid port") from None
+    default_port = 443 if parts.scheme == "https" else 80
+    if port is not None and not (1 <= port <= 65535):
+        raise Refused("invalid port")
+    if port is None or port == default_port:
+        return host_repr
+    return f"{host_repr}:{port}"
+
+
+def clean_url(value, host=None, *, allow_private=False):
     if (
         not isinstance(value, str)
         or len(value) > 2048
@@ -78,31 +102,43 @@ def clean_url(value, host=None):
         raise Refused("invalid URL")
     try:
         parts = urlsplit(value)
-        name = domain(parts.hostname)
     except ValueError:
         raise Refused("invalid HTTPS host") from None
-    if parts.scheme != "https" or parts.netloc.lower() not in (name, name + ":443"):
-        raise Refused("only HTTPS on port 443 without credentials")
-    if host is not None and name != host:
-        raise Refused("off host")
+    if allow_private:
+        if parts.scheme not in ("http", "https") or parts.username or parts.password:
+            raise Refused("only HTTP/HTTPS without credentials")
+        netloc = _private_netloc(parts)
+        if host is not None and netloc != host:
+            raise Refused("off host")
+        origin = f"{parts.scheme}://{netloc}"
+    else:
+        try:
+            name = domain(parts.hostname)
+        except ValueError:
+            raise Refused("invalid HTTPS host") from None
+        if parts.scheme != "https" or parts.netloc.lower() not in (name, name + ":443"):
+            raise Refused("only HTTPS on port 443 without credentials")
+        if host is not None and name != host:
+            raise Refused("off host")
+        origin = "https://" + name
     path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
     if any(part in (".", "..") for part in normalized(path).split("/")):
         raise Refused("ambiguous dot segment")
     query = quote(parts.query, safe="/?%:@!$&'()*+,;=-._~")
-    url = "https://" + name + path + ("?" + query if query else "")
+    url = origin + path + ("?" + query if query else "")
     if len(url) > 2048 or re.search(r"%(?![0-9A-Fa-f]{2})", url):
         raise Refused("invalid URL encoding")
     return url
 
 
-def resolve_link(base, href, host=None):
+def resolve_link(base, href, host=None, *, allow_private=False):
     if not href or re.search(r"[\x00-\x1f\\\x7f]", href):
         raise Refused("invalid link")
     joined = urljoin(base, href)
     try:
-        return clean_url(joined, host)
+        return clean_url(joined, host, allow_private=allow_private)
     except (ValueError, UnicodeError):
-        if host is not None:
+        if host is not None and not allow_private:
             try:
                 parts = urlsplit(joined)
                 other = domain(parts.hostname)
@@ -178,6 +214,10 @@ class Response:
     link_header: bool = False
     link_headers: tuple = ()
     vary: str = ""
+    x_robots_tag: str = ""
+    requested_url: str = ""
+    redirect_hops: int = 0
+    redirect_chain: tuple = ()
 
     @property
     def ok(self):
@@ -187,15 +227,22 @@ class Response:
         return {"status": self.status or None, "error": self.error or None}
 
 
-def get_once(url, deadline=None, accept=None):
-    url = clean_url(url)
+def get_once(url, deadline=None, accept=None, *, allow_private=False):
+    url = clean_url(url, allow_private=allow_private)
     parts = urlsplit(url)
     now = time.monotonic()
     bound = deadline if deadline is not None else _CALL_DEADLINE.get()
     req_deadline = now + TIMEOUT if bound is None else min(bound, now + TIMEOUT)
     if req_deadline <= now:
         raise TimeoutError("time budget")
-    conn = PinnedHTTPS(parts.hostname, timeout=min(TIMEOUT, max(0.1, req_deadline - now)), deadline=req_deadline)
+    timeout = min(TIMEOUT, max(0.1, req_deadline - now))
+    if allow_private:
+        if parts.scheme == "http":
+            conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
+        else:
+            conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout)
+    else:
+        conn = PinnedHTTPS(parts.hostname, timeout=timeout, deadline=req_deadline)
     target = parts.path + ("?" + parts.query if parts.query else "")
     headers = {
         "User-Agent": BOT + "/1.0",
@@ -210,6 +257,7 @@ def get_once(url, deadline=None, accept=None):
             raise TimeoutError("time budget")
         with conn.getresponse() as r:
             link_headers = tuple(r.headers.get_all("Link") or ())
+            x_robots = ", ".join(r.headers.get_all("X-Robots-Tag") or ())
             result = Response(
                 url,
                 r.status,
@@ -218,6 +266,7 @@ def get_once(url, deadline=None, accept=None):
                 link_header=bool(link_headers),
                 link_headers=link_headers,
                 vary=r.getheader("Vary", ""),
+                x_robots_tag=x_robots,
             )
             if r.status != 200:
                 return result
@@ -277,7 +326,7 @@ def matches(pattern, target):
 
 
 class Robots:
-    def __init__(self, body, host=None):
+    def __init__(self, body, host=None, *, allow_private=False):
         self.groups = []
         agents, rules = [], []
         self.sitemaps = 0
@@ -298,7 +347,7 @@ class Robots:
                 self.sitemaps += 1
                 if host is not None and len(self.sitemap_urls) < 3:
                     try:
-                        cleaned = clean_url(value, host)
+                        cleaned = clean_url(value, host, allow_private=allow_private)
                         if cleaned not in self.sitemap_urls:
                             self.sitemap_urls.append(cleaned)
                     except Refused:
@@ -339,12 +388,20 @@ class Robots:
 class Site:
     """One exact host per run. Each hop passes the same checks."""
 
-    def __init__(self, url, delay, max_duration=DEFAULT_BUDGET_SECONDS):
-        self.seed = clean_url(url)
-        self.host = urlsplit(self.seed).hostname
-        self.root = "https://" + self.host
-        if type(delay) not in (int, float) or not 0.25 <= delay <= 30:
-            raise Refused("delay must be 0.25 to 30 seconds")
+    def __init__(self, url, delay, max_duration=DEFAULT_BUDGET_SECONDS, *, allow_private=False):
+        self.allow_private = bool(allow_private)
+        self.seed = clean_url(url, allow_private=self.allow_private)
+        parts = urlsplit(self.seed)
+        if self.allow_private:
+            self.host = _private_netloc(parts)
+            self.root = f"{parts.scheme}://{self.host}"
+            if type(delay) not in (int, float) or not 0 <= delay <= 30:
+                raise Refused("delay must be 0 to 30 seconds when allow_private is enabled")
+        else:
+            self.host = parts.hostname
+            self.root = "https://" + self.host
+            if type(delay) not in (int, float) or not 0.25 <= delay <= 30:
+                raise Refused("delay must be 0.25 to 30 seconds")
         if type(max_duration) not in (int, float) or not 1 <= max_duration <= 600:
             raise Refused("max_duration must be 1 to 600 seconds")
         self.delay = delay
@@ -355,13 +412,13 @@ class Site:
         self.robots = self.fetch(self.root + "/robots.txt", bootstrap=True)
         r = self.robots
         if r.status in (404, 410):
-            self.policy = Robots("", host=self.host)
+            self.policy = Robots("", host=self.host, allow_private=self.allow_private)
         elif r.ok:
             try:
                 body = r.body.decode("utf-8-sig")
                 if r.mime == "text/html" or body.lstrip().startswith("<"):
                     raise Refused("unexpected robots HTML")
-                self.policy = Robots(body, host=self.host)
+                self.policy = Robots(body, host=self.host, allow_private=self.allow_private)
                 self.delay = max(self.delay, self.policy.delay())
                 if self.delay > 30:
                     self.stopped = "crawl-delay exceeds budget"
@@ -370,13 +427,17 @@ class Site:
 
     def fetch(self, url, bootstrap=False, redirects=5, accept=None):
         seen = set()
+        chain = []
+        original_url = url
         try:
             for hop in range(redirects + 1):
-                url = clean_url(url, self.host)
+                url = clean_url(url, self.host, allow_private=self.allow_private)
+                if hop == 0:
+                    original_url = url
                 if not self.stopped and time.monotonic() > self.deadline:
                     self.stopped = "time budget"
                 if self.stopped:
-                    return Response(url, error=self.stopped)
+                    return Response(url, error=self.stopped, requested_url=original_url)
                 if not bootstrap:
                     if self.policy is None:
                         raise Refused("robots unavailable")
@@ -385,21 +446,26 @@ class Site:
                 if url in seen:
                     raise Refused("redirect cycle")
                 seen.add(url)
-                if self.requests:
+                if self.requests and self.delay > 0:
                     rem = self.deadline - time.monotonic()
                     if rem <= 0:
                         self.stopped = "time budget"
-                        return Response(url, error=self.stopped)
+                        return Response(url, error=self.stopped, requested_url=original_url)
                     time.sleep(min(self.delay, rem))
                     if time.monotonic() >= self.deadline:
                         self.stopped = "time budget"
-                        return Response(url, error=self.stopped)
+                        return Response(url, error=self.stopped, requested_url=original_url)
                 self.requests += 1
                 tok = _CALL_DEADLINE.set(self.deadline)
                 try:
+                    kwargs = {}
                     if accept is not None:
+                        kwargs["accept"] = accept
+                    if self.allow_private:
+                        kwargs["allow_private"] = True
+                    if kwargs:
                         try:
-                            r = get_once(url, accept=accept)
+                            r = get_once(url, **kwargs)
                         except TypeError:
                             r = get_once(url)
                     else:
@@ -409,19 +475,24 @@ class Site:
                 if r.status in (429, 503):
                     self.stopped = "server backoff"
                 if r.status not in REDIRECTS:
+                    r.requested_url = original_url
+                    r.redirect_hops = len(chain)
+                    r.redirect_chain = tuple(chain)
                     return r
                 if hop == redirects:
                     raise Refused("redirect limit")
-                url = resolve_link(url, r.location, self.host)
+                next_url = resolve_link(url, r.location, self.host, allow_private=self.allow_private)
+                chain.append({"from": url, "to": next_url, "status": r.status})
+                url = next_url
         except Refused as exc:
-            return Response(url, error=str(exc))
+            return Response(url, error=str(exc), requested_url=original_url, redirect_hops=len(chain), redirect_chain=tuple(chain))
         except TimeoutError:
             if time.monotonic() >= self.deadline:
                 self.stopped = "time budget"
-                return Response(url, error="time budget")
-            return Response(url, error="TimeoutError")
+                return Response(url, error="time budget", requested_url=original_url)
+            return Response(url, error="TimeoutError", requested_url=original_url)
         except (OSError, http.client.HTTPException, ValueError) as exc:
-            return Response(url, error=type(exc).__name__)
+            return Response(url, error=type(exc).__name__, requested_url=original_url)
 
     def robot_report(self):
         policy = self.policy
@@ -473,21 +544,30 @@ class Page(HTMLParser):
     )
     HIDDEN = {"style", "head", "script", "template", "noscript", "title"}
 
-    def __init__(self, url):
+    def __init__(self, url, *, allow_private=False):
         super().__init__()
         self.base = url
+        self.allow_private = bool(allow_private)
         self.links = []
         self.canonical = []
         self.alternate = []
         self.blocks = self.invalid = self.streams = self.words = 0
         self.types = set()
         self.script = None
+        self.title_chunks = None
+        self.title = ""
+        self.description = ""
+        self.has_viewport = False
+        self.h1_count = 0
+        self.missing_alt = 0
+        self.missing_alt_srcs = []
         self.hidden = []
         self.body = False
         self.late_metadata = False
         self.noindex = False
 
     def handle_starttag(self, tag, attrs):
+        raw_keys = {k for k, _ in attrs}
         a = {k: v or "" for k, v in attrs}
         if tag == "body":
             self.body = True
@@ -496,6 +576,15 @@ class Page(HTMLParser):
                 del self.hidden[idx:]
         if tag == "div" and "hidden" in a and a.get("id", "").startswith("S:"):
             self.streams += 1
+        if tag == "title" and not self.title:
+            self.title_chunks = []
+        if tag == "h1" and not self.hidden and "hidden" not in raw_keys:
+            self.h1_count += 1
+        if tag == "img" and not self.hidden and "hidden" not in raw_keys:
+            if "alt" not in raw_keys:
+                self.missing_alt += 1
+                if len(self.missing_alt_srcs) < 20:
+                    self.missing_alt_srcs.append(a.get("src", "")[:200])
         if tag not in self.VOID and (
             self.hidden or tag in self.HIDDEN or "hidden" in a
         ):
@@ -506,10 +595,17 @@ class Page(HTMLParser):
         ):
             self.blocks += 1
             self.script = []
-        if tag == "meta" and a.get("name", "").lower() == "robots":
-            self.noindex |= bool(
-                re.search(r"\b(noindex|none)\b", a.get("content", ""), re.I)
-            )
+        if tag == "meta":
+            mname = a.get("name", "").lower()
+            mcontent = a.get("content", "").strip()
+            if mname == "robots":
+                self.noindex |= bool(
+                    re.search(r"\b(noindex|none)\b", mcontent, re.I)
+                )
+            elif mname == "description" and mcontent and not self.description:
+                self.description = " ".join(mcontent.split())
+            elif mname == "viewport" and mcontent:
+                self.has_viewport = True
         if tag in ("title", "meta", "link") and self.body:
             self.late_metadata = True
         href = a.get("href", "")
@@ -518,7 +614,7 @@ class Page(HTMLParser):
         if tag not in ("link", "base") or not href:
             return
         try:
-            target = resolve_link(self.base, href)
+            target = resolve_link(self.base, href, allow_private=self.allow_private)
         except ValueError:
             return
         if tag == "base":
@@ -539,12 +635,17 @@ class Page(HTMLParser):
             )
 
     def handle_data(self, data):
+        if self.title_chunks is not None:
+            self.title_chunks.append(data)
         if self.script is not None:
             self.script.append(data)
         elif not self.hidden:
             self.words += len(data.split())
 
     def handle_endtag(self, tag):
+        if tag == "title" and self.title_chunks is not None:
+            self.title = " ".join("".join(self.title_chunks).split())
+            self.title_chunks = None
         if tag == "script" and self.script is not None:
             try:
                 obj = json.loads("".join(self.script), parse_constant=invalid_constant)
@@ -560,6 +661,12 @@ class Page(HTMLParser):
 
     def report(self):
         return {
+            "title": self.title,
+            "description": self.description,
+            "h1_count": self.h1_count,
+            "has_viewport": self.has_viewport,
+            "missing_alt_count": self.missing_alt,
+            "missing_alt_srcs": self.missing_alt_srcs,
             "canonical": self.canonical[:10],
             "alternate": self.alternate[:50],
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
@@ -576,7 +683,7 @@ class Page(HTMLParser):
         }
 
 
-def parse_rfc8288_links(base_url, header_values):
+def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
     """Parse RFC 8288 HTTP Link headers into bounded discovery entries."""
     items = []
     for raw in header_values or ():
@@ -586,7 +693,7 @@ def parse_rfc8288_links(base_url, header_values):
             raw_target = match.group(1).strip()
             params_text = match.group(2) or ""
             try:
-                resolved = resolve_link(base_url, raw_target)
+                resolved = resolve_link(base_url, raw_target, allow_private=allow_private)
             except ValueError:
                 continue
             params = {}
@@ -605,12 +712,21 @@ def parse_rfc8288_links(base_url, header_values):
     return items
 
 
-def read_page(response):
-    discovery_links = parse_rfc8288_links(response.url, response.link_headers)
+def read_page(response, *, allow_private=False):
+    discovery_links = parse_rfc8288_links(
+        response.url, response.link_headers, allow_private=allow_private
+    )
     vary_tokens = [tok.strip().lower() for tok in (response.vary or "").split(",") if tok.strip()]
+    x_robots = response.x_robots_tag or ""
+    noindex_header = bool(re.search(r"\b(noindex|none)\b", x_robots, re.I))
     report = {
         **response.summary(),
         "url": response.url.partition("?")[0],
+        "requested_url": (response.requested_url or response.url).partition("?")[0],
+        "redirect_hops": response.redirect_hops,
+        "redirect_chain": list(response.redirect_chain),
+        "x_robots_tag": x_robots or None,
+        "noindex_header": noindex_header,
         "link_header_present": response.link_header or bool(discovery_links),
         "discovery_links": discovery_links,
         "vary_accept": "accept" in vary_tokens or "*" in vary_tokens,
@@ -620,7 +736,7 @@ def read_page(response):
     if response.mime not in ("text/html", "application/xhtml+xml"):
         report["error"] = "expected HTML"
         return report, None
-    page = Page(response.url)
+    page = Page(response.url, allow_private=allow_private)
     try:
         page.feed(response.body.decode("utf-8", "replace"))
         page.close()
@@ -640,7 +756,7 @@ def read_page(response):
     return {**report, **page_data, "has_markdown_alternate": has_md_alt}, page
 
 
-def _sitemap_same_host_urls(r, host):
+def _sitemap_same_host_urls(r, host, *, allow_private=False):
     if not r.ok:
         return []
     try:
@@ -656,11 +772,10 @@ def _sitemap_same_host_urls(r, host):
             if not loc:
                 continue
             try:
-                cleaned = clean_url(loc)
+                cleaned = clean_url(loc, host, allow_private=allow_private)
             except Refused:
                 continue
-            if urlsplit(cleaned).hostname == host:
-                urls.append(cleaned.partition("?")[0])
+            urls.append(cleaned.partition("?")[0])
             if len(urls) >= 500:
                 break
         return urls
@@ -675,43 +790,60 @@ def crawl(
     delay=1.0,
     max_duration=DEFAULT_BUDGET_SECONDS,
     check_orphans=False,
+    check_sitemap_urls=False,
+    allow_private=False,
 ):
     if type(max_pages) is not int or not 1 <= max_pages <= 100:
         raise Refused("max_pages must be 1 to 100")
     if type(max_depth) is not int or not 0 <= max_depth <= 10:
         raise Refused("max_depth must be 0 to 10")
-    site = Site(url, delay, max_duration=max_duration)
+    site = Site(url, delay, max_duration=max_duration, allow_private=allow_private)
     queue = deque([(site.seed, 0, None)])
     seen = {site.seed}
     linked_targets = {site.seed.partition("?")[0]}
     robots_skipped = set()
     pages = []
     broken_links = []
+    status_by_url = {}
+    hreflang_targets = []
     ignored = 0
     while queue and len(pages) < max_pages:
         current, depth, found_on = queue.popleft()
         response = site.fetch(current)
-        info, page = read_page(response)
+        info, page = read_page(response, allow_private=site.allow_private)
         pages.append({"depth": depth, **info})
+        final_clean = response.url.partition("?")[0]
+        req_clean = (response.requested_url or current).partition("?")[0]
+        status_by_url[final_clean] = response.status
+        status_by_url[req_clean] = response.status
         seen.add(response.url)
-        linked_targets.add(response.url.partition("?")[0])
+        linked_targets.add(final_clean)
         if 400 <= response.status < 600:
             broken_links.append(
                 {
-                    "url": response.url.partition("?")[0],
+                    "url": final_clean,
                     "status": response.status,
                     "found_on": found_on,
                 }
             )
-        if not page or depth >= max_depth or site.stopped:
+        if page:
+            for alt in page.alternate:
+                if alt.get("hreflang") and alt.get("href"):
+                    hreflang_targets.append((alt["href"], alt["hreflang"], final_clean))
+        if not page or site.stopped:
             continue
+        page_outbound = []
         for href in page.links:
             try:
-                link = resolve_link(page.base, href, site.host)
+                link = resolve_link(page.base, href, site.host, allow_private=site.allow_private)
             except ValueError:
-                ignored += 1
+                if depth < max_depth:
+                    ignored += 1
                 continue
             clean_target = link.partition("?")[0]
+            page_outbound.append(clean_target)
+            if depth >= max_depth:
+                continue
             linked_targets.add(clean_target)
             if site.policy is not None and not site.policy.allows(link[len(site.root) :]):
                 robots_skipped.add(clean_target)
@@ -720,23 +852,94 @@ def crawl(
                 continue
             if link not in seen:
                 seen.add(link)
-                queue.append((link, depth + 1, response.url.partition("?")[0]))
+                queue.append((link, depth + 1, final_clean))
+        pages[-1]["outbound_links"] = sorted(set(page_outbound))
     crawl_truncated = bool(queue) or bool(site.stopped)
+
+    # Verify unique same-host hreflang targets for broken (4xx/5xx) responses
+    broken_hreflang_links = []
+    checked_hreflang = set()
+    for target, lang, found_on in hreflang_targets:
+        if len(checked_hreflang) >= 30 or site.stopped:
+            break
+        try:
+            cleaned = clean_url(target, site.host, allow_private=site.allow_private)
+        except Refused:
+            continue
+        t_clean = cleaned.partition("?")[0]
+        if (t_clean, lang, found_on) in checked_hreflang:
+            continue
+        checked_hreflang.add((t_clean, lang, found_on))
+        if t_clean in status_by_url:
+            st = status_by_url[t_clean]
+            err = ""
+        else:
+            if site.policy is not None and not site.policy.allows(cleaned[len(site.root) :]):
+                robots_skipped.add(t_clean)
+                continue
+            r_hl = site.fetch(cleaned)
+            st = r_hl.status
+            err = r_hl.error
+            status_by_url[t_clean] = st
+        if (400 <= st < 600) or err:
+            broken_hreflang_links.append(
+                {
+                    "url": t_clean,
+                    "hreflang": lang,
+                    "found_on": found_on,
+                    "status": st or None,
+                    "error": err or None,
+                }
+            )
+
     orphan_sitemap_urls = []
-    if check_orphans and not site.stopped:
+    broken_sitemap_urls = []
+    sitemap_robots_disallowed = []
+    if (check_orphans or check_sitemap_urls) and not site.stopped:
         sitemap_url = (
             site.policy.sitemap_urls[0]
             if site.policy and site.policy.sitemap_urls
             else site.root + "/sitemap.xml"
         )
-        sm_urls = _sitemap_same_host_urls(site.fetch(sitemap_url), site.host)
-        orphan_sitemap_urls = sorted(u for u in set(sm_urls) if u not in linked_targets)[:200]
+        sm_urls = _sitemap_same_host_urls(
+            site.fetch(sitemap_url), site.host, allow_private=site.allow_private
+        )
+        unique_sm = sorted(set(sm_urls))
+        if check_orphans:
+            orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
+        probed = 0
+        for sm_u in unique_sm:
+            if site.policy is not None and not site.policy.allows(sm_u[len(site.root) :]):
+                sitemap_robots_disallowed.append(sm_u)
+                robots_skipped.add(sm_u)
+                continue
+            if sm_u in status_by_url:
+                st = status_by_url[sm_u]
+                if 400 <= st < 600:
+                    broken_sitemap_urls.append({"url": sm_u, "status": st})
+                continue
+            if not check_sitemap_urls or probed >= 50 or site.stopped:
+                continue
+            probed += 1
+            r_sm = site.fetch(sm_u)
+            status_by_url[sm_u] = r_sm.status
+            if (400 <= r_sm.status < 600) or r_sm.error:
+                broken_sitemap_urls.append(
+                    {"url": sm_u, "status": r_sm.status or None, "error": r_sm.error or None}
+                )
+
+    not_audited = sorted(robots_skipped)[:200]
     report = {
         "host": site.host,
         "robots": site.robot_report(),
         "pages": pages,
-        "robots_skipped": sorted(robots_skipped)[:200],
+        "robots_skipped": not_audited,
+        "not_audited_robots_disallowed": not_audited,
+        "audit_complete": (not crawl_truncated) and (not not_audited),
         "broken_links": broken_links,
+        "broken_sitemap_urls": broken_sitemap_urls,
+        "sitemap_robots_disallowed": sorted(set(sitemap_robots_disallowed))[:200],
+        "broken_hreflang_links": broken_hreflang_links,
         "orphan_sitemap_urls": orphan_sitemap_urls,
         "crawl_truncated": crawl_truncated,
         "http_requests": site.requests,
@@ -1038,6 +1241,12 @@ def check_html_limited_bots(literal):
     }
 
 
+def _norm_canonical_url(u):
+    parts = urlsplit(u)
+    path = parts.path or "/"
+    return f"{parts.scheme}://{parts.netloc.lower()}{path}"
+
+
 def _crawl_findings(report):
     findings = []
     allowed = report.get("robots", {}).get("allowed_at_seed") or {}
@@ -1051,6 +1260,9 @@ def _crawl_findings(report):
                     "fix": f"Remove the Disallow rule or add an explicit Allow for {bot} if public indexing is intended.",
                 }
             )
+    titles_by_norm = {}
+    descs_by_norm = {}
+    seen_final_urls = set()
     for page in report.get("pages", []):
         if page.get("error") == "robots denied":
             if page.get("depth", 0) == 0:
@@ -1063,6 +1275,20 @@ def _crawl_findings(report):
                     }
                 )
             continue
+        if page.get("redirect_hops", 0) > 1:
+            chain_str = " -> ".join(
+                [page["redirect_chain"][0]["from"], *(h["to"] for h in page["redirect_chain"])]
+            )
+            findings.append(
+                {
+                    "code": "redirect_chain",
+                    "severity": "medium",
+                    "url": page.get("requested_url") or page.get("url"),
+                    "hops": page["redirect_hops"],
+                    "message": f"Multi-hop redirect chain ({page['redirect_hops']} hops): {chain_str}.",
+                    "fix": "Update internal links and server rules to point directly to the final canonical URL in a single hop.",
+                }
+            )
         if page.get("error") or page.get("status") != 200:
             findings.append(
                 {
@@ -1072,13 +1298,85 @@ def _crawl_findings(report):
                     "fix": "Confirm the exact canonical HTTPS host and ensure the page serves HTTP 200.",
                 }
             )
-        elif page.get("noindex_meta"):
+            continue
+        final_url = page.get("url") or ""
+        if final_url and final_url in seen_final_urls:
+            # Already audited this final canonical destination (e.g. reached again via redirect alias)
+            continue
+        if final_url:
+            seen_final_urls.add(final_url)
+        if page.get("noindex_meta"):
             findings.append(
                 {
                     "code": "page_noindex",
                     "severity": "medium",
-                    "message": f"{page.get('url')} has a robots noindex meta tag.",
+                    "url": final_url,
+                    "message": f"{final_url} has a robots noindex meta tag.",
                     "fix": "Remove noindex if the page should be indexed, or confirm pre-launch hold.",
+                }
+            )
+        if page.get("noindex_header"):
+            findings.append(
+                {
+                    "code": "page_x_robots_noindex",
+                    "severity": "medium",
+                    "url": final_url,
+                    "message": f"{final_url} sends HTTP X-Robots-Tag: {page.get('x_robots_tag')}.",
+                    "fix": "Remove noindex/none from HTTP X-Robots-Tag header if the page should be indexed.",
+                }
+            )
+        canonicals = page.get("canonical") or []
+        if canonicals and final_url:
+            if _norm_canonical_url(canonicals[0]) != _norm_canonical_url(final_url):
+                findings.append(
+                    {
+                        "code": "canonical_mismatch",
+                        "severity": "medium",
+                        "url": final_url,
+                        "canonical": canonicals[0],
+                        "message": f"{final_url} declares canonical {canonicals[0]} instead of self.",
+                        "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
+                    }
+                )
+        if "title" in page and not (page.get("title") or "").strip():
+            findings.append(
+                {
+                    "code": "missing_title",
+                    "severity": "medium",
+                    "url": final_url,
+                    "message": f"{final_url} is missing a non-empty <title> tag.",
+                    "fix": "Add a unique, descriptive <title> inside <head>.",
+                }
+            )
+        if page.get("h1_count") == 0:
+            findings.append(
+                {
+                    "code": "missing_h1",
+                    "severity": "medium",
+                    "url": final_url,
+                    "message": f"{final_url} has no visible <h1> heading.",
+                    "fix": "Add one clear primary <h1> heading describing the page topic.",
+                }
+            )
+        if page.get("has_viewport") is False:
+            findings.append(
+                {
+                    "code": "missing_viewport",
+                    "severity": "medium",
+                    "url": final_url,
+                    "message": f"{final_url} is missing <meta name='viewport'>.",
+                    "fix": "Add <meta name='viewport' content='width=device-width, initial-scale=1'> inside <head>.",
+                }
+            )
+        if page.get("missing_alt_count", 0) > 0:
+            findings.append(
+                {
+                    "code": "missing_alt",
+                    "severity": "medium",
+                    "url": final_url,
+                    "count": page["missing_alt_count"],
+                    "message": f"{final_url} has {page['missing_alt_count']} <img> element(s) missing an alt attribute.",
+                    "fix": "Add descriptive alt text to informative images or explicit alt='' to decorative images.",
                 }
             )
         if page.get("invalid_json_ld"):
@@ -1086,7 +1384,8 @@ def _crawl_findings(report):
                 {
                     "code": "invalid_json_ld",
                     "severity": "medium",
-                    "message": f"{page.get('url')} has {page['invalid_json_ld']} invalid JSON-LD block(s).",
+                    "url": final_url,
+                    "message": f"{final_url} has {page['invalid_json_ld']} invalid JSON-LD block(s).",
                     "fix": "Fix JSON syntax in <script type='application/ld+json'>.",
                 }
             )
@@ -1095,8 +1394,37 @@ def _crawl_findings(report):
                 {
                     "code": "ssr_review_needed",
                     "severity": "medium",
-                    "message": f"{page.get('url')} has {page['ssr'].get('hidden_suspense', 0)} hidden Suspense container(s) or zero visible words.",
+                    "url": final_url,
+                    "message": f"{final_url} has {page['ssr'].get('hidden_suspense', 0)} hidden Suspense container(s) or zero visible words.",
                     "fix": "Render primary content directly in initial server HTML outside Suspense fallbacks.",
+                }
+            )
+        t_norm = " ".join((page.get("title") or "").split()).casefold()
+        if t_norm and final_url:
+            titles_by_norm.setdefault(t_norm, []).append(final_url)
+        d_norm = " ".join((page.get("description") or "").split()).casefold()
+        if d_norm and final_url:
+            descs_by_norm.setdefault(d_norm, []).append(final_url)
+    for t_norm, urls in sorted(titles_by_norm.items()):
+        if len(urls) > 1:
+            findings.append(
+                {
+                    "code": "duplicate_title",
+                    "severity": "medium",
+                    "urls": urls,
+                    "message": f"Duplicate <title> shared across {len(urls)} pages: {', '.join(urls)}.",
+                    "fix": "Give every indexable page a distinct <title> matching its primary intent.",
+                }
+            )
+    for d_norm, urls in sorted(descs_by_norm.items()):
+        if len(urls) > 1:
+            findings.append(
+                {
+                    "code": "duplicate_description",
+                    "severity": "medium",
+                    "urls": urls,
+                    "message": f"Duplicate meta description shared across {len(urls)} pages: {', '.join(urls)}.",
+                    "fix": "Write a distinct meta description summarizing each page's unique answer.",
                 }
             )
     for broken in report.get("broken_links") or []:
@@ -1105,17 +1433,64 @@ def _crawl_findings(report):
                 {
                     "code": "broken_internal_link",
                     "severity": "high",
+                    "url": broken.get("url"),
+                    "found_on": broken.get("found_on"),
                     "message": f"Internal link {broken.get('url')} (from {broken.get('found_on')}) returned HTTP {broken.get('status')}.",
                     "fix": "Fix or remove the broken internal link, or restore the target route.",
                 }
             )
+    for broken_sm in report.get("broken_sitemap_urls") or []:
+        findings.append(
+            {
+                "code": "sitemap_broken_url",
+                "severity": "high",
+                "url": broken_sm.get("url"),
+                "message": f"Sitemap URL {broken_sm.get('url')} returned status={broken_sm.get('status')} error={broken_sm.get('error')}.",
+                "fix": "Remove non-200 URLs from sitemap.xml or restore the route.",
+            }
+        )
+    for dis_sm in report.get("sitemap_robots_disallowed") or []:
+        findings.append(
+            {
+                "code": "robots_disallowed_in_sitemap",
+                "severity": "high",
+                "url": dis_sm,
+                "message": f"Sitemap URL {dis_sm} is blocked by robots.txt (contradiction; page not audited).",
+                "fix": "Either allow crawling in robots.txt or remove the blocked URL from sitemap.xml.",
+            }
+        )
+    for broken_hl in report.get("broken_hreflang_links") or []:
+        findings.append(
+            {
+                "code": "hreflang_broken_target",
+                "severity": "high",
+                "url": broken_hl.get("url"),
+                "hreflang": broken_hl.get("hreflang"),
+                "found_on": broken_hl.get("found_on"),
+                "message": f"hreflang='{broken_hl.get('hreflang')}' target {broken_hl.get('url')} (from {broken_hl.get('found_on')}) returned HTTP {broken_hl.get('status')}.",
+                "fix": "Fix or remove broken hreflang alternate URLs so every locale link resolves to HTTP 200.",
+            }
+        )
     if not report.get("crawl_truncated") and report.get("orphan_sitemap_urls"):
         findings.append(
             {
                 "code": "orphan_sitemap_page",
                 "severity": "low",
+                "urls": report["orphan_sitemap_urls"],
                 "message": f"{len(report['orphan_sitemap_urls'])} sitemap URL(s) were not linked from any crawled HTML page.",
                 "fix": "Add internal HTML links from hub or footer pages to each canonical sitemap URL.",
+            }
+        )
+    not_audited = report.get("not_audited_robots_disallowed") or report.get("robots_skipped") or []
+    if not_audited:
+        findings.append(
+            {
+                "code": "robots_disallowed_paths",
+                "severity": "info",
+                "not_audited": True,
+                "urls": not_audited,
+                "message": f"{len(not_audited)} linked or sitemap path(s) are disallowed by robots.txt and were NOT audited: {', '.join(not_audited[:10])}.",
+                "fix": "Verify these paths are intentionally blocked in robots.txt; do not assume disallowed pages are clean.",
             }
         )
     return findings
@@ -1208,14 +1583,15 @@ def verify_setup(
     html_limited_bots=None,
     max_duration=DEFAULT_BUDGET_SECONDS,
     check_markdown=False,
+    allow_private=False,
 ):
     if indexnow_key is not None and (
         not isinstance(indexnow_key, str) or not re.fullmatch(KEY, indexnow_key)
     ):
         raise Refused("invalid IndexNow key format")
     bots = check_html_limited_bots(html_limited_bots)
-    site = Site(url, delay, max_duration=max_duration)
-    page, _ = read_page(site.fetch(site.seed))
+    site = Site(url, delay, max_duration=max_duration, allow_private=allow_private)
+    page, _ = read_page(site.fetch(site.seed), allow_private=site.allow_private)
     markdown_negotiation = {"checked": False}
     if check_markdown and not site.stopped:
         md_resp = site.fetch(site.seed, accept="text/markdown, text/html;q=0.9")
@@ -1248,10 +1624,13 @@ def verify_setup(
             and key_file.body.removeprefix(b"\xef\xbb\xbf").strip()
             == indexnow_key.encode("ascii"),
         }
-    try:
-        dns = dns_report(site.host, dns_fixtures, deadline=site.deadline)
-    except TypeError:
-        dns = dns_report(site.host, dns_fixtures)
+    if site.allow_private and dns_fixtures is None:
+        dns = {}
+    else:
+        try:
+            dns = dns_report(site.host, dns_fixtures, deadline=site.deadline)
+        except TypeError:
+            dns = dns_report(site.host, dns_fixtures)
     report = {
         "host": site.host,
         "page": page,
@@ -1312,6 +1691,11 @@ OPTIONS = {
         "default": False,
         "description": "Compare crawled internal links against sitemap URLs to flag orphan pages",
     },
+    "check_sitemap_urls": {
+        "type": "boolean",
+        "default": False,
+        "description": "Probe unvisited same-host sitemap URLs to detect 4xx/5xx URLs in sitemap.xml",
+    },
     "check_markdown": {
         "type": "boolean",
         "default": False,
@@ -1333,7 +1717,7 @@ TOOLS = [
         (
             "crawl",
             "Discover same-host pages, broken internal links, orphan sitemap pages, and SSR signals",
-            ("url", "delay", "max_duration", "max_pages", "max_depth", "check_orphans"),
+            ("url", "delay", "max_duration", "max_pages", "max_depth", "check_orphans", "check_sitemap_urls"),
         ),
         (
             "verify-setup",
@@ -1400,7 +1784,12 @@ def main(argv=None):
         cmd.add_argument(
             "--strict",
             action="store_true",
-            help="exit 1 if any structured finding is reported",
+            help="exit 1 if any non-info structured finding is reported",
+        )
+        cmd.add_argument(
+            "--allow-private",
+            action="store_true",
+            help="explicit opt-in for local/staging HTTP or private-IP audits (disables public-only SSRF guard)",
         )
         if tool["name"] == "crawl":
             cmd.add_argument(
@@ -1411,6 +1800,11 @@ def main(argv=None):
                 "--check-orphans",
                 action="store_true",
                 help="fetch sitemap and flag same-host URLs not linked from crawled HTML",
+            )
+            cmd.add_argument(
+                "--check-sitemap-urls",
+                action="store_true",
+                help="probe unvisited same-host sitemap URLs for 4xx/5xx errors",
             )
         else:
             cmd.add_argument(
@@ -1446,7 +1840,7 @@ def main(argv=None):
     print(json.dumps(report, indent=2))
     primary = report["pages"][0] if command == "crawl" else report["page"]
     ok = primary["status"] == 200 and not primary["error"]
-    if strict and report.get("findings"):
+    if strict and any(f.get("severity") != "info" for f in (report.get("findings") or [])):
         ok = False
     return 0 if ok else 1
 

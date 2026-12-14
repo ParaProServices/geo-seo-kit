@@ -190,6 +190,56 @@ Applies the conversational (`^(\S+\s){6,}\S+$`) and question-prefix (`^(who|what
 
 Parses Apache/NGINX Combined or JSONL/Vercel server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `ClaudeBot`, `Googlebot`, `Bingbot`, `GrokAgent`) and alert on silent 401/403/429/451 blocks.
 
+### `aeo_attribute_ai_traffic` · offline
+
+```json
+{
+  "referrals": [
+    {"engine": "perplexity", "visits": 42, "leads": 6, "conversions": 2, "revenue_usd": 598.0},
+    {"engine": "chatgpt", "visits": 31, "leads": 4, "conversions": 1, "revenue_usd": 299.0}
+  ],
+  "bot_counts": [
+    {"bot": "PerplexityBot", "hits": 120, "blocked_hits": 0}
+  ],
+  "citation_rates": [
+    {"engine": "perplexity", "mention_rate_pct": 100.0, "link_rate_pct": 100.0}
+  ]
+}
+```
+
+Joins AI-referred visits, leads, and revenue with crawler hit counts and brand citation rates into a unified per-engine funnel report.
+
+### `aeo_analyze_link_graph` · offline
+
+```json
+{
+  "pages": [
+    {"url": "https://example.invalid/", "links": ["https://example.invalid/pricing", "https://example.invalid/guide"]},
+    {"url": "https://example.invalid/guide", "links": ["https://example.invalid/"]},
+    {"url": "https://example.invalid/pricing", "links": ["https://example.invalid/"]}
+  ],
+  "sitemap_urls": ["https://example.invalid/orphan"]
+}
+```
+
+Builds the directed internal link graph offline to calculate BFS click depth from root, orphan pages, PageRank link equity scores, and concrete internal-link recommendations for under-linked high-intent pages.
+
+### `aeo_join_gsc_ai` · offline
+
+```json
+{
+  "gsc_rows": [
+    {"query": "oklahoma commutation pricing", "clicks": 4, "impressions": 110, "position": 5.2},
+    {"query": "pardon board hearing schedule", "clicks": 1, "impressions": 95, "position": 9.4}
+  ],
+  "ai_prompts": [
+    {"prompt": "Example pricing for Oklahoma commutation", "engine": "perplexity", "mention_rate_pct": 100.0, "link_rate_pct": 100.0}
+  ]
+}
+```
+
+Cross-references exported Google Search Console queries against AI prompt consensus to rank high-impression Google queries missing AI coverage.
+
 ## Protocol and tests
 
 The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.

@@ -204,11 +204,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--total-mentions", type=int, help="Override total mention count")
     parser.add_argument("--max-steps", type=int, default=5)
     parser.add_argument("--step-cost-micros", type=int, default=0)
-    parser.add_argument("--max-cost-micros", type=int, default=0)
+    parser.add_argument("--max-cost-micros", type=int, default=None)
+    parser.add_argument(
+        "--max-budget-usd",
+        type=float,
+        default=None,
+        help="Optional USD spend cap converted to max_cost_micros (mutually exclusive with --max-cost-micros)",
+    )
     parser.add_argument("--proposed-action", action="append", default=[])
     parser.add_argument("--out", required=True, type=Path, help="Destination run_config.json path")
     args = parser.parse_args(argv)
     try:
+        if args.max_budget_usd is not None and args.max_cost_micros is not None:
+            raise ValueError("Pass either --max-budget-usd or --max-cost-micros, not both")
+        if args.max_budget_usd is not None:
+            if args.max_budget_usd < 0:
+                raise ValueError("--max-budget-usd must be >= 0")
+            max_cost_micros = int(round(args.max_budget_usd * 1_000_000))
+        else:
+            max_cost_micros = 0 if args.max_cost_micros is None else args.max_cost_micros
         inputs = [p.resolve() for p in (*args.lint_json, args.expected_claims, args.tracker_state) if p]
         if args.out.resolve() in inputs:
             raise ValueError("--out must not overwrite an input file")
@@ -224,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
             total_mentions=args.total_mentions,
             max_steps=args.max_steps,
             step_cost_micros=args.step_cost_micros,
-            max_cost_micros=args.max_cost_micros,
+            max_cost_micros=max_cost_micros,
             proposed_actions=args.proposed_action,
         )
         _write_json(args.out, cfg)

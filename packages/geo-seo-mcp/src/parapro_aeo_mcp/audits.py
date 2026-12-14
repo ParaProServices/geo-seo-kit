@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from urllib.parse import urlparse, urlsplit
 
 LONG_CONVERSATIONAL_REGEX = r"^(\S+\s){6,}\S+$"
@@ -343,4 +343,311 @@ def analyze_bot_logs(lines):
         "ai_search_bot_hits": bot_hits,
         "bots": bots_out,
         "silent_block_alerts": alerts,
+    }
+
+
+_ENGINE_ALIASES = (
+    ("chatgpt", ("chatgpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
+    ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
+    ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user")),
+    ("gemini", ("gemini", "google-extended", "googlebot", "ai_overview", "google_ai")),
+    ("grok", ("grok", "xai", "grokagent", "xai-bot", "x.ai")),
+    ("copilot", ("copilot", "bing", "bingbot")),
+)
+
+
+def _norm_engine(raw):
+    text = (raw or "").strip().casefold()
+    if not text:
+        return "other"
+    for canonical, aliases in _ENGINE_ALIASES:
+        if any(a in text for a in aliases):
+            return canonical
+    return "other"
+
+
+def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None):
+    """Join AI referral conversions with optional crawler hit counts and brand citation rates offline."""
+    by_engine = defaultdict(
+        lambda: {
+            "crawler_hits": 0,
+            "crawler_blocked": 0,
+            "mention_rate_pct": None,
+            "link_rate_pct": None,
+            "visits": 0,
+            "leads": 0,
+            "conversions": 0,
+            "revenue_usd": 0.0,
+        }
+    )
+    for b in bot_counts or []:
+        eng = _norm_engine(b.get("bot") or b.get("engine") or "")
+        by_engine[eng]["crawler_hits"] += int(b.get("hits", 0))
+        by_engine[eng]["crawler_blocked"] += int(b.get("blocked_hits", 0))
+    for c in citation_rates or []:
+        eng = _norm_engine(c.get("engine") or "")
+        if "mention_rate_pct" in c:
+            by_engine[eng]["mention_rate_pct"] = float(c["mention_rate_pct"])
+        if "link_rate_pct" in c:
+            by_engine[eng]["link_rate_pct"] = float(c["link_rate_pct"])
+    for r in referrals:
+        eng = _norm_engine(r.get("engine") or r.get("ai_referrer_engine") or r.get("referrer") or "")
+        b = by_engine[eng]
+        b["visits"] += int(r.get("visits", 0))
+        b["leads"] += int(r.get("leads", 0))
+        b["conversions"] += int(r.get("conversions", 0))
+        b["revenue_usd"] += float(r.get("revenue_usd", 0.0))
+
+    engines = []
+    tot_v = tot_l = tot_c = tot_h = 0
+    tot_r = 0.0
+    for eng in sorted(by_engine):
+        b = by_engine[eng]
+        tot_v += b["visits"]
+        tot_l += b["leads"]
+        tot_c += b["conversions"]
+        tot_h += b["crawler_hits"]
+        tot_r += b["revenue_usd"]
+        engines.append(
+            {
+                "engine": eng,
+                "crawler_hits": b["crawler_hits"],
+                "crawler_blocked": b["crawler_blocked"],
+                "mention_rate_pct": b["mention_rate_pct"],
+                "link_rate_pct": b["link_rate_pct"],
+                "visits": b["visits"],
+                "leads": b["leads"],
+                "conversions": b["conversions"],
+                "revenue_usd": round(b["revenue_usd"], 2),
+                "lead_rate_pct": round(100.0 * b["leads"] / b["visits"], 2) if b["visits"] else None,
+            }
+        )
+    return {
+        "ok": True,
+        "totals": {
+            "crawler_hits": tot_h,
+            "visits": tot_v,
+            "leads": tot_l,
+            "conversions": tot_c,
+            "revenue_usd": round(tot_r, 2),
+        },
+        "engines": engines,
+    }
+
+
+_HIGH_INTENT = ("/pricing", "/alternatives", "/vs/", "/how-it-works", "/faq", "/calculator", "/eligibility")
+
+
+def _norm_graph_url(u):
+    raw = str(u or "").strip().split("#", 1)[0].split("?", 1)[0]
+    if not raw:
+        return ""
+    if raw.startswith(("http://", "https://")):
+        sp = urlsplit(raw)
+        path = sp.path or "/"
+        if path != "/" and path.endswith("/"):
+            path = path.rstrip("/")
+        return f"{sp.scheme}://{sp.netloc.lower()}{path}"
+    path = raw if raw.startswith("/") else "/" + raw
+    return path.rstrip("/") if path != "/" else "/"
+
+
+def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
+    """Compute BFS click depth, orphan pages, PageRank equity (0-100), and link recommendations offline."""
+    nodes = set()
+    outbound = defaultdict(set)
+    inbound = defaultdict(set)
+    ordered = []
+    for p in pages:
+        u = _norm_graph_url(p["url"])
+        if not u:
+            continue
+        if u not in nodes:
+            ordered.append(u)
+        nodes.add(u)
+        for target in p.get("links", []):
+            t = _norm_graph_url(target)
+            if t and t != u:
+                outbound[u].add(t)
+    for sm in sitemap_urls or []:
+        t = _norm_graph_url(sm)
+        if t:
+            nodes.add(t)
+    for src, targets in list(outbound.items()):
+        for t in targets:
+            nodes.add(t)
+            inbound[t].add(src)
+    if not nodes:
+        raise ValueError("No valid page URLs provided")
+    seed = _norm_graph_url(root_url) if root_url else ""
+    if not seed or seed not in nodes:
+        roots = [u for u in ordered if (urlsplit(u).path or "/") == "/"]
+        seed = roots[0] if roots else ordered[0]
+    depth = {seed: 0}
+    q = deque([seed])
+    while q:
+        cur = q.popleft()
+        for nxt in sorted(outbound.get(cur, ())):
+            if nxt not in depth:
+                depth[nxt] = depth[cur] + 1
+                q.append(nxt)
+    sorted_nodes = sorted(nodes)
+    n = len(sorted_nodes)
+    pr = {u: 1.0 / n for u in sorted_nodes}
+    for _ in range(30):
+        dangling = sum(pr[u] for u in sorted_nodes if not outbound.get(u))
+        base = 0.15 / n + 0.85 * dangling / n
+        nxt_pr = {u: base for u in sorted_nodes}
+        for u in sorted_nodes:
+            outs = outbound.get(u)
+            if outs:
+                share = 0.85 * pr[u] / len(outs)
+                for t in outs:
+                    nxt_pr[t] += share
+        pr = nxt_pr
+    tot = sum(pr.values()) or 1.0
+    equity = {u: round(100.0 * pr[u] / tot, 2) for u in sorted_nodes}
+    avg_eq = round(100.0 / n, 2)
+    orphans = []
+    rows = []
+    for u in sorted_nodes:
+        in_c = len(inbound.get(u, ()))
+        is_orp = u != seed and in_c == 0
+        if is_orp:
+            orphans.append(u)
+        path = urlsplit(u).path.lower() if u.startswith(("http://", "https://")) else u.lower()
+        rows.append(
+            {
+                "url": u,
+                "click_depth": depth.get(u),
+                "inbound_links": in_c,
+                "outbound_links": len(outbound.get(u, ())),
+                "equity_score": equity[u],
+                "is_orphan": is_orp,
+                "is_high_intent": any(tok in path for tok in _HIGH_INTENT),
+            }
+        )
+    rows.sort(key=lambda r: (-r["equity_score"], r["url"]))
+    hubs = [r["url"] for r in rows[:5]]
+    recs = []
+    for r in rows:
+        u = r["url"]
+        if u == seed:
+            continue
+        reasons = []
+        if r["is_orphan"]:
+            reasons.append("orphan_zero_inbound_links")
+        if r["click_depth"] is None:
+            reasons.append("unreachable_from_root")
+        elif r["click_depth"] > 3:
+            reasons.append(f"deep_click_depth_{r['click_depth']}")
+        if r["is_high_intent"] and (r["inbound_links"] <= 1 or r["equity_score"] < avg_eq):
+            reasons.append("underlinked_high_intent_page")
+        if reasons:
+            recs.append(
+                {
+                    "target_url": u,
+                    "priority": "high" if (r["is_high_intent"] or r["is_orphan"]) else "medium",
+                    "reasons": reasons,
+                    "suggested_link_from": [h for h in hubs if h != u and u not in outbound.get(h, ())][:3],
+                }
+            )
+    return {
+        "ok": not orphans,
+        "root_url": seed,
+        "summary": {
+            "total_nodes": n,
+            "total_internal_edges": sum(len(v) for v in outbound.values()),
+            "orphan_count": len(orphans),
+            "avg_equity_score": avg_eq,
+        },
+        "orphans": orphans,
+        "pages": rows,
+        "recommendations": recs[:25],
+    }
+
+
+_STOP = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for",
+    "from", "how", "i", "in", "is", "it", "of", "on", "or", "should", "that",
+    "the", "to", "what", "when", "where", "which", "who", "why", "with", "you",
+}
+
+
+def _kw(text):
+    t = set(_WORD_RE.findall((text or "").casefold()))
+    return (t - _STOP) or t
+
+
+def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
+    """Join GSC query demand with AI prompt consensus offline to surface AI blindspots."""
+    matched_p = set()
+    aligned, blindspots = [], []
+    for row in gsc_rows:
+        q = row["query"].strip()
+        imp = int(row.get("impressions", 0))
+        clicks = int(row.get("clicks", 0))
+        pos = float(row.get("position", 0.0))
+        best_i, best_s = -1, 0.0
+        qn = " ".join(q.casefold().split())
+        qk = _kw(qn)
+        for idx, p in enumerate(ai_prompts):
+            pn = " ".join(p["prompt"].casefold().split())
+            if qn == pn:
+                sim = 1.0
+            elif qn in pn or pn in qn:
+                sim = 0.85
+            else:
+                pk = _kw(pn)
+                sim = round(len(qk & pk) / len(qk | pk), 3) if (qk and pk and (qk & pk)) else 0.0
+            if sim > best_s:
+                best_s, best_i = sim, idx
+        if best_i >= 0 and best_s >= min_similarity:
+            matched_p.add(best_i)
+            p = ai_prompts[best_i]
+            mr = float(p.get("mention_rate_pct", 0.0))
+            lr = float(p.get("link_rate_pct", 0.0))
+            entry = {
+                "query": q,
+                "impressions": imp,
+                "clicks": clicks,
+                "position": pos,
+                "matched_prompt": p["prompt"],
+                "similarity": best_s,
+                "ai_mention_rate_pct": mr,
+                "ai_link_rate_pct": lr,
+            }
+            if mr > 0.0:
+                aligned.append(entry)
+            else:
+                blindspots.append({**entry, "gap_reason": "matched_prompt_zero_ai_mentions"})
+        else:
+            blindspots.append(
+                {
+                    "query": q,
+                    "impressions": imp,
+                    "clicks": clicks,
+                    "position": pos,
+                    "matched_prompt": None,
+                    "similarity": 0.0,
+                    "ai_mention_rate_pct": None,
+                    "ai_link_rate_pct": None,
+                    "gap_reason": "untracked_in_ai_audit",
+                }
+            )
+    ai_only = [p for i, p in enumerate(ai_prompts) if i not in matched_p]
+    key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+    return {
+        "ok": True,
+        "summary": {
+            "gsc_queries_total": len(gsc_rows),
+            "ai_prompts_total": len(ai_prompts),
+            "google_and_ai_aligned": len(aligned),
+            "google_visible_ai_blindspots": len(blindspots),
+            "ai_only_not_in_gsc": len(ai_only),
+            "blindspot_impressions_total": sum(r["impressions"] for r in blindspots),
+        },
+        "google_visible_ai_blindspots": sorted(blindspots, key=key)[:50],
+        "google_and_ai_aligned": sorted(aligned, key=key)[:50],
+        "ai_only_not_in_gsc": ai_only[:50],
     }

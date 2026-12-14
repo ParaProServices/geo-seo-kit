@@ -1,0 +1,334 @@
+"""Gap 3: Next.js App Router SEO/AEO/GEO scaffold generator (robots, sitemap, llms.txt, JSON-LD, AI telemetry)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .common import emit, is_linked, publish, report_options, require
+
+AI_CRAWLERS = (
+    "OAI-SearchBot",
+    "ChatGPT-User",
+    "GPTBot",
+    "PerplexityBot",
+    "Perplexity-User",
+    "Claude-SearchBot",
+    "Claude-User",
+    "ClaudeBot",
+    "Google-Extended",
+    "GrokAgent",
+    "xAI-Bot",
+)
+
+
+def _validate_site_url(raw: str) -> str:
+    url = raw.strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("site_url must be a public https:// origin (e.g. https://example.com)")
+    return f"https://{parts.netloc.lower()}"
+
+
+def _clean_routes(routes: list[str] | None) -> list[str]:
+    cleaned = ["/"]
+    for r in routes or []:
+        p = r.strip()
+        if not p:
+            continue
+        if not p.startswith("/"):
+            p = "/" + p
+        if p != "/" and p.endswith("/"):
+            p = p.rstrip("/")
+        if p not in cleaned:
+            cleaned.append(p)
+    return cleaned
+
+
+def _js_str(value: str) -> str:
+    return json.dumps(value)
+
+
+def generate_nextjs_files(
+    *,
+    site_name: str,
+    site_url: str,
+    description: str,
+    routes: list[str] | None = None,
+    disallow: list[str] | None = None,
+) -> dict[str, str]:
+    """Return relative-path -> file-content map of production Next.js App Router SEO/AEO files."""
+    if not site_name.strip():
+        raise ValueError("site_name must be non-empty")
+    if not description.strip():
+        raise ValueError("description must be non-empty")
+    origin = _validate_site_url(site_url)
+    pub_routes = _clean_routes(routes)
+    disallowed = [
+        ("/" + d.strip().lstrip("/")) for d in (disallow or ["/api/", "/dashboard/", "/login"]) if d.strip()
+    ]
+    bot_regex = "/(" + "|".join(re.escape(b) for b in AI_CRAWLERS) + ")/i"
+
+    robots_ts = f"""import type {{ MetadataRoute }} from "next";
+
+const SITE_URL = {_js_str(origin)};
+const DISALLOW = {json.dumps(disallowed)};
+
+export default function robots(): MetadataRoute.Robots {{
+  return {{
+    rules: [
+      {{ userAgent: "*", allow: "/", disallow: DISALLOW }},
+{chr(10).join(f'      {{ userAgent: {_js_str(b)}, allow: "/", disallow: DISALLOW }},' for b in AI_CRAWLERS)}
+    ],
+    sitemap: `${{SITE_URL}}/sitemap.xml`,
+    host: SITE_URL,
+  }};
+}}
+"""
+
+    sitemap_ts = f"""import type {{ MetadataRoute }} from "next";
+
+const SITE_URL = {_js_str(origin)};
+const PUBLIC_ROUTES: Array<{{ path: string; lastModified: string; priority: number }}> = [
+{chr(10).join(f'  {{ path: {_js_str(r)}, lastModified: "2026-01-01", priority: {1.0 if r == "/" else 0.8} }},' for r in pub_routes)}
+];
+
+export default function sitemap(): MetadataRoute.Sitemap {{
+  return PUBLIC_ROUTES.map((entry) => ({{
+    url: entry.path === "/" ? `${{SITE_URL}}/` : `${{SITE_URL}}${{entry.path}}`,
+    lastModified: new Date(entry.lastModified),
+    changeFrequency: entry.path === "/" ? "weekly" : "monthly",
+    priority: entry.priority,
+  }}));
+}}
+"""
+
+    llms_route_ts = f"""import {{ NextResponse }} from "next/server";
+
+const SITE_URL = {_js_str(origin)};
+const BODY = [
+  "# {site_name.strip()}",
+  "",
+  "> {description.strip()}",
+  "",
+  "## Public Pages",
+{chr(10).join(f'  "- [{r}](${{SITE_URL}}{r})",' for r in pub_routes)}
+  "",
+].join("\\n");
+
+export async function GET() {{
+  return new NextResponse(BODY, {{
+    status: 200,
+    headers: {{
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "public, max-age=3600, s-maxage=3600",
+    }},
+  }});
+}}
+"""
+
+    jsonld_tsx = """import React from "react";
+
+interface JsonLdProps {
+  data: Record<string, unknown> | Array<Record<string, unknown>>;
+}
+
+export function JsonLd({ data }: JsonLdProps) {
+  const safeJson = JSON.stringify(data).replace(/</g, "\\u003c");
+  return (
+    <script
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{ __html: safeJson }}
+    />
+  );
+}
+"""
+
+    ai_referrer_ts = """export type AiReferrerEngine =
+  | "chatgpt"
+  | "perplexity"
+  | "claude"
+  | "gemini"
+  | "grok"
+  | "copilot";
+
+const HOST_RULES: ReadonlyArray<readonly [string, AiReferrerEngine]> = [
+  ["chatgpt.com", "chatgpt"],
+  ["chat.openai.com", "chatgpt"],
+  ["perplexity.ai", "perplexity"],
+  ["claude.ai", "claude"],
+  ["gemini.google.com", "gemini"],
+  ["grok.com", "grok"],
+  ["copilot.microsoft.com", "copilot"],
+];
+
+export function classifyAiReferrer(referrer: string): { engine: AiReferrerEngine; host: string } | null {
+  if (!referrer) return null;
+  try {
+    const parsed = new URL(referrer);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    for (const [domain, engine] of HOST_RULES) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        return { engine, host: domain };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+"""
+
+    ai_bot_telemetry_ts = f"""const AI_BOT_RULES: ReadonlyArray<readonly [string, RegExp]> = [
+{chr(10).join(f'  [{_js_str(b)}, /{re.escape(b)}/i],' for b in AI_CRAWLERS)}
+];
+
+export interface AiBotHit {{
+  bot: string;
+  pathname: string;
+  ts: string;
+}}
+
+/** Classify known AI crawlers without logging IPs, query strings, cookies, or PII. */
+export function classifyAiBot(userAgent: string | null | undefined): string | null {{
+  if (!userAgent) return null;
+  for (const [name, pattern] of AI_BOT_RULES) {{
+    if (pattern.test(userAgent)) return name;
+  }}
+  return null;
+}}
+
+export function buildAiBotLogEvent(userAgent: string | null | undefined, pathname: string): AiBotHit | null {{
+  const bot = classifyAiBot(userAgent);
+  if (!bot) return null;
+  return {{
+    bot,
+    pathname: pathname.split("?")[0] || "/",
+    ts: new Date().toISOString(),
+  }};
+}}
+"""
+
+    next_config_snippet = f"""// Add inside next.config.ts so Next.js streams full blocking SSR <head> metadata to AI crawlers:
+// Ref: https://nextjs.org/docs/app/api-reference/config/next-config-js/htmlLimitedBots
+export const htmlLimitedBots = {bot_regex};
+"""
+
+    metadata_ts = f"""import type {{ Metadata }} from "next";
+
+export const SITE_URL = {_js_str(origin)};
+export const SITE_NAME = {_js_str(site_name.strip())};
+
+export function buildPageMetadata(input: {{
+  title: string;
+  description: string;
+  path: string;
+}}): Metadata {{
+  const cleanPath = input.path === "/" ? "/" : `/${{input.path.replace(/^\\/+|\\/+$/g, "")}}`;
+  const canonical = cleanPath === "/" ? `${{SITE_URL}}/` : `${{SITE_URL}}${{cleanPath}}`;
+  return {{
+    title: input.title,
+    description: input.description,
+    alternates: {{ canonical }},
+    openGraph: {{
+      title: input.title,
+      description: input.description,
+      url: canonical,
+      siteName: SITE_NAME,
+      type: "website",
+    }},
+    twitter: {{
+      card: "summary_large_image",
+      title: input.title,
+      description: input.description,
+    }},
+  }};
+}}
+"""
+
+    return {
+        "app/robots.ts": robots_ts,
+        "app/sitemap.ts": sitemap_ts,
+        "app/llms.txt/route.ts": llms_route_ts,
+        "components/JsonLd.tsx": jsonld_tsx,
+        "lib/ai-referrer.ts": ai_referrer_ts,
+        "lib/ai-bot-telemetry.ts": ai_bot_telemetry_ts,
+        "lib/metadata.ts": metadata_ts,
+        "next.config.htmlLimitedBots.snippet.ts": next_config_snippet,
+    }
+
+
+def write_scaffold(
+    out_dir: Path,
+    *,
+    site_name: str,
+    site_url: str,
+    description: str,
+    routes: list[str] | None = None,
+    disallow: list[str] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    require(not is_linked(out_dir), f"Refusing linked output directory: {out_dir}")
+    if out_dir.exists():
+        require(out_dir.is_dir(), f"Output path is not a directory: {out_dir}")
+    files_map = generate_nextjs_files(
+        site_name=site_name,
+        site_url=site_url,
+        description=description,
+        routes=routes,
+        disallow=disallow,
+    )
+    targets: dict[Path, str] = {}
+    for rel, content in files_map.items():
+        dest = out_dir / rel
+        if dest.exists() and not force:
+            raise ValueError(f"Refusing to overwrite existing file (pass --force): {dest}")
+        targets[dest] = content
+    for dest in targets:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    publish(targets)
+    return {
+        "ok": True,
+        "site_name": site_name.strip(),
+        "site_url": _validate_site_url(site_url),
+        "out_dir": str(out_dir.resolve()),
+        "files_written": sorted(files_map.keys()),
+    }
+
+
+def configure(parser) -> None:
+    parser.add_argument("--site-name", required=True, help="Canonical brand/site name")
+    parser.add_argument("--site-url", required=True, help="Canonical HTTPS origin (https://example.com)")
+    parser.add_argument("--description", required=True, help="One-sentence site summary for llms.txt & metadata")
+    parser.add_argument("--route", action="append", default=[], help="Additional public route (repeatable, e.g. /pricing)")
+    parser.add_argument("--disallow", action="append", default=[], help="Disallowed robots.txt prefix (repeatable)")
+    parser.add_argument("--out-dir", required=True, type=Path, help="Destination directory for generated Next.js files")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing files in --out-dir")
+    report_options(parser)
+
+
+def run(args) -> int:
+    res = write_scaffold(
+        args.out_dir,
+        site_name=args.site_name,
+        site_url=args.site_url,
+        description=args.description,
+        routes=args.route or None,
+        disallow=args.disallow or None,
+        force=args.force,
+    )
+    md_lines = [
+        f"# Next.js App Router GEO/SEO Scaffold ({res['site_name']})",
+        "",
+        f"Origin: `{res['site_url']}`",
+        "",
+        "## Files Written",
+        *(f"- `{p}`" for p in res["files_written"]),
+        "",
+    ]
+    emit(args, res, "\n".join(md_lines))
+    return 0
