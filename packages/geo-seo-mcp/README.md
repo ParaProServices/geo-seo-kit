@@ -240,6 +240,39 @@ Builds the directed internal link graph offline to calculate BFS click depth fro
 
 Cross-references exported Google Search Console queries against AI prompt consensus to rank high-impression Google queries missing AI coverage.
 
+### `aeo_diff_brand_audits` · offline
+
+```json
+{
+  "brand": "Example",
+  "baseline_prompts": [
+    {"prompt": "What is Example?", "engine": "perplexity", "runs": 3, "mention_rate_pct": 0.0, "link_rate_pct": 0.0, "consistent_across_runs": true}
+  ],
+  "current_prompts": [
+    {"prompt": "What is Example?", "engine": "perplexity", "runs": 3, "mention_rate_pct": 100.0, "link_rate_pct": 100.0, "consistent_across_runs": true}
+  ]
+}
+```
+
+Compares baseline and post-fix multi-run brand-audit consensus offline to separate verified citation lift from stochastic run-to-run variance (`VERIFIED_LIFT`, `REGRESSED`, `MIXED`, `NOISY`, `UNCHANGED`).
+
+### `aeo_prioritize_findings` · offline
+
+```json
+{
+  "site_findings": [
+    {"code": "robots_blocks_ai_crawler", "severity": "critical", "url": "https://example.invalid/robots.txt", "message": "Blocks OAI-SearchBot"}
+  ],
+  "orphan_urls": ["https://example.invalid/orphan"],
+  "gsc_blindspots": [
+    {"query": "oklahoma incarceration rate", "impressions": 400, "clicks": 8}
+  ],
+  "top_n": 3
+}
+```
+
+Ranks site-verifier findings, link-graph orphans, GSC×AI blindspots, and zero-mention buyer prompts into an impact-weighted Top-N action queue.
+
 ## Protocol and tests
 
 The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.

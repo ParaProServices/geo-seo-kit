@@ -9,8 +9,10 @@ from .audits import (
     analyze_bot_logs,
     analyze_link_graph,
     attribute_ai_traffic,
+    diff_brand_audits,
     join_gsc_ai,
     mine_gsc_queries,
+    prioritize_findings,
     score_brand_audit,
 )
 
@@ -339,6 +341,89 @@ TOOLS = {
             "ai_prompts",
         ),
         join_gsc_ai,
+    ),
+    "aeo_diff_brand_audits": (
+        "Compare baseline vs current multi-run brand-audit prompt consensus offline to verify lift vs run-to-run noise.",
+        obj(
+            {
+                "brand": string(200),
+                "baseline_prompts": {
+                    **array(
+                        obj(
+                            {
+                                "prompt": string(1000),
+                                "engine": string(100),
+                                "runs": {"type": "integer"},
+                                "mention_rate_pct": {"type": "number"},
+                                "link_rate_pct": {"type": "number"},
+                                "consistent_across_runs": {"type": "boolean"},
+                            },
+                            "prompt",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "current_prompts": {
+                    **array(
+                        obj(
+                            {
+                                "prompt": string(1000),
+                                "engine": string(100),
+                                "runs": {"type": "integer"},
+                                "mention_rate_pct": {"type": "number"},
+                                "link_rate_pct": {"type": "number"},
+                                "consistent_across_runs": {"type": "boolean"},
+                            },
+                            "prompt",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "min_delta_pct": {"type": "number"},
+            },
+            "baseline_prompts",
+            "current_prompts",
+        ),
+        diff_brand_audits,
+    ),
+    "aeo_prioritize_findings": (
+        "Rank site-verifier findings, link-graph orphans, GSC blindspots, and zero-mention prompts into a Top-N action queue offline.",
+        {
+            **obj(
+                {
+                    "site_findings": array(
+                        obj(
+                            {
+                                "code": string(128),
+                                "severity": string(32),
+                                "url": string(2048),
+                                "message": string(1000),
+                            },
+                            "code",
+                        ),
+                        max_items=500,
+                    ),
+                    "orphan_urls": array(string(2048), max_items=500),
+                    "gsc_blindspots": array(
+                        obj(
+                            {
+                                "query": string(500),
+                                "impressions": {"type": "integer"},
+                                "clicks": {"type": "integer"},
+                            },
+                            "query",
+                        ),
+                        max_items=500,
+                    ),
+                    "zero_mention_prompts": array(string(1000), max_items=200),
+                    "top_n": {"type": "integer"},
+                }
+            ),
+            "minProperties": 1,
+        },
+        prioritize_findings,
     ),
 }
 

@@ -21,6 +21,7 @@ from . import (
     link_graph,
     lint,
     nextjs_scaffold,
+    prioritize,
     sov,
     tracker,
 )
@@ -104,6 +105,10 @@ COMMANDS = {
     "join-gsc": (
         join_gsc,
         "Join exported GSC query demand with AI brand-audit consensus to surface AI blindspots",
+    ),
+    "prioritize": (
+        prioritize,
+        "Rank audit findings, link-graph orphans, GSC blindspots, and brand drift into a Top-N action queue",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

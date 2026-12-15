@@ -1,6 +1,7 @@
 """Standalone offline audit helpers for geo-seo-mcp (brand consensus, GSC mining, AI bot logs)."""
 
 import json
+import math
 import re
 from collections import Counter, defaultdict, deque
 from urllib.parse import urlparse, urlsplit
@@ -657,4 +658,134 @@ def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
         "google_visible_ai_blindspots": sorted(blindspots, key=key)[:50],
         "google_and_ai_aligned": sorted(aligned, key=key)[:50],
         "ai_only_not_in_gsc": ai_only[:50],
+    }
+
+
+def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delta_pct=10.0):
+    """Compare baseline vs current multi-run prompt consensus offline to verify lift vs noise."""
+    base_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in baseline_prompts}
+    curr_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in current_prompts}
+    prompt_diffs = []
+    counts = Counter()
+    for k in sorted(set(base_map) & set(curr_map)):
+        b, c = base_map[k], curr_map[k]
+        b_m, c_m = float(b.get("mention_rate_pct", 0.0)), float(c.get("mention_rate_pct", 0.0))
+        b_l, c_l = float(b.get("link_rate_pct", 0.0)), float(c.get("link_rate_pct", 0.0))
+        m_delta = round(c_m - b_m, 1)
+        l_delta = round(c_l - b_l, 1)
+        b_stable = bool(b.get("consistent_across_runs", True))
+        c_stable = bool(c.get("consistent_across_runs", True))
+        smallest = min(max(1, int(b.get("runs", 1))), max(1, int(c.get("runs", 1))))
+        noise_floor = max(float(min_delta_pct), round(100.0 / smallest, 1) + 0.2)
+        strong = abs(m_delta) > noise_floor or abs(l_delta) > noise_floor or (b_stable and c_stable)
+        if (m_delta >= min_delta_pct or (l_delta >= min_delta_pct and m_delta >= 0.0)) and (c_stable or strong):
+            status = "VERIFIED_LIFT"
+        elif (m_delta <= -min_delta_pct or l_delta <= -min_delta_pct) and (c_stable or strong):
+            status = "REGRESSED"
+        elif not b_stable or not c_stable:
+            status = "NOISY"
+        else:
+            status = "UNCHANGED"
+        counts[status] += 1
+        prompt_diffs.append(
+            {
+                "engine": k[0],
+                "prompt": k[1],
+                "mention_delta_pct": m_delta,
+                "link_delta_pct": l_delta,
+                "status": status,
+            }
+        )
+    lifted, regressed, noisy = counts["VERIFIED_LIFT"], counts["REGRESSED"], counts["NOISY"]
+    if lifted > 0 and regressed == 0:
+        verdict = "VERIFIED_LIFT"
+    elif regressed > 0 and lifted == 0:
+        verdict = "REGRESSED"
+    elif lifted > 0 and regressed > 0:
+        verdict = "MIXED"
+    elif noisy > 0:
+        verdict = "NOISY"
+    else:
+        verdict = "UNCHANGED"
+    return {
+        "ok": verdict != "REGRESSED",
+        "brand": brand,
+        "verdict": verdict,
+        "summary": {
+            "compared_prompts": len(prompt_diffs),
+            "verified_lift": lifted,
+            "regressed": regressed,
+            "noisy": noisy,
+            "unchanged": counts["UNCHANGED"],
+        },
+        "prompt_diffs": prompt_diffs,
+    }
+
+
+_SEV_SCORE = {
+    "critical": 90.0,
+    "error": 85.0,
+    "high": 75.0,
+    "warning": 55.0,
+    "medium": 50.0,
+    "low": 25.0,
+    "info": 15.0,
+}
+_EFFORT_MULT = {"low": 1.35, "medium": 1.0, "high": 0.70}
+
+
+def prioritize_findings(
+    site_findings=None,
+    orphan_urls=None,
+    gsc_blindspots=None,
+    zero_mention_prompts=None,
+    top_n=3,
+):
+    """Rank audit findings, orphan URLs, GSC blindspots, and zero-mention prompts into a Top-N action queue."""
+    items = []
+    seen = set()
+
+    def add(source, code, target, impact, effort, why):
+        k = (source, code, target)
+        if k in seen:
+            return
+        seen.add(k)
+        imp = round(min(100.0, max(1.0, impact)), 1)
+        items.append(
+            {
+                "source": source,
+                "code": code,
+                "target": target,
+                "impact_score": imp,
+                "effort": effort,
+                "priority_score": round(imp * _EFFORT_MULT.get(effort, 1.0), 1),
+                "why_it_matters": why,
+            }
+        )
+
+    for f in site_findings or []:
+        sev = str(f.get("severity", "medium")).lower()
+        code = str(f.get("code", "site_finding"))
+        target = str(f.get("url", "site"))
+        effort = "low" if sev in ("critical", "high", "error") else "medium"
+        add("site_verify", code, target, _SEV_SCORE.get(sev, 50.0) + 10.0, effort, str(f.get("message", code)))
+    for url in orphan_urls or []:
+        add("link_graph", "orphan_sitemap_page", str(url), 74.0, "low", "Sitemap URL has 0 internal links.")
+    for row in gsc_blindspots or []:
+        q = str(row["query"]).strip()
+        imp = int(row.get("impressions", 0))
+        clicks = int(row.get("clicks", 0))
+        score = 52.0 + min(35.0, math.log10(max(1, imp) + 1) * 14.0) + min(10.0, clicks * 2.0)
+        add("gsc_ai_join", "gsc_ai_blindspot", q, score, "medium", f"{imp} GSC impressions, {clicks} clicks, 0% AI citations.")
+    for p in zero_mention_prompts or []:
+        add("brand_audit", "zero_mention_buyer_prompt", str(p), 80.0, "medium", "0% AI mention rate on buyer prompt.")
+
+    items.sort(key=lambda c: (-c["priority_score"], -c["impact_score"], c["source"], c["code"], c["target"]))
+    top = [{"rank": idx + 1, **x} for idx, x in enumerate(items[: int(top_n)])]
+    return {
+        "ok": True,
+        "top_n": int(top_n),
+        "total_candidates": len(items),
+        "deferred_count": max(0, len(items) - len(top)),
+        "top_actions": top,
     }

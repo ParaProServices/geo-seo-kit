@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 11)
+        self.assertEqual(len(tools), 13)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -298,6 +298,55 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(join_res["summary"]["google_and_ai_aligned"], 1)
         self.assertEqual(join_res["summary"]["google_visible_ai_blindspots"], 1)
+
+        diff_res = call(
+            "aeo_diff_brand_audits",
+            {
+                "baseline_prompts": [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "Example pricing",
+                        "runs": 3,
+                        "mention_rate_pct": 0.0,
+                        "link_rate_pct": 0.0,
+                    }
+                ],
+                "current_prompts": [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "Example pricing",
+                        "runs": 3,
+                        "mention_rate_pct": 100.0,
+                        "link_rate_pct": 100.0,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(diff_res["verdict"], "VERIFIED_LIFT")
+        self.assertEqual(diff_res["summary"]["verified_lift"], 1)
+
+        prio_res = call(
+            "aeo_prioritize_findings",
+            {
+                "site_findings": [
+                    {
+                        "code": "robots_blocks_ai_crawler",
+                        "severity": "critical",
+                        "url": "https://example.invalid/robots.txt",
+                        "message": "Blocks OAI-SearchBot",
+                    }
+                ],
+                "orphan_urls": ["https://example.invalid/orphan"],
+                "gsc_blindspots": [
+                    {"query": "untracked query", "impressions": 80, "clicks": 1}
+                ],
+                "zero_mention_prompts": ["best example tool"],
+                "top_n": 3,
+            },
+        )
+        self.assertTrue(prio_res["ok"])
+        self.assertEqual(len(prio_res["top_actions"]), 3)
+        self.assertEqual(prio_res["top_actions"][0]["code"], "robots_blocks_ai_crawler")
 
 
 class Online(unittest.TestCase):
