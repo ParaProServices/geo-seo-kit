@@ -9,7 +9,7 @@ from pathlib import Path
 from .common import emit, md, pretty, publish, read_json, read_text, report_options, require, string
 
 # Verified GSC regexes for long AI-style conversational searches and buyer questions.
-LONG_CONVERSATIONAL_REGEX = r"^(\S+\s){6,}\S+$"
+LONG_CONVERSATIONAL_REGEX = r"^(\S+\s+){6,}\S+$"
 QUESTION_PREFIX_REGEX = r"^(who|what|when|where|why|how|which|can|should|does|is|are)\b"
 
 _LONG_RE = re.compile(LONG_CONVERSATIONAL_REGEX)
@@ -18,13 +18,31 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _parse_int(val):
-    cleaned = re.sub(r"[^0-9-]", "", str(val or "0"))
-    return int(cleaned) if cleaned else 0
+    cleaned = str(val or "0").strip().replace(",", "")
+    return int(re.sub(r"\.0+$", "", cleaned) or "0")
+
+
+def _ctr_text(value, clicks, impressions):
+    if value is not None and str(value).strip():
+        return str(value).strip()
+    return f"{round(100.0 * clicks / impressions, 2):g}%" if impressions > 0 else "0%"
 
 
 def _parse_float(val):
     cleaned = re.sub(r"[^0-9.-]", "", str(val or "0"))
     return float(cleaned) if cleaned else 0.0
+
+
+def _query_row(query, clicks, impressions=0, ctr=None, position=0.0):
+    clicks = _parse_int(clicks)
+    impressions = _parse_int(impressions)
+    return {
+        "query": query,
+        "clicks": clicks,
+        "impressions": impressions,
+        "ctr": _ctr_text(ctr, clicks, impressions),
+        "position": _parse_float(position),
+    }
 
 
 def load_gsc_rows(path: Path):
@@ -41,27 +59,19 @@ def load_gsc_rows(path: Path):
                 if not q:
                     continue
                 rows.append(
-                    {
-                        "query": q,
-                        "clicks": _parse_int(item.get("clicks", item.get("Clicks", 0))),
-                        "impressions": _parse_int(item.get("impressions", item.get("Impressions", 0))),
-                        "ctr": str(item.get("ctr", item.get("CTR", "0%"))).strip(),
-                        "position": _parse_float(item.get("position", item.get("Position", 0.0))),
-                    }
+                    _query_row(
+                        q,
+                        item.get("clicks", item.get("Clicks")),
+                        item.get("impressions", item.get("Impressions")),
+                        item.get("ctr", item.get("CTR")),
+                        item.get("position", item.get("Position")),
+                    )
                 )
             elif isinstance(item, list) and len(item) >= 2:
                 q = str(item[0]).strip()
                 if not q:
                     continue
-                rows.append(
-                    {
-                        "query": q,
-                        "clicks": _parse_int(item[1]),
-                        "impressions": _parse_int(item[2]) if len(item) > 2 else 0,
-                        "ctr": str(item[3]).strip() if len(item) > 3 else "0%",
-                        "position": _parse_float(item[4]) if len(item) > 4 else 0.0,
-                    }
-                )
+                rows.append(_query_row(q, *item[1:5]))
             else:
                 raise ValueError(f"Unsupported GSC row shape at index {idx}")
         return rows
@@ -83,13 +93,13 @@ def load_gsc_rows(path: Path):
         if not q:
             continue
         rows.append(
-            {
-                "query": q,
-                "clicks": _parse_int(raw.get(c_col, 0)) if c_col else 0,
-                "impressions": _parse_int(raw.get(i_col, 0)) if i_col else 0,
-                "ctr": str(raw.get(ctr_col, "0%")).strip() if ctr_col else "0%",
-                "position": _parse_float(raw.get(pos_col, 0.0)) if pos_col else 0.0,
-            }
+            _query_row(
+                q,
+                raw.get(c_col) if c_col else 0,
+                raw.get(i_col) if i_col else 0,
+                raw.get(ctr_col) if ctr_col else None,
+                raw.get(pos_col) if pos_col else 0.0,
+            )
         )
     return rows
 
@@ -112,7 +122,7 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50, min_impressions=0):
         impressions = _parse_int(row.get("impressions", 0))
         if impressions < min_impressions:
             continue
-        ctr = str(row.get("ctr", "0%")).strip()
+        ctr = _ctr_text(row.get("ctr"), clicks, impressions)
         ctr_pct = round(100.0 * clicks / impressions, 2) if impressions > 0 else 0.0
         position = _parse_float(row.get("position", 0.0))
 
@@ -189,6 +199,7 @@ def archive_gsc_snapshot(archive_path: Path, rows, *, snapshot_date: str, site: 
     if archive_path.exists():
         archive = read_json(archive_path)
         require(isinstance(archive, dict) and isinstance(archive.get("records"), list), "Invalid archive file")
+        require(archive.get("site") == site_clean, "Archive belongs to a different site")
     else:
         archive = {"site": site_clean, "snapshots": [], "records": []}
 
@@ -204,11 +215,7 @@ def archive_gsc_snapshot(archive_path: Path, rows, *, snapshot_date: str, site: 
         rec = {
             "snapshot_date": snapshot_date,
             "site": site_clean,
-            "query": q,
-            "clicks": _parse_int(row.get("clicks", 0)),
-            "impressions": _parse_int(row.get("impressions", 0)),
-            "ctr": str(row.get("ctr", "0%")).strip(),
-            "position": _parse_float(row.get("position", 0.0)),
+            **_query_row(q, row.get("clicks"), row.get("impressions"), row.get("ctr"), row.get("position")),
         }
         if key in existing:
             updated += 1

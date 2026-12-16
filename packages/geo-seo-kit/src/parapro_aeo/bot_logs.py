@@ -454,7 +454,7 @@ def analyze_bot_logs(lines, *, top_paths=10):
                     "role": e["role"],
                     "blocked_hits": e["blocked"],
                     "blocked_rate_pct": blocked_pct,
-                    "severity": "error" if blocked_pct >= 25.0 else "warning",
+                    "severity": "error" if 4 * e["blocked"] >= hits else "warning",
                 }
             )
 
