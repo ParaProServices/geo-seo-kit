@@ -87,6 +87,12 @@ for _block_tag in BLOCKS | HEADINGS:
     IMPLIED_CLOSE.setdefault(_block_tag, set()).add("p")
 
 
+HEAD_CONTENT = {
+    "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript",
+    "script", "style", "template", "title",
+}
+
+
 class Document(HTMLParser):
     def __init__(self, html: str):
         super().__init__()
@@ -97,6 +103,9 @@ class Document(HTMLParser):
         self.close()
 
     def handle_starttag(self, tag, attrs):
+        # Both </head> and <body> can be omitted before the first body element.
+        if self.stack[-1].tag == "head" and tag not in HEAD_CONTENT:
+            self.stack.pop()
         closers = IMPLIED_CLOSE.get(tag)
         while closers and len(self.stack) > 1 and self.stack[-1].tag in closers:
             self.stack.pop()
@@ -178,6 +187,12 @@ def extract(root: Node, *, main_only: bool) -> tuple[list[tuple[str, str]], Coun
         visit(start, "body")
         flush("body")
     return blocks, counts
+
+
+def has_noindex(value: str) -> bool:
+    # "none" is a preview setting here, not the noindex/nofollow shorthand.
+    directives = re.sub(r"\bmax-image-preview\s*:\s*none\b", "", value.lower())
+    return bool(re.search(r"(?:^|[,\s:])(?:noindex|none)\b", directives))
 
 
 def preflight(page: Report, doc: Document, url: str, headers: list[str]) -> None:

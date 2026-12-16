@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from .common import decode_json, emit, md, read_text, report_options, require
-from .lint import Document, clean
+from .lint import Document, clean, has_noindex, schema_name
 from .network import DEFAULT_TIMEOUT, fetch, normalized
 from .vocabulary import DOMAINS, SCHEMA_TYPES
 
@@ -78,6 +77,10 @@ def _is_nonempty(value: Any) -> bool:
     return True
 
 
+def _types(node: dict[str, Any]) -> list[str]:
+    return [schema_name(t.strip()) for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
+
+
 def _is_schema_context(ctx: Any) -> bool:
     for item in _as_list(ctx):
         if isinstance(item, str) and item.strip().rstrip("/") in (
@@ -124,11 +127,11 @@ def _extract_noindex_signals(html: str | None, x_robots_tags: list[str]) -> tupl
             name = node.attrs.get("name", "").lower()
             if name in ("robots", "googlebot") or name.endswith("bot"):
                 content = node.attrs.get("content", "").lower()
-                if re.search(r"(?:^|[,\s])(?:noindex|none)\b", content):
+                if has_noindex(content):
                     sources.append(f"meta:{name}={clean(content)}")
     for hdr in x_robots_tags:
         low = str(hdr or "").lower()
-        if re.search(r"(?:^|[,\s:])(?:noindex|none)\b", low):
+        if has_noindex(low):
             sources.append(f"x-robots-tag:{clean(low)}")
     return (bool(sources), sources)
 
@@ -175,10 +178,19 @@ def _find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
 
     nodes = sorted(set(edges.keys()) | {t for targets in edges.values() for t in targets})
 
-    def dfs(u: str) -> None:
-        color[u] = GRAY
-        path.append(u)
-        for v in sorted(edges.get(u, ())):
+    # A flat @graph can contain chains longer than Python's call stack.
+    for node in nodes:
+        if color[node] != WHITE:
+            continue
+        color[node] = GRAY
+        path.append(node)
+        stack = [iter(sorted(edges.get(node, ())))]
+        while stack:
+            v = next(stack[-1], None)
+            if v is None:
+                stack.pop()
+                color[path.pop()] = BLACK
+                continue
             if color[v] == GRAY:
                 idx = path.index(v)
                 cyc = path[idx:]
@@ -189,13 +201,9 @@ def _find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
                     seen_canonical.add(canon)
                     cycles.append([*canon, canon[0]])
             elif color[v] == WHITE:
-                dfs(v)
-        path.pop()
-        color[u] = BLACK
-
-    for node in nodes:
-        if color[node] == WHITE:
-            dfs(node)
+                color[v] = GRAY
+                path.append(v)
+                stack.append(iter(sorted(edges.get(v, ()))))
     return cycles
 
 
@@ -238,7 +246,8 @@ def audit_schema(
         raw_texts.extend(raw_jsonld_texts)
 
     for idx, raw in enumerate(raw_texts):
-        if not raw.strip():
+        raw = raw.strip().lstrip("\ufeff")
+        if not raw:
             syntax_errors += 1
             add_finding(
                 "schema_jsonld_syntax_error",
@@ -357,8 +366,7 @@ def audit_schema(
             return
 
         node_id = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
-        raw_types = node.get("@type")
-        types = [t.strip() for t in _as_list(raw_types) if isinstance(t, str) and t.strip()]
+        types = _types(node)
 
         if parent_id and node_id:
             edges[parent_id].add(node_id)
@@ -434,26 +442,27 @@ def audit_schema(
             if "FAQPage" in types and _is_nonempty(node.get("mainEntity")):
                 questions = _as_list(node.get("mainEntity"))
                 for q in questions:
-                    if isinstance(q, dict) and not _is_id_only_ref(q):
-                        q_types = _as_list(q.get("@type"))
-                        if "Question" not in q_types:
-                            add_finding(
-                                "schema_faq_invalid_item",
-                                "high",
-                                "FAQPage `mainEntity` entry must have `@type: Question`.",
-                                "Wrap each FAQ item as `@type: Question` with `name` and `acceptedAnswer`.",
-                            )
+                    if isinstance(q, dict) and (_is_id_only_ref(q) or "Question" in _types(q)):
+                        continue
+                    add_finding(
+                        "schema_faq_invalid_item",
+                        "high",
+                        "FAQPage `mainEntity` entry must have `@type: Question`.",
+                        "Wrap each FAQ item as `@type: Question` with `name` and `acceptedAnswer`.",
+                    )
             if "BreadcrumbList" in types and _is_nonempty(node.get("itemListElement")):
                 items = _as_list(node.get("itemListElement"))
                 for pos_idx, item in enumerate(items, 1):
-                    if isinstance(item, dict) and not _is_id_only_ref(item):
-                        if not _is_nonempty(item.get("position")) or not _is_nonempty(item.get("name")):
-                            add_finding(
-                                "schema_breadcrumb_invalid_item",
-                                "medium",
-                                f"BreadcrumbList item #{pos_idx} is missing `position` or `name`.",
-                                "Ensure each `ListItem` in `BreadcrumbList.itemListElement` has `position`, `name`, and `item` URL.",
-                            )
+                    if isinstance(item, dict) and (
+                        _is_id_only_ref(item) or (_is_nonempty(item.get("position")) and _is_nonempty(item.get("name")))
+                    ):
+                        continue
+                    add_finding(
+                        "schema_breadcrumb_invalid_item",
+                        "medium",
+                        f"BreadcrumbList item #{pos_idx} is missing `position` or `name`.",
+                        "Ensure each `ListItem` in `BreadcrumbList.itemListElement` has `position`, `name`, and `item` URL.",
+                    )
 
             nodes_report.append(
                 {

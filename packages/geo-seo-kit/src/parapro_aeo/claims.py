@@ -346,17 +346,15 @@ def check(text, brand, data, kind=""):
                     continue
             walk(item, f"{path}[{i}]")
 
-    def walk(node, path):
+    def walk(node, path, *, operator_role=False):
         if isinstance(node, list):
             for i, item in enumerate(node):
-                walk(item, f"{path}[{i}]")
+                walk(item, f"{path}[{i}]", operator_role=operator_role)
             return
         if not isinstance(node, dict):
             return
         types = {t for t in many(node.get("@type", [])) if isinstance(t, str)}
-        org = "Organization" in types or path.endswith(
-            (".publisher", ".provider", ".creator", ".operator")
-        )
+        org = "Organization" in types or operator_role
         product = types.intersection(
             {"Brand", "WebSite", "WebApplication", "SoftwareApplication", "Product"}
         )
@@ -383,9 +381,9 @@ def check(text, brand, data, kind=""):
         if "legalName" in node and node["legalName"] != operator:
             flag("entity", path + ".legalName", node["legalName"])
         for prop in ("publisher", "provider", "operator"):
-            value = node.get(prop)
-            if isinstance(value, str) and value not in {publisher, operator}:
-                flag("entity", path + "." + prop, value)
+            for value in many(node.get(prop)):
+                if isinstance(value, str) and value not in {publisher, operator}:
+                    flag("entity", path + "." + prop, value)
         for item in many(node.get("identifier", [])):
             if isinstance(item, dict):
                 if not re.search(
@@ -480,7 +478,7 @@ def check(text, brand, data, kind=""):
                     if isinstance(feature, str):
                         claims(loc, feature)
             elif isinstance(value, (list, dict)):
-                walk(value, loc)
+                walk(value, loc, operator_role=prop in {"publisher", "provider", "creator", "operator"})
 
     for location, value in parts:
         claims(location, value)
