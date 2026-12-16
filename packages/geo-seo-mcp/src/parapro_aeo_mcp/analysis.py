@@ -11,13 +11,38 @@ def normalize(text):
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
+_SENTENCE_END = re.compile(r"[.!?;:\u2026][\"')\]\u201d\u2019]*\Z")
+_LINE_START_BREAK = re.compile(r"^(?:[0-9]|[-*+\u2022\u2013\u2014]|\s*#)")
+_HTML_NEWLINE = re.compile(r"[\r\n\u2028\u2029]+")
+
+
+def _is_hard_line_break(prev, nxt):
+    if _SENTENCE_END.search(prev):
+        return True
+    lead = nxt.lstrip("\"'([\u201c\u2018")
+    if (lead and lead[0].isupper()) or _LINE_START_BREAK.match(nxt):
+        return True
+    return False
+
+
 def normalize_lines(text):
-    lines = []
-    for line in unicodedata.normalize("NFC", text).splitlines():
-        collapsed = " ".join(line.split())
-        if collapsed:
-            lines.append(collapsed)
-    return "\n".join(lines)
+    raw_lines = unicodedata.normalize("NFC", text).splitlines()
+    out = []
+    saw_blank = False
+    for raw in raw_lines:
+        collapsed = " ".join(raw.split())
+        if not collapsed:
+            if out:
+                saw_blank = True
+            continue
+        if not out:
+            out.append(collapsed)
+        elif saw_blank or _is_hard_line_break(out[-1], collapsed):
+            out.append(collapsed)
+        else:
+            out[-1] = f"{out[-1]} {collapsed}"
+        saw_blank = False
+    return "\n".join(out)
 
 
 def reject_constant(_):
@@ -73,16 +98,19 @@ class Page(HTMLParser):
 
     def flush_claims(self):
         raw = "".join(self._claim_buf)
-        text = normalize(raw) if self.has_markup else normalize_lines(raw)
+        text = normalize_lines(raw)
         if text:
             self.claim_blocks.append(text)
         self._claim_buf.clear()
 
-    def flush(self):
+    def _flush_blocks_only(self):
         text = normalize("".join(self.buffer))
         if text:
             self.blocks.append((self.tag, text))
         self.buffer.clear()
+
+    def flush(self):
+        self._flush_blocks_only()
         self.flush_claims()
 
     def _close_open(self, targets, boundaries):
@@ -143,13 +171,16 @@ class Page(HTMLParser):
             )
         )
         if not hidden:
-            if tag in self.BLOCK:
-                if tag == "br" and any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
+            if tag == "br":
+                if any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
                     self.buffer.append(" ")
-                    self.flush_claims()
                 else:
-                    self.flush()
+                    self._flush_blocks_only()
                     self.tag = tag
+                self._claim_buf.append("\n")
+            elif tag in self.BLOCK:
+                self.flush()
+                self.tag = tag
             elif tag in self.CLAIM_BLOCK:
                 self.flush_claims()
         if tag not in self.VOID:
@@ -184,10 +215,13 @@ class Page(HTMLParser):
             if hidden:
                 return
         self.buffer.append(data)
-        self._claim_buf.append(data)
+        if self.has_markup and not any(t == "pre" for t, _, _ in self.stack):
+            self._claim_buf.append(_HTML_NEWLINE.sub(" ", data))
+        else:
+            self._claim_buf.append(data)
 
     def surfaces(self):
-        yield "html", "\n".join(self.claim_blocks)
+        yield "html", "\n\n".join(self.claim_blocks)
         yield "metadata", ". ".join(self.metadata)
         for obj in self.jsonld:
             yield "json_ld", ". ".join(strings(obj))
@@ -537,7 +571,7 @@ def audit_llm_accuracy(answer, rules):
     ]
     legal = risks(text)
     for s in rules.get("legal_risks", []):
-        if affirmative(text, re.escape(normalize(s).lower())):
+        if s not in legal and affirmative(text, re.escape(normalize(s).lower())):
             legal.append(s)
     citations = set(cited_urls(answer))
     sources = set(rules.get("sources", []))

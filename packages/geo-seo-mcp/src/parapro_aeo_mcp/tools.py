@@ -490,6 +490,17 @@ def catalogue():
     ]
 
 
+def _reject_nonfinite_nested(value, path):
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Non-finite number for {path}")
+    if isinstance(value, dict):
+        for k, child in value.items():
+            _reject_nonfinite_nested(child, f"{path}.{k}")
+    elif isinstance(value, list):
+        for child in value:
+            _reject_nonfinite_nested(child, path)
+
+
 def validate(value, schema, path="arguments"):
     """Validate only the JSON Schema keywords used in the catalogue."""
     if "anyOf" in schema:
@@ -548,6 +559,8 @@ def validate(value, schema, path="arguments"):
                 if key not in schema["properties"]:
                     raise ValueError(f"Unexpected field in {path}")
                 validate(child, schema["properties"][key], f"{path}.{key}")
+        else:
+            _reject_nonfinite_nested(value, path)
     if isinstance(value, list):
         if not schema.get("minItems", 0) <= len(value) <= schema["maxItems"]:
             raise ValueError(f"Invalid list size for {path}")

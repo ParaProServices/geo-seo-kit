@@ -1,7 +1,6 @@
 """MCP stdio with optional request-by-request Content-Length compatibility."""
 
 import json
-import math
 import sys
 
 from . import __version__
@@ -156,13 +155,6 @@ def _check_json_depth(text: str, limit: int = MAX_JSON_DEPTH) -> None:
             depth -= 1
 
 
-def reject_nonfinite_float(token):
-    value = float(token)
-    if not math.isfinite(value):
-        raise ValueError("Invalid JSON number")
-    return value
-
-
 def serve(source, sink):
     session = Session()
     while first := source.readline(MAX_MESSAGE + 1):
@@ -182,7 +174,6 @@ def serve(source, sink):
             message = json.loads(
                 text,
                 parse_constant=reject_constant,
-                parse_float=reject_nonfinite_float,
                 object_pairs_hook=unique_object,
             )
         except (ValueError, RecursionError):

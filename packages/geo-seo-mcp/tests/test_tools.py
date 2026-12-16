@@ -1349,6 +1349,56 @@ class Offline(unittest.TestCase):
         self.assertIn("md_invalid_canonical_url", bad_base_p_codes)
         self.assertNotIn("md_invalid_link_url", bad_base_p_codes)
 
+    def test_wrapped_negation_and_hard_line_breaks(self):
+        # Soft-wrapped plain-text negations stay negated
+        r1 = call(
+            "aeo_audit_llm_accuracy",
+            {
+                "answer": "We do not\nguarantee results.",
+                "rules": {"forbidden_claims": ["guarantee results"], "legal_risks": ["guarantee"]},
+            },
+        )
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["hallucinations"], [])
+        self.assertEqual(r1["legal_risks"], [])
+
+        r2 = call(
+            "aeo_audit_llm_accuracy",
+            {
+                "answer": "Acme is not\nthe cheapest option.",
+                "rules": {"forbidden_claims": ["the cheapest option"]},
+            },
+        )
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["hallucinations"], [])
+
+        # Hard line breaks (new sentence, blank line, list marker) still end negation
+        for ans in (
+            "No\nWe guarantee results.",
+            "We do not.\nguarantee results",
+            "We do not\n\nguarantee results.",
+            "We do not\n- guarantee results.",
+        ):
+            with self.subTest(answer=ans):
+                res = call(
+                    "aeo_audit_llm_accuracy",
+                    {
+                        "answer": ans,
+                        "rules": {"forbidden_claims": ["guarantee results"], "legal_risks": ["guarantee"]},
+                    },
+                )
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["hallucinations"], ["guarantee results"])
+                self.assertEqual(res["legal_risks"], ["guarantee"])
+
+        # HTML: <br> soft wrap inside <p> preserves negation; <br> before new sentence and separate <li> break it
+        soft_br = call("aeo_lint_html", {"html": "<p>We do not<br>guarantee results.</p>"})
+        self.assertEqual(soft_br["claim_risks"], [])
+        hard_br = call("aeo_lint_html", {"html": "<p>No<br>We guarantee results.</p>"})
+        self.assertEqual(len(hard_br["claim_risks"]), 1)
+        li_break = call("aeo_lint_html", {"html": "<ul><li>We do not</li><li>guarantee results</li></ul>"})
+        self.assertEqual(len(li_break["claim_risks"]), 1)
+
 
 class Online(unittest.TestCase):
     def run_tool(self, body, name="aeo_check_source_freshness", media="text/html", **kwargs):
