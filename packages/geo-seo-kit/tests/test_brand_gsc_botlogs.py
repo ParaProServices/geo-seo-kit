@@ -242,6 +242,176 @@ class BotLogsTests(unittest.TestCase):
             self.assertIn("Silent Block Alerts", out_md.read_text("utf-8"))
             self.assertTrue(list(csv.DictReader(out_csv.open(encoding="utf-8"))))
 
+    def test_emerging_ai_crawlers_detected_without_collision(self):
+        crawlers = [
+            ("Claude-User", "Mozilla/5.0 (compatible; Claude-User/1.0; +Claude-User@anthropic.com)"),
+            ("Claude-Code", "Claude-Code/2.1 (+https://claude.ai)"),
+            ("Meta-ExternalFetcher", "meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"),
+            ("YouBot", "Mozilla/5.0 (compatible; YouBot/1.0; +https://about.you.com/youbot/)"),
+            ("DuckAssistBot", "DuckAssistBot/1.0 (+https://duckduckgo.com/duckassistbot)"),
+            ("Google-NotebookLM", "Google-NotebookLM/1.0"),
+            ("Amazonbot", "Mozilla/5.0 (compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)"),
+            ("DeepSeek", "DeepSeekBot/1.0 (+https://deepseek.com)"),
+            ("ExaSearchBot", "ExaSearchBot/1.0 (+https://exa.ai)"),
+            ("ShapBot", "ShapBot/1.0"),
+        ]
+        lines = [
+            json.dumps({"path": f"/doc/{idx}", "status": 200, "user_agent": ua, "asn": 13335, "ip": f"198.51.100.{idx + 1}"})
+            for idx, (_, ua) in enumerate(crawlers)
+        ]
+        report = bot_logs.analyze_bot_logs(lines)
+        self.assertEqual(report["ai_search_bot_hits"], len(crawlers))
+        self.assertFalse(report["spoofed_ai_ua_detected"])
+        detected = {b["bot"]: b for b in report["bots"]}
+        for expected_name, _ in crawlers:
+            self.assertIn(expected_name, detected)
+            self.assertEqual(detected[expected_name]["hits"], 1)
+            self.assertEqual(detected[expected_name]["top_asns"], [{"asn": "AS13335", "hits": 1}])
+            self.assertEqual(detected[expected_name]["unique_ips"], 1)
+
+    def test_spoofed_chrome58_disguised_browser_and_cf_bot_category_warnings(self):
+        lines = [
+            # Ramp finding: DeepSeek spoofs Chrome/58
+            json.dumps(
+                {
+                    "path": "/pricing",
+                    "status": 200,
+                    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36",
+                    "asn": 45090,
+                    "ip": "203.0.113.10",
+                    "bot_score": 12,
+                }
+            ),
+            # Disguised browser UA with low bot_score=0
+            json.dumps(
+                {
+                    "path": "/guide",
+                    "status": 200,
+                    "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                    "asn": "as14618",
+                    "ip": "203.0.113.11",
+                    "bot_score": 0,
+                }
+            ),
+            # Cloudflare AI Search present without AI Assistants
+            json.dumps(
+                {
+                    "path": "/docs",
+                    "status": 200,
+                    "user_agent": "OAI-SearchBot/1.0",
+                    "asn": "AS16509",
+                    "ip": "203.0.113.12",
+                    "cf_bot_category": "AI Search",
+                }
+            ),
+            # Clean human browser — must NOT be flagged
+            json.dumps(
+                {
+                    "path": "/",
+                    "status": 200,
+                    "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                    "bot_score": 95,
+                    "accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                }
+            ),
+        ]
+        report = bot_logs.analyze_bot_logs(lines)
+        self.assertTrue(report["spoofed_ai_ua_detected"])
+        spoof = report["spoofed_ua_summary"]
+        self.assertEqual(spoof["total_hits"], 2)
+        self.assertEqual(spoof["chrome_58_hits"], 1)
+        self.assertEqual(spoof["disguised_browser_hits"], 2)
+        self.assertEqual(spoof["reasons"]["chrome_58_spoofed_ua"], 1)
+        self.assertEqual(spoof["reasons"]["low_bot_score_browser_ua"], 2)
+        self.assertEqual(
+            {a["asn"] for a in spoof["top_asns"]},
+            {"AS45090", "AS14618"},
+        )
+        self.assertEqual(
+            {i["ip"] for i in spoof["top_ips"]},
+            {"203.0.113.10", "203.0.113.11"},
+        )
+        warn_codes = {w["code"] for w in report["warnings"]}
+        self.assertIn("spoofed_ai_ua_detected", warn_codes)
+        self.assertIn("cf_bot_category_missing_ai_assistants", warn_codes)
+        self.assertEqual(len(report["cf_bot_category_warnings"]), 1)
+
+        # Adding an AI Assistants line clears the missing-AI-Assistants CF warning
+        lines_with_assistants = [
+            *lines,
+            json.dumps(
+                {
+                    "path": "/docs",
+                    "status": 200,
+                    "user_agent": "Claude-User/1.0",
+                    "cf_bot_category": "AI Assistants",
+                }
+            ),
+        ]
+        report_both = bot_logs.analyze_bot_logs(lines_with_assistants)
+        self.assertEqual(report_both["cf_bot_category_warnings"], [])
+        self.assertEqual(report_both["cf_bot_category_breakdown"]["AI Search"], 1)
+        self.assertEqual(report_both["cf_bot_category_breakdown"]["AI Assistants"], 1)
+
+    def test_explicit_markdown_accept_vs_wildcard_breakdown(self):
+        lines = [
+            # Claude-Code: 2 explicit text/markdown, 3 wildcard_only (including q=0 rejection), 1 other_with_wildcard
+            json.dumps({"path": "/a", "status": 200, "user_agent": "Claude-Code/1.0", "accept": "text/markdown"}),
+            json.dumps(
+                {
+                    "path": "/b",
+                    "status": 200,
+                    "user_agent": "Claude-Code/1.0",
+                    "headers": {"Accept": "text/markdown, text/html;q=0.9, */*;q=0.8"},
+                }
+            ),
+            json.dumps({"path": "/c", "status": 200, "user_agent": "Claude-Code/1.0", "accept": "*/*"}),
+            json.dumps({"path": "/d", "status": 200, "user_agent": "Claude-Code/1.0", "accept": "*/*"}),
+            json.dumps(
+                {"path": "/e", "status": 200, "user_agent": "Claude-Code/1.0", "accept": "text/markdown;q=0, */*"}
+            ),
+            json.dumps(
+                {"path": "/f", "status": 200, "user_agent": "Claude-Code/1.0", "accept": "text/html, */*;q=0.8"}
+            ),
+            # GPTBot: strictly */* wildcard — must report 0% explicit markdown!
+            json.dumps({"path": "/a", "status": 200, "user_agent": "GPTBot/1.0", "accept": "*/*"}),
+            json.dumps({"path": "/b", "status": 200, "user_agent": "GPTBot/1.0", "accept": "text/*"}),
+        ]
+        report = bot_logs.analyze_bot_logs(lines)
+        by_bot = {b["bot"]: b for b in report["bots"]}
+
+        cc = by_bot["Claude-Code"]
+        self.assertEqual(cc["hits"], 6)
+        self.assertEqual(cc["explicit_markdown_requests"], 2)
+        self.assertEqual(cc["explicit_markdown_rate_pct"], 33.3)
+        self.assertEqual(cc["wildcard_only_requests"], 3)
+        self.assertEqual(cc["wildcard_accept_requests"], 4)
+        self.assertEqual(cc["accept_breakdown"]["other_with_wildcard"], 1)
+
+        gpt = by_bot["GPTBot"]
+        self.assertEqual(gpt["hits"], 2)
+        self.assertEqual(gpt["explicit_markdown_requests"], 0)
+        self.assertEqual(gpt["explicit_markdown_rate_pct"], 0.0)
+        self.assertEqual(gpt["wildcard_only_requests"], 2)
+        self.assertEqual(gpt["wildcard_accept_requests"], 2)
+
+        acc_sum = report["accept_negotiation_summary"]
+        self.assertTrue(acc_sum["wildcard_excluded_from_markdown_rate"])
+        self.assertEqual(acc_sum["explicit_markdown_requests"], 2)
+        self.assertEqual(acc_sum["explicit_markdown_rate_pct"], 25.0)
+        self.assertEqual(acc_sum["wildcard_accept_requests"], 6)
+        self.assertIn(".md", acc_sum["guidance"])
+        self.assertIn("rel=\"alternate\"", acc_sum["guidance"])
+        self.assertIn("/llms.txt", acc_sum["guidance"])
+
+        # Verify Markdown and CSV rendering include the new columns
+        md_text = bot_logs._render_md(report)
+        self.assertIn("Explicit MD (`text/markdown`)", md_text)
+        csv_rows = list(csv.DictReader(bot_logs._render_csv(report).splitlines()))
+        self.assertIn("explicit_markdown_requests", csv_rows[0])
+        self.assertIn("explicit_markdown_rate_pct", csv_rows[0])
+        self.assertIn("wildcard_accept_requests", csv_rows[0])
+
 
 if __name__ == "__main__":
     unittest.main()

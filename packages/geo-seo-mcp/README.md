@@ -190,7 +190,7 @@ Applies the conversational (`^(\S+\s){6,}\S+$`) and question-prefix (`^(who|what
 }
 ```
 
-Parses Apache/NGINX Combined or JSONL/Vercel server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `ClaudeBot`, `Googlebot`, `Bingbot`, `GrokAgent`) and alert on silent 401/403/429/451 blocks.
+Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `ClaudeBot`, `Google-NotebookLM`, `Googlebot`, `Bingbot`, `GrokAgent`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs with optional `asn`/`ip`/`bot_score`/`cf_bot_category` telemetry, and break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler.
 
 ### `aeo_attribute_ai_traffic` · offline
 

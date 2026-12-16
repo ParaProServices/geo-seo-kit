@@ -222,7 +222,7 @@ TOOLS = {
         mine_gsc_queries,
     ),
     "aeo_analyze_bot_logs": (
-        "Analyze Combined or JSONL server logs offline for AI crawler/live-fetch hits and silent 401/403/429/451 blocks.",
+        "Analyze Combined or JSONL server logs offline for AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, Cloudflare AI categories, and explicit Accept: text/markdown vs */* wildcard breakdown.",
         obj(
             {
                 "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=5000), "minItems": 1},

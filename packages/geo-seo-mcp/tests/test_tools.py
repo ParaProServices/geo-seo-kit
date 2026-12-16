@@ -257,6 +257,103 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(log_res["ai_search_bot_hits"], 2)
         self.assertEqual(log_res["silent_block_alerts"][0]["bot"], "OAI-SearchBot")
+        self.assertFalse(log_res["spoofed_ai_ua_detected"])
+
+        log_v031 = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    json.dumps(
+                        {
+                            "path": "/docs",
+                            "status": 200,
+                            "user_agent": "Claude-Code/1.0",
+                            "asn": 13335,
+                            "ip": "198.51.100.1",
+                            "accept": "text/markdown, text/html;q=0.9, */*;q=0.8",
+                            "cf_bot_category": "AI Search",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "path": "/docs",
+                            "status": 200,
+                            "user_agent": "Claude-Code/1.0",
+                            "asn": 13335,
+                            "ip": "198.51.100.2",
+                            "accept": "*/*",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "path": "/guide",
+                            "status": 200,
+                            "user_agent": "Google-NotebookLM/1.0",
+                            "accept": "*/*",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "path": "/research",
+                            "status": 200,
+                            "user_agent": "ExaSearchBot/1.0",
+                            "accept": "text/markdown",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "path": "/pricing",
+                            "status": 200,
+                            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/58.0.3029.110 Safari/537.36",
+                            "asn": 45090,
+                            "ip": "203.0.113.50",
+                            "bot_score": 8,
+                        }
+                    ),
+                ]
+            },
+        )
+        self.assertTrue(log_v031["ok"])
+        self.assertTrue(log_v031["spoofed_ai_ua_detected"])
+        self.assertEqual(log_v031["spoofed_ua_summary"]["chrome_58_hits"], 1)
+        self.assertEqual(log_v031["spoofed_ua_summary"]["top_asns"], [{"asn": "AS45090", "hits": 1}])
+        self.assertIn(
+            "cf_bot_category_missing_ai_assistants",
+            {w["code"] for w in log_v031["warnings"]},
+        )
+        bots_by_name = {b["bot"]: b for b in log_v031["bots"]}
+        self.assertEqual(bots_by_name["Claude-Code"]["explicit_markdown_requests"], 1)
+        self.assertEqual(bots_by_name["Claude-Code"]["explicit_markdown_rate_pct"], 50.0)
+        self.assertEqual(bots_by_name["Claude-Code"]["wildcard_accept_requests"], 1)
+        self.assertEqual(bots_by_name["Google-NotebookLM"]["explicit_markdown_requests"], 0)
+        self.assertEqual(bots_by_name["Google-NotebookLM"]["explicit_markdown_rate_pct"], 0.0)
+        self.assertEqual(bots_by_name["ExaSearchBot"]["explicit_markdown_requests"], 1)
+        self.assertEqual(bots_by_name["ExaSearchBot"]["explicit_markdown_rate_pct"], 100.0)
+        self.assertTrue(log_v031["accept_negotiation_summary"]["wildcard_excluded_from_markdown_rate"])
+
+        all_emerging = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    json.dumps({"path": "/1", "status": 200, "user_agent": "Claude-User/1.0", "cf_bot_category": "AI Assistants"}),
+                    json.dumps({"path": "/2", "status": 200, "user_agent": "Claude-Code/1.0", "cf_bot_category": "AI Search"}),
+                    json.dumps({"path": "/3", "status": 200, "user_agent": "Meta-ExternalFetcher/1.1"}),
+                    json.dumps({"path": "/4", "status": 200, "user_agent": "YouBot/1.0"}),
+                    json.dumps({"path": "/5", "status": 200, "user_agent": "DuckAssistBot/1.0"}),
+                    json.dumps({"path": "/6", "status": 200, "user_agent": "Google-NotebookLM/1.0"}),
+                    json.dumps({"path": "/7", "status": 200, "user_agent": "Amazonbot/0.1", "accept": "text/markdown;q=0, */*"}),
+                    json.dumps({"path": "/8", "status": 200, "user_agent": "DeepSeekBot/1.0"}),
+                    json.dumps({"path": "/9", "status": 200, "user_agent": "ExaSearchBot/1.0"}),
+                    json.dumps({"path": "/10", "status": 200, "user_agent": "ShapBot/1.0"}),
+                ]
+            },
+        )
+        self.assertEqual(all_emerging["ai_search_bot_hits"], 10)
+        self.assertEqual(all_emerging["cf_bot_category_warnings"], [])
+        self.assertFalse(all_emerging["spoofed_ai_ua_detected"])
+        emerging_map = {b["bot"]: b for b in all_emerging["bots"]}
+        self.assertEqual(emerging_map["Amazonbot"]["explicit_markdown_requests"], 0)
+        self.assertEqual(emerging_map["Amazonbot"]["wildcard_only_requests"], 1)
 
         attr_res = call(
             "aeo_attribute_ai_traffic",
