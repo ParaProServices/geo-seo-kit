@@ -234,13 +234,36 @@ class Generation(InstallerCase):
         self.assertEqual(path.read_bytes(), b"{}")
 
         # Atomic backup failure preserves pre-existing .aeo-bak intact
-        bak = path.with_name("mcp.json.aeo-bak")
+        bak = path.with_name(".mcp.json.aeo-bak")
         bak.write_bytes(b'{"prior_backup":true}')
         with patch.object(os, "replace", side_effect=PermissionError()):
             self.generate("--apply", expected=1)
         self.assertEqual(bak.read_bytes(), b'{"prior_backup":true}')
         self.assertEqual(path.read_bytes(), b"{}")
-        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".mcp.json", "mcp.json.aeo-bak"])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".mcp.json", ".mcp.json.aeo-bak"])
+
+        # Primary replace failure after backup replace succeeds restores pre-existing .aeo-bak
+        with patch.object(os, "replace", side_effect=fail_primary):
+            self.generate("--apply", expected=1)
+        self.assertEqual(bak.read_bytes(), b'{"prior_backup":true}')
+        self.assertEqual(path.read_bytes(), b"{}")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".mcp.json", ".mcp.json.aeo-bak"])
+
+    def test_toml_merge_preserves_non_bmp_unicode_command_path(self):
+        cmd = "bin/\U0001f680/geo-seo-mcp"
+        self.generate("--platform", "codex", "--command", cmd, "--apply")
+        cfg = self.root / CONFIGS["codex"]
+        data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(data["mcp_servers"]["geo_seo"]["command"], cmd)
+        self.doctor("--command", cmd)
+        with self.assertRaises(setup.Problem):
+            setup._toml_string("bad\ud800path")
+        # Inline table with NaN value still merges safely
+        nan_cfg = self.root / CONFIGS["grok"]
+        save(nan_cfg, 'mcp_servers = { old = { command = "x", token_limit = nan } }\n')
+        self.generate("--platform", "grok", "--apply")
+        parsed = tomllib.loads(nan_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["mcp_servers"]["geo_seo"], STDIO)
 
     def test_concurrent_edit_detected_before_replace(self):
         path = save(self.root / ".mcp.json", "{}")
@@ -407,13 +430,48 @@ class Diagnostics(InstallerCase):
                 self.install("--apply", expected=1)
 
     def test_toml_comment_and_nonsecret_numeric_limit(self):
-        path = save(self.root / ".codex/config.toml", 'max_tokens = 500\n')
+        path = save(
+            self.root / ".codex/config.toml",
+            'max_tokens = 500\ntoken_limit = 500\ntoken_budget = 2048\n'
+            'total_token_count = 1000\ncached_token_count = 250\nmax_output_token_count = 4096\n',
+        )
         self.doctor()
+        self.assertFalse(setup.secret({"token_limit": 500}))
+        self.assertFalse(setup.secret({"total_token_count": 500}))
+        self.assertFalse(setup.secret({"cached_token_count": 500}))
+        self.assertFalse(setup.secret({"max_output_token_count": 500}))
+        self.assertTrue(setup.secret({"token_limit": "literal-secret-value"}))
+        self.assertTrue(setup.secret({"token": "plain-literal"}))
         marker = "legacy-retired-example.invalid"
         save(path, "# password=" + marker)
         output = self.doctor(expected=1)
         self.assertIn("possible literal secret", output)
         self.assertNotIn(marker, output)
+
+    def test_doctor_accepts_custom_command_flag(self):
+        for cmd in ("my-wrapper", os.path.abspath(str(self.base / "my-wrapper.exe"))):
+            with self.subTest(cmd=cmd):
+                self.root = self.base / ("custom-" + os.path.basename(cmd))
+                with patch.object(setup.shutil, "which", return_value=None):
+                    self.generate("--platform", "claude", "--command", cmd, "--apply")
+                    out = self.doctor("--command", cmd)
+                self.assertIn("0 errors", out)
+                self.assertIn(cmd, out)
+                # Without --command, default doctor still rejects mismatched custom wrapper
+                self.doctor(expected=1)
+        # Invalid --command values are rejected by doctor too
+        for bad in ("", "   ", "line1\nline2"):
+            with self.subTest(bad=bad):
+                self.doctor("--command", bad, expected=1)
+        # Secret-like --command values are never echoed in warnings
+        secret_cmd = "https://user:pass123456@example.invalid/wrapper"
+        self.root = self.base / "redact-cmd"
+        with patch.object(setup.shutil, "which", return_value=None):
+            gen_out = self.generate("--platform", "claude", "--command", secret_cmd, "--apply")
+            doc_out = self.doctor("--command", secret_cmd, expected=1)
+        self.assertNotIn(secret_cmd, gen_out)
+        self.assertNotIn(secret_cmd, doc_out)
+        self.assertIn("<redacted command>", doc_out)
 
     def test_saved_tools_list(self):
         self.generate("--apply")
