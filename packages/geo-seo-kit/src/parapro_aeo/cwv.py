@@ -191,6 +191,8 @@ def run(args):
         for name in ("report", "budgets", "baseline", "interaction", "baseline_interaction")
         if (path := getattr(args, name)) is not None
     }
+    if any(not isinstance(value, dict) for value in inputs.values()):
+        raise ValueError("Expected a JSON object for each Lighthouse input")
     try:
         result = check(args.template, tolerance_pct=args.tolerance_pct, **inputs)
     except (AttributeError, IndexError) as exc:

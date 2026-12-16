@@ -18,23 +18,23 @@ Collect public launch approval, verified public resources, relevant editorial po
 1. Use `brand_profile.json` with configured brands and engines. In a fresh local workspace initialize `state.json` once with a JSON array of prompts containing `id`, `brand`, `locale`, `category`, `prompt_text` and a positive integer `priority`. For ongoing weeks use the existing working copy.
 
 ```sh
-aeo-kit tracker --help
-aeo-kit tracker --config brand_profile.json --state state.json init --prompts prompts.json
+geo-seo tracker --help
+geo-seo tracker --config brand_profile.json --state state.json init --prompts prompts.json
 ```
 
 2. Prepare `runs.json` as an array of observed runs with `run_date_utc` (YYYY-MM-DD), `engine`, `prompt_id`, `cited_urls` and booleans `brand_mentioned` and `brand_recommended`. Leave derived flags to the tracker. Record once, then generate fresh reports.
 
 ```sh
-aeo-kit tracker --config brand_profile.json --state state.json record-run runs.json
-aeo-kit tracker --config brand_profile.json --state state.json report --json-out tracker.json
-aeo-kit sov --config brand_profile.json --state state.json --csv-out weekly.csv
+geo-seo tracker --config brand_profile.json --state state.json record-run runs.json
+geo-seo tracker --config brand_profile.json --state state.json report --json-out tracker.json
+geo-seo sov --config brand_profile.json --state state.json --csv-out weekly.csv
 ```
 
 3. Cross-check placement evidence against the ledger. If placement history is incomplete, mark the placement metric unknown.
 
 ## MCP
 
-1. Use `tools/list` on `parapro-aeo-mcp`. For eligible drafts run `tools/call` with `aeo_check_brand_claims`. Replace the synthetic values with approved facts and sanitized draft text.
+1. Use `tools/list` on `geo-seo-mcp`. For eligible drafts run `tools/call` with `aeo_check_brand_claims`. Replace the synthetic values with approved facts and sanitized draft text.
 
 ```json
 {"name":"aeo_check_brand_claims","arguments":{"content":"Sample Atlas publishes a public guide.","facts":{"canonical_name":"Sample Atlas","launch_status":"live"}}}
