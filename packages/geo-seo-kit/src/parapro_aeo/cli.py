@@ -170,3 +170,7 @@ def tracker_main():
 
 def freshness_main():
     return main(["freshness", *sys.argv[1:]])
+
+
+def cwv_main():
+    return main(["cwv", *sys.argv[1:]])
