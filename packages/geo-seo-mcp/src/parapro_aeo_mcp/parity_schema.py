@@ -115,12 +115,15 @@ class _HtmlExtractor(HTMLParser):
         self.stack = []
         self.has_main = False
         self.main_headings = []
+        self.non_chrome_headings = []
         self.all_headings = []
         self.main_chunks = []
+        self.non_chrome_chunks = []
         self.all_chunks = []
         self._heading_buf = None
         self._heading_level = 0
         self._heading_in_main = False
+        self._heading_in_chrome = False
         self.alt_md_links = []
         self.robots_meta = []
         self.jsonld_raw = []
@@ -131,6 +134,9 @@ class _HtmlExtractor(HTMLParser):
     def _is_hidden(self):
         return any(entry[1] for entry in self.stack)
 
+    def _is_meta_hidden(self):
+        return any(entry[4] for entry in self.stack)
+
     def _in_main(self):
         return any(entry[2] for entry in self.stack)
 
@@ -139,7 +145,12 @@ class _HtmlExtractor(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "").strip() for k, v in attrs}
-        if not self._is_hidden():
+        explicit_hidden = (
+            "hidden" in a
+            or a.get("aria-hidden", "").lower() == "true"
+            or bool(re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I))
+        )
+        if not self._is_meta_hidden():
             if tag == "link":
                 rels = set(a.get("rel", "").lower().split())
                 ltype = a.get("type", "").split(";", 1)[0].strip().lower()
@@ -156,13 +167,8 @@ class _HtmlExtractor(HTMLParser):
         if tag == "script" and a.get("type", "").split(";", 1)[0].strip().lower() == "application/ld+json":
             self._jsonld_buf = []
 
-        hidden = (
-            self._is_hidden()
-            or tag in _SKIP
-            or "hidden" in a
-            or a.get("aria-hidden", "").lower() == "true"
-            or bool(re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I))
-        )
+        hidden = self._is_hidden() or tag in _SKIP or explicit_hidden
+        meta_hidden = self._is_meta_hidden() or (tag in _SKIP and tag != "head")
         is_main = tag == "main" or a.get("role", "").lower() == "main"
         if is_main and not hidden:
             self.has_main = True
@@ -171,12 +177,13 @@ class _HtmlExtractor(HTMLParser):
         if not hidden and tag in _HEADINGS and self._heading_buf is None:
             self._heading_buf = []
             self._heading_level = int(tag[1])
-            self._heading_in_main = self._in_main() or (not self._in_chrome())
+            self._heading_in_main = self._in_main() or is_main
+            self._heading_in_chrome = self._in_chrome()
 
         if tag not in _VOID:
             if len(self.stack) >= 256:
                 raise ValueError("Excessively nested HTML")
-            self.stack.append((tag, hidden, is_main, is_chrome))
+            self.stack.append((tag, hidden, is_main, is_chrome, meta_hidden))
 
     def handle_endtag(self, tag):
         if tag == "script" and self._jsonld_buf is not None:
@@ -189,6 +196,8 @@ class _HtmlExtractor(HTMLParser):
                 self.all_headings.append(entry)
                 if self._heading_in_main:
                     self.main_headings.append(entry)
+                if not self._heading_in_chrome:
+                    self.non_chrome_headings.append(entry)
             self._heading_buf = None
             self._heading_level = 0
         for i in range(len(self.stack) - 1, -1, -1):
@@ -205,8 +214,10 @@ class _HtmlExtractor(HTMLParser):
         if self._heading_buf is not None:
             self._heading_buf.append(data)
         self.all_chunks.append(data)
-        if self._in_main() or (not self.has_main and not self._in_chrome()):
+        if self._in_main():
             self.main_chunks.append(data)
+        if not self._in_chrome():
+            self.non_chrome_chunks.append(data)
 
 
 def _extract_markdown(markdown):
@@ -272,6 +283,15 @@ def _extract_markdown(markdown):
     }
 
 
+def _has_noindex(value, *, allow_agent_prefix=False):
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    cleaned = re.sub(r"\bmax-image-preview\s*:\s*none\b", "", text)
+    pattern = r"(?:^|[,\s:])(?:noindex|none)\b" if allow_agent_prefix else r"(?:^|[,\s])(?:noindex|none)\b"
+    return bool(re.search(pattern, cleaned))
+
+
 def _norm_headers(raw):
     if not raw:
         return {}
@@ -297,6 +317,15 @@ def _first_hdr(hdrs, name):
     return vals[0] if vals else ""
 
 
+def _safe_urljoin(base_url, href):
+    if not base_url:
+        return href
+    try:
+        return urljoin(base_url, href)
+    except ValueError:
+        return href
+
+
 def _parse_links(values, base_url=""):
     out = []
     for raw in values:
@@ -307,10 +336,18 @@ def _parse_links(values, base_url=""):
                 pname = pm.group(1).strip().lower()
                 pval = (pm.group(2) if pm.group(2) is not None else pm.group(3) or "").strip()
                 params[pname] = pval
-            resolved = urljoin(base_url, href) if base_url else href
+            if base_url:
+                try:
+                    raw_sp = _validate_raw_http_ref(href)
+                    resolved = href if raw_sp.scheme else _safe_urljoin(base_url, href)
+                except ValueError:
+                    resolved = href
+            else:
+                resolved = href
             out.append(
                 {
                     "href": resolved,
+                    "raw_href": href,
                     "rel": params.get("rel", "").lower(),
                     "type": params.get("type", "").split(";", 1)[0].strip().lower(),
                 }
@@ -330,19 +367,88 @@ def _parse_kv(value):
     return out
 
 
-def _norm_url(url):
+def _validate_raw_http_ref(raw):
+    raw_sp = urlsplit(raw)
+    scheme = raw_sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+        _ = raw_sp.port
+    elif raw.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+        raise ValueError("Invalid scheme-relative URL")
+    return raw_sp
+
+
+def _norm_url(url, base_url=""):
     raw = str(url or "").strip()
     if not raw:
         return ("", "")
-    sp = urlsplit(raw)
-    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
-        return (raw.casefold(), raw.split("#", 1)[0].casefold())
+    raw_sp = _validate_raw_http_ref(raw)
+    if raw_sp.scheme:
+        resolved = raw
+    elif base_url:
+        _validate_raw_http_ref(str(base_url).strip())
+        resolved = urljoin(base_url, raw)
+    else:
+        resolved = raw
+    sp = urlsplit(resolved)
+    scheme = sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not sp.hostname or any(ch.isspace() for ch in sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+    if scheme not in ("http", "https") or not sp.hostname:
+        return (resolved.casefold(), resolved.split("#", 1)[0].casefold())
+    host = sp.hostname.lower()
+    port = sp.port
+    default_port = 443 if scheme == "https" else 80
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != default_port:
+        netloc = f"{netloc}:{port}"
     path = sp.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
-    nf = f"{sp.scheme.lower()}://{sp.hostname.lower()}{path}" + (f"?{sp.query}" if sp.query else "")
+    nf = f"{scheme}://{netloc}{path}" + (f"?{sp.query}" if sp.query else "")
     wf = f"{nf}#{sp.fragment}" if sp.fragment else nf
     return (wf, nf)
+
+
+def _try_norm_url(url, base_url=""):
+    try:
+        return _norm_url(url, base_url=base_url)
+    except ValueError:
+        return None
+
+
+def _norm_id(raw_id, base_url=""):
+    cleaned = str(raw_id or "").strip()
+    if not cleaned or cleaned.startswith("_:"):
+        return cleaned
+    try:
+        raw_sp = _validate_raw_http_ref(cleaned)
+        if raw_sp.scheme and raw_sp.scheme.lower() not in ("http", "https"):
+            return cleaned
+        if raw_sp.scheme:
+            resolved = cleaned
+        elif base_url:
+            _validate_raw_http_ref(str(base_url).strip())
+            resolved = urljoin(base_url, cleaned)
+        else:
+            resolved = cleaned
+        sp = urlsplit(resolved)
+        scheme = sp.scheme.lower()
+        if scheme not in ("http", "https") or not sp.hostname:
+            return resolved
+        host = sp.hostname.lower()
+        port = sp.port
+        default_port = 443 if scheme == "https" else 80
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None and port != default_port:
+            netloc = f"{netloc}:{port}"
+        path = sp.path or "/"
+        nf = f"{scheme}://{netloc}{path}" + (f"?{sp.query}" if sp.query else "")
+        return f"{nf}#{sp.fragment}" if sp.fragment else nf
+    except ValueError:
+        return cleaned
 
 
 def _headings_match(h_norm, candidates):
@@ -380,8 +486,17 @@ def check_md_parity(
     url = canonical_url or ""
     target_url = url or "offline://page"
     ext = _HtmlExtractor(html)
-    html_headings = ext.main_headings or ext.all_headings
-    html_words = _words(" ".join(ext.main_chunks if ext.has_main else ext.all_chunks))
+    if ext.has_main:
+        html_headings = ext.main_headings
+        html_words = _words(" ".join(ext.main_chunks))
+    else:
+        non_chrome_words = _words(" ".join(ext.non_chrome_chunks))
+        if non_chrome_words > 0 or ext.non_chrome_headings:
+            html_headings = ext.non_chrome_headings
+            html_words = non_chrome_words
+        else:
+            html_headings = ext.all_headings
+            html_words = _words(" ".join(ext.all_chunks))
     md_info = _extract_markdown(markdown)
     md_headings = md_info["headings"]
     md_words = md_info["words"]
@@ -463,28 +578,44 @@ def check_md_parity(
         if not vary_accept:
             add("md_missing_vary_accept", "high", "Markdown response missing `Vary: Accept`.", "Emit `Vary: Accept` to prevent CDN cache poisoning.")
 
-    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=url)
-    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=url)
+    url_norm = _try_norm_url(url) if url else None
+    if url and url_norm is None:
+        add("md_invalid_canonical_url", "high", f"Supplied canonical_url `{url}` is malformed.", "Provide a valid http(s) canonical_url.")
+    valid_base = url if url_norm is not None else ""
+
+    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=valid_base)
+    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=valid_base)
     http_alt_md = [lk["href"] for lk in html_http_links if "alternate" in lk["rel"].split() and lk["type"] == "text/markdown"]
-    html_alt_md = [urljoin(url, h) if url else h for h in ext.alt_md_links]
+    html_alt_md = [_safe_urljoin(valid_base, h) if valid_base else h for h in ext.alt_md_links]
+    for raw_alt in ext.alt_md_links:
+        if _try_norm_url(raw_alt, base_url=valid_base) is None:
+            add("md_invalid_link_url", "medium", f"Malformed Markdown alternate link `{raw_alt}`.", "Fix malformed href syntax on alternate link.")
+    for lk in html_http_links + md_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_url(raw_lk, base_url=valid_base) is None:
+            add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{raw_lk}`.", "Fix malformed URL syntax in Link header.")
     has_alt = bool(http_alt_md or html_alt_md) if (h_hdrs or html_alt_md) else None
     if h_hdrs and not http_alt_md and not html_alt_md:
         add("md_missing_alternate_link", "medium", "Missing RFC 8288 Link or HTML <link> rel=\"alternate\" type=\"text/markdown\".", "Advertise Markdown alternate via Link header.")
     elif h_hdrs and not http_alt_md and html_alt_md:
         add("md_missing_http_alternate_link", "low", "HTML <link rel=\"alternate\" type=\"text/markdown\"> present, but HTTP Link header missing.", "Add HTTP RFC 8288 Link header.")
 
-    md_canonicals = [lk["href"] for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canon_links = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canonicals = [lk["href"] for lk in md_canon_links]
     has_canonical = None
     if m_hdrs:
         has_canonical = bool(md_canonicals)
         if not md_canonicals:
             add("md_missing_canonical_link", "medium", "Markdown response missing RFC 8288 Link rel=\"canonical\".", "Emit `Link: <canonical-url>; rel=\"canonical\"`.")
-        elif url and not any(_norm_url(c)[1] == _norm_url(url)[1] for c in md_canonicals):
+        elif url_norm is not None and not any(
+            (cn := _try_norm_url(lk.get("raw_href", lk["href"]), base_url=valid_base)) is not None and cn[1] == url_norm[1]
+            for lk in md_canon_links
+        ):
             add("md_canonical_link_mismatch", "high", f"Markdown canonical Link ({md_canonicals[0]}) mismatches {url}.", "Match Link rel=\"canonical\" to the canonical URL.")
 
     x_robots_noindex = None
     if m_hdrs:
-        x_robots_noindex = any(re.search(r"(?:^|[,\s:])(?:noindex|none)\b", v.lower()) for v in m_hdrs.get("x-robots-tag", []))
+        x_robots_noindex = any(_has_noindex(v, allow_agent_prefix=True) for v in m_hdrs.get("x-robots-tag", []))
         if not x_robots_noindex:
             add("md_missing_x_robots_noindex", "medium", "Markdown response missing `X-Robots-Tag: noindex`.", "Emit `X-Robots-Tag: noindex, follow` on Markdown responses.")
 
@@ -622,15 +753,25 @@ def _extract_urls(val):
 
 def _find_cycles(edges):
     color = defaultdict(int)
-    path = []
     seen = set()
     cycles = []
     nodes = sorted(set(edges) | {t for ts in edges.values() for t in ts})
 
-    def dfs(u):
-        color[u] = 1
-        path.append(u)
-        for v in sorted(edges.get(u, ())):
+    for start in nodes:
+        if color[start] != 0:
+            continue
+        color[start] = 1
+        path = [start]
+        stack = [(start, iter(sorted(edges.get(start, ()))))]
+        while stack:
+            u, it = stack[-1]
+            try:
+                v = next(it)
+            except StopIteration:
+                stack.pop()
+                path.pop()
+                color[u] = 2
+                continue
             if color[v] == 1:
                 cyc = path[path.index(v) :]
                 mi = min(range(len(cyc)), key=lambda idx: cyc[idx])
@@ -639,13 +780,9 @@ def _find_cycles(edges):
                     seen.add(canon)
                     cycles.append([*canon, canon[0]])
             elif color[v] == 0:
-                dfs(v)
-        path.pop()
-        color[u] = 2
-
-    for n in nodes:
-        if color[n] == 0:
-            dfs(n)
+                color[v] = 1
+                path.append(v)
+                stack.append((v, iter(sorted(edges.get(v, ())))))
     return cycles
 
 
@@ -672,9 +809,9 @@ def audit_schema(
         ext = _HtmlExtractor(html)
         raw_texts.extend(ext.jsonld_raw)
         for rname, rcontent in ext.robots_meta:
-            if re.search(r"(?:^|[,\s])(?:noindex|none)\b", rcontent):
+            if _has_noindex(rcontent, allow_agent_prefix=False):
                 robots_sources.append(f"meta:{rname}={_clean(rcontent)}")
-    if x_robots_tag and re.search(r"(?:^|[,\s:])(?:noindex|none)\b", x_robots_tag.lower()):
+    if x_robots_tag and _has_noindex(x_robots_tag, allow_agent_prefix=True):
         robots_sources.append(f"x-robots-tag:{_clean(x_robots_tag.lower())}")
 
     parsed_docs = []
@@ -694,17 +831,31 @@ def audit_schema(
     if jsonld is not None and not isinstance(jsonld, str):
         parsed_docs.append((len(raw_texts) + 1, jsonld))
 
+    page_norm = _try_norm_url(url) if url else None
+    if url and page_norm is None:
+        add(
+            "schema_invalid_canonical_url",
+            "medium",
+            f"Malformed canonical_url `{url}`.",
+            "Provide a valid absolute HTTP(S) canonical_url.",
+        )
+    valid_base = url if page_norm is not None else ""
+
     noindex_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
     noindex_index = {}
     for nu in noindex_clean:
-        wf, nf = _norm_url(nu)
+        normed_nu = _try_norm_url(nu, base_url=valid_base)
+        if normed_nu is None:
+            add("schema_invalid_url", "medium", f"Malformed noindex_urls entry `{nu}`.", "Provide valid absolute HTTP(S) URLs in noindex_urls.")
+            continue
+        wf, nf = normed_nu
         if wf:
             noindex_index[wf] = nu
         if nf:
             noindex_index[nf] = nu
     page_is_noindex = bool(robots_sources)
-    if url:
-        uwf, unf = _norm_url(url)
+    if page_norm is not None:
+        uwf, unf = page_norm
         if uwf in noindex_index or unf in noindex_index:
             page_is_noindex = True
             robots_sources.append("noindex_urls_list")
@@ -715,20 +866,30 @@ def audit_schema(
 
     nodes_out = []
     defined_ids = defaultdict(list)
+    defined_nodes = defaultdict(list)
+    faq_id_refs = []
+    breadcrumb_id_refs = []
     referenced_ids = set()
     edges = defaultdict(set)
     unique_types = set()
     leaked_refs = []
     seen_leaks = set()
+    seen_bad_urls = set()
 
     def check_leak(node, nid, ntypes):
-        if not noindex_index:
-            return
         for fld in _LEAKAGE_FIELDS:
             if fld not in node:
                 continue
             for val in _extract_urls(node[fld]):
-                wf, nf = _norm_url(val)
+                normed = _try_norm_url(val, base_url=valid_base)
+                if normed is None:
+                    if (fld, val) not in seen_bad_urls:
+                        seen_bad_urls.add((fld, val))
+                        add("schema_invalid_url", "medium", f"JSON-LD `{fld}` contains malformed URL `{val}`.", "Fix malformed URL syntax in JSON-LD.")
+                    continue
+                if not noindex_index:
+                    continue
+                wf, nf = normed
                 matched = noindex_index.get(wf) or noindex_index.get(nf)
                 if matched and (fld, val, matched) not in seen_leaks:
                     seen_leaks.add((fld, val, matched))
@@ -740,20 +901,23 @@ def audit_schema(
             add("schema_excessive_nesting", "high", f"JSON-LD block #{bnum} exceeds nesting limit.", "Flatten JSON-LD with `@graph`.")
             return
         if _is_id_ref(node):
-            ref = node["@id"].strip()
+            ref_raw = node["@id"].strip()
+            ref = _norm_id(ref_raw, base_url=valid_base)
             referenced_ids.add(ref)
             if parent_id:
                 edges[parent_id].add(ref)
             check_leak(node, ref, [])
             return
 
-        nid = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
+        nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
+        nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
         types = [t.strip() for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
         if parent_id and nid:
             edges[parent_id].add(nid)
         extra = set(node.keys()) - {"@id", "@context"}
         if nid and (types or extra):
             defined_ids[nid].append({"block": bnum, "types": types})
+            defined_nodes[nid].append(node)
 
         if not types:
             if top or extra:
@@ -777,11 +941,17 @@ def audit_schema(
                             add("schema_missing_recommended_field", "low", f"`{t}` node missing recommended field `{recf}`.", f"Consider adding `{recf}`.")
             if "FAQPage" in types and _nonempty(node.get("mainEntity")):
                 for q in _as_list(node.get("mainEntity")):
-                    if isinstance(q, dict) and not _is_id_ref(q) and "Question" not in _as_list(q.get("@type")):
+                    if isinstance(q, dict) and _is_id_ref(q):
+                        faq_id_refs.append(_norm_id(q["@id"], base_url=valid_base))
+                    elif not isinstance(q, dict) or "Question" not in _as_list(q.get("@type")):
                         add("schema_faq_invalid_item", "high", "FAQPage `mainEntity` item must be `@type: Question`.", "Use Question/Answer items.")
             if "BreadcrumbList" in types and _nonempty(node.get("itemListElement")):
                 for item in _as_list(node.get("itemListElement")):
-                    if isinstance(item, dict) and not _is_id_ref(item) and (not _nonempty(item.get("position")) or not _nonempty(item.get("name"))):
+                    if isinstance(item, dict) and _is_id_ref(item):
+                        breadcrumb_id_refs.append(_norm_id(item["@id"], base_url=valid_base))
+                    elif not isinstance(item, dict) or (
+                        not _nonempty(item.get("position")) or not _nonempty(item.get("name"))
+                    ):
                         add("schema_breadcrumb_invalid_item", "medium", "BreadcrumbList item missing `position` or `name`.", "Include position and name on ListItem.")
             nodes_out.append(
                 {
@@ -833,14 +1003,25 @@ def audit_schema(
             else:
                 walk(root, bnum, top=True)
 
+    for ref_id in faq_id_refs:
+        targets = defined_nodes.get(ref_id)
+        if targets and not any("Question" in _as_list(t.get("@type")) for t in targets):
+            add("schema_faq_invalid_item", "high", f"FAQPage `mainEntity` reference `{ref_id}` does not resolve to `@type: Question`.", "Use Question/Answer items.")
+
+    for ref_id in breadcrumb_id_refs:
+        targets = defined_nodes.get(ref_id)
+        if targets and not any(_nonempty(t.get("position")) and _nonempty(t.get("name")) for t in targets):
+            add("schema_breadcrumb_invalid_item", "medium", f"BreadcrumbList reference `{ref_id}` missing `position` or `name`.", "Include position and name on ListItem.")
+
     dup_ids = sorted(k for k, v in defined_ids.items() if len(v) > 1)
     for d in dup_ids:
         add("schema_duplicate_id", "high", f"Duplicate `@id` definition `{d}`.", "Define each `@id` once and reference with `{\"@id\": \"...\"}`.")
 
     dangling = sorted(r for r in referenced_ids if r not in defined_ids)
-    page_nf = _norm_url(url)[1] if url else ""
+    page_nf = page_norm[1] if page_norm is not None else ""
     for r in dangling:
-        local = r.startswith("#") or (page_nf and "#" in r and _norm_url(r)[1] == page_nf)
+        r_norm = _try_norm_url(r, base_url=url)
+        local = r.startswith("#") or (page_nf and "#" in r and r_norm is not None and r_norm[1] == page_nf)
         add("schema_dangling_id_ref", "high" if local else "medium", f"Dangling `@id` reference `{r}`.", "Define the referenced `@id` node.")
 
     cycles = _find_cycles(edges)
