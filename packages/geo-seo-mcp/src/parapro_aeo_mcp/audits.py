@@ -219,7 +219,7 @@ def mine_gsc_queries(rows, custom_regex=None):
     if custom_regex:
         try:
             custom_re = re.compile(custom_regex, re.IGNORECASE)
-        except re.error as exc:
+        except (re.error, OverflowError) as exc:
             raise ValueError(f"Invalid custom_regex: {exc}") from None
     else:
         custom_re = None
@@ -861,27 +861,23 @@ def _resolve_raw_url(u, base_url=None):
     raw = str(u or "").strip()
     if not raw or raw.startswith("#"):
         return ""
+    try:
+        raw_sp = urlsplit(raw)
+    except ValueError:
+        return ""
+    if raw_sp.scheme:
+        if raw_sp.scheme.lower() not in ("http", "https"):
+            return ""
+        return raw
     if base_url:
         base_str = str(base_url).strip()
         if base_str.lower().startswith(("http://", "https://")):
-            try:
-                raw_sp = urlsplit(raw)
-            except ValueError:
-                return ""
-            if raw_sp.scheme and raw_sp.scheme.lower() not in ("http", "https"):
-                return ""
             try:
                 return urljoin(base_str, raw)
             except ValueError:
                 return ""
         else:
             synthetic_base = f"https://{_LOCAL_BASE_HOST}{base_str if base_str.startswith('/') else '/' + base_str}"
-            try:
-                raw_sp = urlsplit(raw)
-            except ValueError:
-                return ""
-            if raw_sp.scheme and raw_sp.scheme.lower() not in ("http", "https"):
-                return ""
             try:
                 joined = urljoin(synthetic_base, raw)
                 jsp = urlsplit(joined)
@@ -926,35 +922,58 @@ def _norm_graph_url(u, base_url=None):
     return path.rstrip("/") if path != "/" else "/"
 
 
+def _origin_to_base_url(origin):
+    scheme, netloc = origin
+    return f"{scheme}://{netloc}/"
+
+
 def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
     """Compute BFS click depth, orphan pages, PageRank equity (0-100), and link recommendations offline."""
     nodes = set()
     outbound = defaultdict(set)
     inbound = defaultdict(set)
     ordered = []
+    warnings = []
     explicit_root_raw = str(root_url or "").strip() if root_url else ""
     explicit_root_norm = _norm_graph_url(explicit_root_raw) if explicit_root_raw else ""
     explicit_root_origin = _url_origin(explicit_root_norm) if explicit_root_norm else None
-    internal_origins = {explicit_root_origin} if explicit_root_origin else set()
-    base_origin_url = explicit_root_raw if explicit_root_origin else None
-    if base_origin_url is None:
-        for p in pages:
-            cand = str(p.get("url") or "").strip()
-            if _url_origin(_norm_graph_url(cand)):
-                base_origin_url = cand
-                break
+
+    page_origin_counts = Counter()
+    for p in pages:
+        cand = str(p.get("url") or "").strip()
+        cand_orig = _url_origin(_norm_graph_url(cand))
+        if cand_orig:
+            page_origin_counts[cand_orig] += 1
+
+    if explicit_root_origin and explicit_root_origin in page_origin_counts:
+        primary_origin = explicit_root_origin
+    elif page_origin_counts:
+        primary_origin = min(page_origin_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        if explicit_root_origin and explicit_root_origin not in page_origin_counts:
+            warnings.append("root_url_origin_mismatch")
+    elif explicit_root_origin:
+        primary_origin = explicit_root_origin
+    else:
+        primary_origin = None
+
+    internal_origins = set(page_origin_counts)
+    if not internal_origins and explicit_root_origin:
+        internal_origins.add(explicit_root_origin)
+    base_origin_url = _origin_to_base_url(primary_origin) if primary_origin else None
+
     page_records = []
     for p in pages:
         raw_u = str(p["url"] or "").strip()
-        resolved_u = _resolve_raw_url(raw_u, base_url=base_origin_url) if (raw_u and not raw_u.lower().startswith(("http://", "https://"))) else raw_u
+        resolved_u = (
+            _resolve_raw_url(raw_u, base_url=base_origin_url)
+            if (raw_u and not raw_u.lower().startswith(("http://", "https://")))
+            else raw_u
+        )
         u = _norm_graph_url(resolved_u)
         if not u:
             continue
         orig = _url_origin(u)
-        if explicit_root_origin:
-            if orig is not None and orig != explicit_root_origin:
-                continue
-        elif orig:
+        if orig:
             internal_origins.add(orig)
         if u not in nodes:
             ordered.append(u)
@@ -965,8 +984,6 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
         t = _norm_graph_url(sm, base_url=base_for_sitemap)
         if t:
             orig = _url_origin(t)
-            if orig and not internal_origins and not explicit_root_origin:
-                internal_origins.add(orig)
             if not internal_origins or orig is None or orig in internal_origins:
                 nodes.add(t)
     for u, raw_u, links in page_records:
@@ -984,7 +1001,7 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
             inbound[t].add(src)
     if not nodes:
         raise ValueError("No valid page URLs provided")
-    seed = _norm_graph_url(root_url) if root_url else ""
+    seed = _norm_graph_url(explicit_root_raw, base_url=base_origin_url) if explicit_root_raw else ""
     if not seed or seed not in nodes:
         candidates = ordered or sorted(nodes)
         roots = [u for u in candidates if (urlsplit(u).path or "/") == "/"]
@@ -1058,7 +1075,7 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
                     "suggested_link_from": [h for h in hubs if h != u and u not in outbound.get(h, ())][:3],
                 }
             )
-    return {
+    result = {
         "ok": not orphans,
         "root_url": seed,
         "summary": {
@@ -1071,6 +1088,9 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
         "pages": rows,
         "recommendations": recs[:25],
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 _STOP = {
@@ -1216,7 +1236,7 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
             lifted_l = l_delta is not None and l_delta >= min_delta and (m_delta is None or m_delta >= 0.0)
             regressed_m = m_delta is not None and m_delta <= -min_delta
             regressed_l = l_delta is not None and l_delta <= -min_delta
-            if (lifted_m or lifted_l) and not (regressed_m or regressed_l) and (c_stable or strong):
+            if (lifted_m or lifted_l) and (c_stable or strong):
                 status = "VERIFIED_LIFT"
             elif (regressed_m or regressed_l) and (c_stable or strong):
                 status = "REGRESSED"

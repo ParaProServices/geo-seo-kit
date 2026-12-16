@@ -256,7 +256,7 @@ Cross-references exported Google Search Console queries against AI prompt consen
 }
 ```
 
-Compares baseline and post-fix multi-run brand-audit consensus offline to separate verified citation lift from stochastic run-to-run variance (`VERIFIED_LIFT`, `REGRESSED`, `MIXED`, `NOISY`, `UNCHANGED`).
+Compares baseline and post-fix multi-run brand-audit consensus offline to separate verified citation lift from stochastic run-to-run variance (`VERIFIED_LIFT`, `REGRESSED`, `MIXED`, `NOISY`, `UNCHANGED`, `INSUFFICIENT_DATA`; omitted metrics report `null` deltas).
 
 ### `aeo_prioritize_findings` · offline
 

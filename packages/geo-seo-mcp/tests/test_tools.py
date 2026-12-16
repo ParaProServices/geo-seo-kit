@@ -590,7 +590,7 @@ class Offline(unittest.TestCase):
         )
         self.assertTrue(price_res["ok"], price_res["drift_findings"])
 
-        # 7. Astra pre-push edge-case regressions:
+        # 7. Edge-case regressions:
         # 7a. relative link from directory URL preserves trailing slash (/docs/ + guide -> /docs/guide)
         dir_graph = call(
             "aeo_analyze_link_graph",
@@ -603,19 +603,22 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(dir_graph["orphans"], [])
         self.assertEqual(dir_graph["summary"]["total_nodes"], 2)
-        # 7b. explicit root_url locks internal origin (external page in pages excluded)
-        root_locked = call(
+        # 7b. root_url origin mismatch preserves pages and reports warning; external outbound link excluded
+        root_mismatch = call(
             "aeo_analyze_link_graph",
             {
-                "root_url": "https://a.invalid/",
+                "root_url": "https://www.a.invalid/",
                 "pages": [
-                    {"url": "https://a.invalid/", "links": ["https://b.invalid/"]},
-                    {"url": "https://b.invalid/"},
+                    {"url": "https://a.invalid/", "links": ["/about", "https://external.invalid/x"]},
+                    {"url": "https://a.invalid/about", "links": ["/contact"]},
+                    {"url": "https://a.invalid/contact"},
                 ],
             },
         )
-        self.assertEqual(root_locked["summary"]["total_nodes"], 1)
-        # 7c. path-only page URLs resolve relative links and reject protocol-relative externals
+        self.assertEqual(root_mismatch["summary"]["total_nodes"], 3)
+        self.assertEqual(root_mismatch["orphans"], [])
+        self.assertIn("root_url_origin_mismatch", root_mismatch.get("warnings", []))
+        # 7c. path-only page URLs resolve relative links, reject //external, and keep absolute sitemap orphans
         path_only_graph = call(
             "aeo_analyze_link_graph",
             {
@@ -628,6 +631,30 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(path_only_graph["summary"]["total_nodes"], 2)
         self.assertEqual(path_only_graph["orphans"], [])
+        path_only_sitemap = call(
+            "aeo_analyze_link_graph",
+            {
+                "pages": [{"url": "/", "links": ["/a"]}, {"url": "/a"}],
+                "sitemap_urls": ["https://a.invalid/b"],
+            },
+        )
+        self.assertEqual(path_only_sitemap["orphans"], ["https://a.invalid/b"])
+        # 7c2. relative root_url rebases onto graph origin and majority origin wins over first off-site page
+        rel_root_graph = call(
+            "aeo_analyze_link_graph",
+            {
+                "root_url": "/blog",
+                "pages": [
+                    {"url": "https://other.invalid/x"},
+                    {"url": "https://a.invalid/", "links": ["/blog"]},
+                    {"url": "https://a.invalid/blog", "links": ["/blog/post"]},
+                    {"url": "/blog/post"},
+                ],
+            },
+        )
+        self.assertEqual(rel_root_graph["root_url"], "https://a.invalid/blog")
+        depths = {r["url"]: r["click_depth"] for r in rel_root_graph["pages"]}
+        self.assertEqual(depths["https://a.invalid/blog/post"], 1)
         # 7d. exact prompt beats reordered words & never mixes distinct prompts
         exact_vs_reordered = call(
             "aeo_join_gsc_ai",
@@ -672,7 +699,7 @@ class Offline(unittest.TestCase):
             },
         )
         self.assertEqual(uni_match["summary"]["google_and_ai_aligned"], 1)
-        # 7g. validate() directly enforces exclusiveMinimum, minimum, and finite numbers
+        # 7g. validate() enforces bounds, rejects NaN, allows huge ints without OverflowError; regex overflow -> ValueError
         diff_schema = next(t["inputSchema"] for t in tools.catalogue() if t["name"] == "aeo_diff_brand_audits")
         prio_schema = next(t["inputSchema"] for t in tools.catalogue() if t["name"] == "aeo_prioritize_findings")
         with self.assertRaises(ValueError):
@@ -695,6 +722,31 @@ class Offline(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             tools.validate({"orphan_urls": ["/a"], "top_n": 0}, prio_schema)
+        huge_join = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "tea", "impressions": 10**400}],
+                "ai_prompts": [{"engine": "a", "prompt": "tea", "mention_rate_pct": 50.0}],
+            },
+        )
+        self.assertTrue(huge_join["ok"])
+        huge_prio = call("aeo_prioritize_findings", {"orphan_urls": ["/a"], "top_n": 10**400})
+        self.assertTrue(huge_prio["ok"])
+        with self.assertRaises(ValueError):
+            call("aeo_mine_gsc_queries", {"rows": [{"query": "a"}], "custom_regex": "a{4294967296}"})
+        # 7h. mention lift with link drop keeps VERIFIED_LIFT precedence
+        mention_lift_link_drop = call(
+            "aeo_diff_brand_audits",
+            {
+                "baseline_prompts": [
+                    {"prompt": "p", "engine": "e", "runs": 3, "mention_rate_pct": 20.0, "link_rate_pct": 80.0, "consistent_across_runs": True}
+                ],
+                "current_prompts": [
+                    {"prompt": "p", "engine": "e", "runs": 3, "mention_rate_pct": 80.0, "link_rate_pct": 20.0, "consistent_across_runs": True}
+                ],
+            },
+        )
+        self.assertEqual(mention_lift_link_drop["verdict"], "VERIFIED_LIFT")
 
     def test_md_parity_and_schema_audit_tools(self):
         html = (
