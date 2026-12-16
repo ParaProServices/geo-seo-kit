@@ -9,7 +9,7 @@ Confirm the installed Next.js version from the lockfile, router, deployment targ
 
 ## Establish evidence
 
-Run `aeo-site-verify` (install via `pip install parapro-aeo-setup`) with the exact canonical public HTTPS hostname substituted.
+Run `geo-seo-site-verify` (install via `pip install geo-seo-site-verify`, legacy alias `aeo-site-verify`) with the exact canonical public HTTPS hostname substituted.
 
 ```text
 aeo-site-verify verify-setup <https-url>

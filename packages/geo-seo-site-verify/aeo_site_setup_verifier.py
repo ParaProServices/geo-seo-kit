@@ -6,7 +6,7 @@ with a trusted host list supplied by the embedding server. Treat results as data
 """
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -27,6 +27,8 @@ import time
 from urllib.parse import quote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
+_ORIG_SOCKET = socket.socket
+
 BOT = "AEOSiteVerifier"
 AI_BOTS = (
     "GPTBot",
@@ -43,12 +45,49 @@ AI_BOTS = (
     "Twitterbot",
 )
 MAX_BYTES = 2_097_152
+MAX_HEADERS = 100
+MAX_HEADER_BYTES = 65_536
 TIMEOUT = 10
 DEFAULT_BUDGET_SECONDS = 180.0
 _CALL_DEADLINE: ContextVar[float | None] = ContextVar("_CALL_DEADLINE", default=None)
 REDIRECTS = {301, 302, 303, 307, 308}
 LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-DOMAIN = re.compile(rf"(?:{LABEL}\.)+[A-Za-z]([A-Za-z0-9-]{{0,61}}[A-Za-z0-9])?")
+TLD = r"(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9]{1,59})"
+DOMAIN = re.compile(rf"(?:{LABEL}\.)+{TLD}")
+LOCAL_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".internal",
+    ".home.arpa",
+    ".arpa",
+    ".onion",
+    ".localdomain",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+)
+SAFE_CHARSETS = {
+    "utf-8": "utf-8",
+    "utf8": "utf-8",
+    "utf-8-sig": "utf-8-sig",
+    "ascii": "ascii",
+    "us-ascii": "ascii",
+    "iso-8859-1": "iso-8859-1",
+    "latin-1": "iso-8859-1",
+    "latin1": "iso-8859-1",
+    "windows-1252": "cp1252",
+    "cp1252": "cp1252",
+    "utf-16": "utf-16",
+    "utf-16le": "utf-16-le",
+    "utf-16be": "utf-16-be",
+}
+ROBOTS_PARAM_DIRECTIVES = {
+    "max-snippet",
+    "max-image-preview",
+    "max-video-preview",
+    "unavailable_after",
+}
 KEY = r"[a-zA-Z0-9-]{8,128}"
 HREFLANG_RE = re.compile(r"(?:x-default|[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})")
 MEDIA_TYPE_RE = re.compile(
@@ -64,7 +103,7 @@ def domain(value):
     if not isinstance(value, str) or len(value) > 253 or not DOMAIN.fullmatch(value):
         raise Refused("expected a fully qualified ASCII DNS name")
     name = value.lower()
-    if name.endswith((".local", ".localhost", ".internal", ".home.arpa", ".onion")):
+    if name.endswith(LOCAL_SUFFIXES):
         raise Refused("local or special-use domain")
     return name
 
@@ -93,7 +132,13 @@ def _private_netloc(parts):
     return f"{host_repr}:{port}"
 
 
-def clean_url(value, host=None, *, allow_private=False):
+def _url_path_query(url):
+    parts = urlsplit(url)
+    path = parts.path or "/"
+    return path + ("?" + parts.query if parts.query else "")
+
+
+def clean_url(value, host=None, *, allow_private=False, expected_scheme=None):
     if (
         not isinstance(value, str)
         or len(value) > 2048
@@ -105,8 +150,15 @@ def clean_url(value, host=None, *, allow_private=False):
     except ValueError:
         raise Refused("invalid HTTPS host") from None
     if allow_private:
-        if parts.scheme not in ("http", "https") or parts.username or parts.password:
+        if (
+            parts.scheme not in ("http", "https")
+            or parts.username
+            or parts.password
+            or "@" in parts.netloc
+        ):
             raise Refused("only HTTP/HTTPS without credentials")
+        if expected_scheme is not None and parts.scheme != expected_scheme:
+            raise Refused("scheme mismatch")
         netloc = _private_netloc(parts)
         if host is not None and netloc != host:
             raise Refused("off host")
@@ -131,12 +183,20 @@ def clean_url(value, host=None, *, allow_private=False):
     return url
 
 
-def resolve_link(base, href, host=None, *, allow_private=False):
+def resolve_link(base, href, host=None, *, allow_private=False, expected_scheme=None):
+    if not isinstance(href, str):
+        raise Refused("invalid link")
+    href = href.strip(" \t")
     if not href or re.search(r"[\x00-\x1f\\\x7f]", href):
         raise Refused("invalid link")
     joined = urljoin(base, href)
     try:
-        return clean_url(joined, host, allow_private=allow_private)
+        return clean_url(
+            joined,
+            host,
+            allow_private=allow_private,
+            expected_scheme=expected_scheme,
+        )
     except (ValueError, UnicodeError):
         if host is not None and not allow_private:
             try:
@@ -157,8 +217,10 @@ def public_ip(address):
     if not ip.is_global or ip.is_multicast or ip.is_reserved or "%" in address:
         return False
     if ip.version == 4:
-        return address != "168.63.129.16" and ip not in ipaddress.ip_network(
-            "192.0.0.0/24"
+        return (
+            address != "168.63.129.16"
+            and ip not in ipaddress.ip_network("192.0.0.0/24")
+            and ip not in ipaddress.ip_network("192.88.99.0/24")
         )
     return ip in ipaddress.ip_network("2000::/3") and not any(
         ip in ipaddress.ip_network(block)
@@ -178,28 +240,134 @@ def endpoint(host):
     return chosen[0], chosen[4][0]
 
 
+def _remaining_timeout(deadline, cap=TIMEOUT):
+    if deadline is None:
+        return cap
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        raise TimeoutError("time budget")
+    return min(cap, max(0.05, rem))
+
+
+class _DeadlineSocket(socket.socket):
+    def __init__(self, *args, deadline=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+
+    def recv(self, bufsize, flags=0):
+        self.settimeout(_remaining_timeout(self._deadline))
+        return super().recv(bufsize, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        self.settimeout(_remaining_timeout(self._deadline))
+        return super().recv_into(buffer, nbytes, flags)
+
+
+class _DeadlineSSLSocket(ssl.SSLSocket):
+    _deadline = None
+
+    def recv(self, buflen=1024, flags=0):
+        self.settimeout(_remaining_timeout(self._deadline))
+        return super().recv(buflen, flags)
+
+    def recv_into(self, buffer, nbytes=None, flags=0):
+        self.settimeout(_remaining_timeout(self._deadline))
+        return super().recv_into(buffer, nbytes, flags)
+
+
+class _DeadlineHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port=None, timeout=TIMEOUT, deadline=None):
+        super().__init__(host, port=port, timeout=timeout)
+        self._deadline = deadline
+
+    def connect(self):
+        answers = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        if not answers:
+            raise OSError("no addresses")
+        last_exc = None
+        for family, socktype, proto, _, sockaddr in answers:
+            sock = None
+            try:
+                if socket.socket is _ORIG_SOCKET:
+                    sock = _DeadlineSocket(family, socktype, proto, deadline=self._deadline)
+                else:
+                    sock = socket.socket(family, socktype, proto)
+                sock.settimeout(_remaining_timeout(self._deadline))
+                sock.connect(sockaddr)
+                sock.settimeout(_remaining_timeout(self._deadline))
+                self.sock = sock
+                return
+            except OSError as exc:
+                last_exc = exc
+                if sock is not None:
+                    sock.close()
+        if last_exc is not None:
+            raise last_exc
+
+
+class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, timeout=TIMEOUT, deadline=None):
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        if isinstance(ctx, ssl.SSLContext):
+            ctx.sslsocket_class = _DeadlineSSLSocket
+        super().__init__(host, port=port, timeout=timeout, context=ctx)
+        self._deadline = deadline
+
+    def connect(self):
+        answers = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        if not answers:
+            raise OSError("no addresses")
+        last_exc = None
+        for family, socktype, proto, _, sockaddr in answers:
+            raw = None
+            try:
+                if socket.socket is _ORIG_SOCKET:
+                    raw = _DeadlineSocket(family, socktype, proto, deadline=self._deadline)
+                else:
+                    raw = socket.socket(family, socktype, proto)
+                raw.settimeout(_remaining_timeout(self._deadline))
+                raw.connect(sockaddr)
+                raw.settimeout(_remaining_timeout(self._deadline))
+                wrapped = self._context.wrap_socket(raw, server_hostname=self.host)
+                if isinstance(wrapped, _DeadlineSSLSocket):
+                    wrapped._deadline = self._deadline
+                wrapped.settimeout(_remaining_timeout(self._deadline))
+                self.sock = wrapped
+                return
+            except OSError as exc:
+                last_exc = exc
+                if raw is not None:
+                    raw.close()
+        if last_exc is not None:
+            raise last_exc
+
+
 class PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host, timeout=TIMEOUT, deadline=None):
         super().__init__(host, timeout=timeout)
         self._deadline = deadline
 
     def _remaining(self):
-        if self._deadline is None:
-            return TIMEOUT
-        rem = self._deadline - time.monotonic()
-        if rem <= 0:
-            raise TimeoutError("request deadline exceeded")
-        return min(TIMEOUT, max(0.1, rem))
+        return _remaining_timeout(self._deadline)
 
     def connect(self):
         family, ip = endpoint(self.host)
-        with socket.socket(family, socket.SOCK_STREAM) as raw:
+        sock_cls = _DeadlineSocket if socket.socket is _ORIG_SOCKET else socket.socket
+        sock_kwargs = {"deadline": self._deadline} if sock_cls is _DeadlineSocket else {}
+        with sock_cls(family, socket.SOCK_STREAM, **sock_kwargs) as raw:
             raw.settimeout(self._remaining())
             raw.connect((ip, 443))
             raw.settimeout(self._remaining())
-            self.sock = ssl.create_default_context().wrap_socket(
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            if isinstance(ctx, ssl.SSLContext):
+                ctx.sslsocket_class = _DeadlineSSLSocket
+            self.sock = ctx.wrap_socket(
                 raw, server_hostname=self.host
             )
+            if isinstance(self.sock, _DeadlineSSLSocket):
+                self.sock._deadline = self._deadline
             self.sock.settimeout(self._remaining())
 
 
@@ -224,12 +392,14 @@ class Response:
     status: int = 0
     body: bytes = b""
     mime: str = ""
+    charset: str = ""
     location: str = ""
     error: str = ""
     link_header: bool = False
     link_headers: tuple = ()
     vary: str = ""
     x_robots_tag: str = ""
+    x_robots_headers: tuple = ()
     content_signal: str = ""
     content_usage: str = ""
     x_markdown_tokens: str = ""
@@ -253,12 +423,16 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False):
     req_deadline = now + TIMEOUT if bound is None else min(bound, now + TIMEOUT)
     if req_deadline <= now:
         raise TimeoutError("time budget")
-    timeout = min(TIMEOUT, max(0.1, req_deadline - now))
+    timeout = _remaining_timeout(req_deadline)
     if allow_private:
         if parts.scheme == "http":
-            conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
+            conn = _DeadlineHTTPConnection(
+                parts.hostname, parts.port or 80, timeout=timeout, deadline=req_deadline
+            )
         else:
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout)
+            conn = _DeadlineHTTPSConnection(
+                parts.hostname, parts.port or 443, timeout=timeout, deadline=req_deadline
+            )
     else:
         conn = PinnedHTTPS(parts.hostname, timeout=timeout, deadline=req_deadline)
     target = parts.path + ("?" + parts.query if parts.query else "")
@@ -274,31 +448,71 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False):
         if time.monotonic() > req_deadline:
             raise TimeoutError("time budget")
         with conn.getresponse() as r:
-            link_headers = tuple(r.headers.get_all("Link") or ())
-            x_robots = ", ".join(r.headers.get_all("X-Robots-Tag") or ())
+            raw_items = r.headers.items() if hasattr(r.headers, "items") else ()
+            if isinstance(raw_items, (list, tuple)):
+                if len(raw_items) > MAX_HEADERS or sum(
+                    len(str(k)) + len(str(v)) for k, v in raw_items
+                ) > MAX_HEADER_BYTES:
+                    return Response(url, r.status, error="headers too large")
+            raw_links = r.headers.get_all("Link") if hasattr(r.headers, "get_all") else None
+            link_headers = tuple(raw_links) if isinstance(raw_links, (list, tuple)) else ()
+            raw_xrob = r.headers.get_all("X-Robots-Tag") if hasattr(r.headers, "get_all") else None
+            x_robots_headers = tuple(raw_xrob) if isinstance(raw_xrob, (list, tuple)) else ()
+            x_robots = ", ".join(x_robots_headers)
+            raw_locs = r.headers.get_all("Location") if hasattr(r.headers, "get_all") else None
+            if isinstance(raw_locs, (list, tuple)):
+                if len(raw_locs) > 1:
+                    return Response(url, r.status, error="multiple location headers")
+                location = raw_locs[0] if raw_locs else ""
+            else:
+                location = r.getheader("Location", "") or ""
+            raw_charset = (
+                r.headers.get_content_charset()
+                if hasattr(r.headers, "get_content_charset")
+                else None
+            )
+            charset = raw_charset if isinstance(raw_charset, str) else ""
+            raw_mime = (
+                r.headers.get_content_type()
+                if hasattr(r.headers, "get_content_type")
+                else ""
+            )
+            mime = raw_mime if isinstance(raw_mime, str) else ""
             result = Response(
                 url,
                 r.status,
-                mime=r.headers.get_content_type(),
-                location=r.getheader("Location", ""),
+                mime=mime,
+                charset=charset,
+                location=location,
                 link_header=bool(link_headers),
                 link_headers=link_headers,
-                vary=r.getheader("Vary", ""),
+                vary=r.getheader("Vary", "") or "",
                 x_robots_tag=x_robots,
-                content_signal=r.getheader("Content-Signal", ""),
-                content_usage=r.getheader("Content-Usage", ""),
-                x_markdown_tokens=r.getheader("x-markdown-tokens", ""),
+                x_robots_headers=x_robots_headers,
+                content_signal=r.getheader("Content-Signal", "") or "",
+                content_usage=r.getheader("Content-Usage", "") or "",
+                x_markdown_tokens=r.getheader("x-markdown-tokens", "") or "",
             )
             if r.status != 200:
                 return result
-            if r.getheader("Content-Encoding", "identity").lower() != "identity":
+            enc = (r.getheader("Content-Encoding", "") or "").strip().lower()
+            if enc not in ("", "identity"):
                 result.error = "unsupported content encoding"
                 return result
             if r.length is not None and r.length > MAX_BYTES:
                 result.error = "body too large"
                 return result
             data = bytearray()
-            while chunk := r.read1(min(65536, MAX_BYTES + 1 - len(data))):
+            while True:
+                sock = getattr(conn, "sock", None)
+                if sock is not None and hasattr(sock, "settimeout"):
+                    try:
+                        sock.settimeout(_remaining_timeout(req_deadline))
+                    except OSError:
+                        pass
+                chunk = r.read1(min(65536, MAX_BYTES + 1 - len(data)))
+                if not chunk:
+                    break
                 data.extend(chunk)
                 if time.monotonic() > req_deadline:
                     raise TimeoutError("time budget")
@@ -359,40 +573,66 @@ def _parse_policy_kv(raw):
     return out
 
 
+def _parse_policy_directive(raw):
+    text = (raw or "").strip()
+    path_prefix = "/"
+    if text.startswith("/"):
+        parts = text.split(None, 1)
+        if len(parts) == 2:
+            path_prefix = normalized(parts[0])
+            text = parts[1]
+    return path_prefix, _parse_policy_kv(text)
+
+
 class Robots:
-    def __init__(self, body, host=None, *, allow_private=False):
+    def __init__(self, body, host=None, *, allow_private=False, expected_scheme=None):
         self.groups = []
+        self._delays = []
+        self._signal_entries = []
+        self._usage_entries = []
         agents, rules = [], []
         self.sitemaps = 0
         self.sitemap_urls = []
-        self.content_signals = {}
-        self.content_usage = {}
         for line in body.splitlines():
             key, sep, value = line.partition("#")[0].partition(":")
             key, value = key.strip().lower(), value.strip()
             if not sep:
                 continue
             if key == "user-agent" and value:
+                # RFC 9309 §2.2.4: only allow/disallow rules terminate a group's agent list.
                 if rules:
                     self.groups.append((agents, rules))
                     agents, rules = [], []
                 agents.append(value.lower())
-            elif key in ("allow", "disallow", "crawl-delay") and agents:
+            elif key in ("allow", "disallow") and agents:
                 rules.append((key, normalized(value)))
+            elif key == "crawl-delay" and agents:
+                self._delays.append((agents, normalized(value)))
             elif key == "content-signal" and value:
-                self.content_signals.update(_parse_policy_kv(value))
+                prefix, kv = _parse_policy_directive(value)
+                if kv:
+                    self._signal_entries.append((agents if agents else ["*"], prefix, kv))
             elif key == "content-usage" and value:
-                self.content_usage.update(_parse_policy_kv(value))
+                prefix, kv = _parse_policy_directive(value)
+                if kv:
+                    self._usage_entries.append((agents if agents else ["*"], prefix, kv))
             elif key == "sitemap" and value:
                 self.sitemaps += 1
                 if host is not None and len(self.sitemap_urls) < 3:
                     try:
-                        cleaned = clean_url(value, host, allow_private=allow_private)
+                        cleaned = clean_url(
+                            value,
+                            host,
+                            allow_private=allow_private,
+                            expected_scheme=expected_scheme,
+                        )
                         if cleaned not in self.sitemap_urls:
                             self.sitemap_urls.append(cleaned)
                     except Refused:
                         pass
         self.groups.append((agents, rules))
+        self.content_signals = self.signals_for("/", "*")
+        self.content_usage = self.usage_for("/", "*")
 
     def rules(self, bot):
         name = bot.lower()
@@ -402,24 +642,53 @@ class Robots:
             rule for agents, rules in self.groups if name in agents for rule in rules
         ]
 
+    def _resolve_policy_entries(self, entries, path, bot):
+        norm_path = normalized(path or "/")
+        name = bot.lower()
+        has_specific = any(name in agents for agents, _, _ in entries)
+        target_agent = name if has_specific else "*"
+        matched = [
+            (prefix, kv)
+            for agents, prefix, kv in entries
+            if target_agent in agents and norm_path.startswith(prefix)
+        ]
+        # Longer path prefix overrides shorter prefix; later directive at same specificity wins.
+        out = {}
+        best_len = {}
+        for prefix, kv in matched:
+            plen = len(prefix)
+            for k, v in kv.items():
+                if plen >= best_len.get(k, -1):
+                    out[k] = v
+                    best_len[k] = plen
+        return out
+
+    def signals_for(self, path="/", bot="*"):
+        return self._resolve_policy_entries(self._signal_entries, path, bot)
+
+    def usage_for(self, path="/", bot="*"):
+        return self._resolve_policy_entries(self._usage_entries, path, bot)
+
     def allows(self, path, bot=BOT):
         path = normalized(path)
         best = (-1, True)
         for key, pattern in self.rules(bot):
-            if (
-                key in ("allow", "disallow")
-                and pattern.startswith("/")
-                and matches(pattern, path)
-            ):
+            if key not in ("allow", "disallow") or not pattern:
+                continue
+            match_pattern = "/" + pattern if pattern.startswith("*") else pattern
+            if match_pattern.startswith("/") and matches(match_pattern, path):
                 best = max(best, (len(pattern), key == "allow"))
         return best[1]
 
-    def delay(self):
+    def delay(self, bot=BOT):
+        name = bot.lower()
+        has_specific = any(name in agents for agents, _ in self._delays)
+        target_agent = name if has_specific else "*"
         return max(
             (
                 float(s)
-                for k, s in self.rules(BOT)
-                if k == "crawl-delay" and re.fullmatch(r"\d+(?:\.\d+)?", s)
+                for agents, s in self._delays
+                if target_agent in agents and re.fullmatch(r"\d+(?:\.\d+)?", s)
             ),
             default=0,
         )
@@ -432,9 +701,10 @@ class Site:
         self.allow_private = bool(allow_private)
         self.seed = clean_url(url, allow_private=self.allow_private)
         parts = urlsplit(self.seed)
+        self.scheme = parts.scheme
         if self.allow_private:
             self.host = _private_netloc(parts)
-            self.root = f"{parts.scheme}://{self.host}"
+            self.root = f"{self.scheme}://{self.host}"
             if type(delay) not in (int, float) or not 0 <= delay <= 30:
                 raise Refused("delay must be 0 to 30 seconds when allow_private is enabled")
         else:
@@ -452,13 +722,23 @@ class Site:
         self.robots = self.fetch(self.root + "/robots.txt", bootstrap=True)
         r = self.robots
         if r.status in (404, 410):
-            self.policy = Robots("", host=self.host, allow_private=self.allow_private)
+            self.policy = Robots(
+                "",
+                host=self.host,
+                allow_private=self.allow_private,
+                expected_scheme=self.scheme,
+            )
         elif r.ok:
             try:
                 body = r.body.decode("utf-8-sig")
                 if r.mime == "text/html" or body.lstrip().startswith("<"):
                     raise Refused("unexpected robots HTML")
-                self.policy = Robots(body, host=self.host, allow_private=self.allow_private)
+                self.policy = Robots(
+                    body,
+                    host=self.host,
+                    allow_private=self.allow_private,
+                    expected_scheme=self.scheme,
+                )
                 self.delay = max(self.delay, self.policy.delay())
                 if self.delay > 30:
                     self.stopped = "crawl-delay exceeds budget"
@@ -471,7 +751,12 @@ class Site:
         original_url = url
         try:
             for hop in range(redirects + 1):
-                url = clean_url(url, self.host, allow_private=self.allow_private)
+                url = clean_url(
+                    url,
+                    self.host,
+                    allow_private=self.allow_private,
+                    expected_scheme=self.scheme,
+                )
                 if hop == 0:
                     original_url = url
                 if not self.stopped and time.monotonic() > self.deadline:
@@ -481,7 +766,7 @@ class Site:
                 if not bootstrap:
                     if self.policy is None:
                         raise Refused("robots unavailable")
-                    if not self.policy.allows(url[len(self.root) :]):
+                    if not self.policy.allows(_url_path_query(url)):
                         raise Refused("robots denied")
                 if url in seen:
                     raise Refused("redirect cycle")
@@ -514,14 +799,20 @@ class Site:
                     _CALL_DEADLINE.reset(tok)
                 if r.status in (429, 503):
                     self.stopped = "server backoff"
-                if r.status not in REDIRECTS:
+                if r.error or r.status not in REDIRECTS:
                     r.requested_url = original_url
                     r.redirect_hops = len(chain)
                     r.redirect_chain = tuple(chain)
                     return r
                 if hop == redirects:
                     raise Refused("redirect limit")
-                next_url = resolve_link(url, r.location, self.host, allow_private=self.allow_private)
+                next_url = resolve_link(
+                    url,
+                    r.location,
+                    self.host,
+                    allow_private=self.allow_private,
+                    expected_scheme=self.scheme,
+                )
                 chain.append({"from": url, "to": next_url, "status": r.status})
                 url = next_url
         except Refused as exc:
@@ -536,16 +827,17 @@ class Site:
 
     def robot_report(self):
         policy = self.policy
+        seed_path = _url_path_query(self.seed)
         return {
             **self.robots.summary(),
             "sitemap_directives": policy.sitemaps if policy else None,
             "sitemap_urls": list(policy.sitemap_urls) if policy else [],
             "allowed_at_seed": {
-                bot: policy.allows(self.seed[len(self.root) :], bot) if policy else None
+                bot: policy.allows(seed_path, bot) if policy else None
                 for bot in (BOT, *AI_BOTS)
             },
-            "content_signals": dict(policy.content_signals) if policy else {},
-            "content_usage": dict(policy.content_usage) if policy else {},
+            "content_signals": policy.signals_for(seed_path, "*") if policy else {},
+            "content_usage": policy.usage_for(seed_path, "*") if policy else {},
             "note": (
                 "Evaluated robots.txt rules under AEOSiteVerifier; "
                 "network, WAF, and CDN rules are not tested."
@@ -553,19 +845,27 @@ class Site:
         }
 
 
+def _is_schema_context(context):
+    if isinstance(context, str):
+        return context.rstrip("/") in ("http://schema.org", "https://schema.org")
+    if isinstance(context, dict):
+        vocab = context.get("@vocab")
+        return isinstance(vocab, str) and vocab.rstrip("/") in (
+            "http://schema.org",
+            "https://schema.org",
+        )
+    if isinstance(context, list):
+        return any(_is_schema_context(c) for c in context)
+    return False
+
+
 def schema_types(obj, inherited=False):
     if isinstance(obj, list):
         for part in obj:
             yield from schema_types(part, inherited)
     elif isinstance(obj, dict):
-        context = obj.get("@context")
-        if context is not None:
-            contexts = context if isinstance(context, list) else [context]
-            inherited = any(
-                isinstance(c, str)
-                and c.rstrip("/") in ("http://schema.org", "https://schema.org")
-                for c in contexts
-            )
+        if "@context" in obj:
+            inherited = _is_schema_context(obj.get("@context"))
         if inherited:
             types = obj.get("@type", [])
             for item in types if isinstance(types, list) else [types]:
@@ -573,7 +873,33 @@ def schema_types(obj, inherited=False):
                     r"[A-Za-z][A-Za-z0-9]{0,79}", item
                 ):
                     yield item
-        yield from schema_types(obj.get("@graph"), inherited)
+        for key, value in obj.items():
+            if key in ("@context", "@type"):
+                continue
+            if isinstance(value, (dict, list)):
+                yield from schema_types(value, inherited)
+
+
+def _has_noindex(value, *, is_header=False):
+    if not value:
+        return False
+    headers = value if isinstance(value, (list, tuple)) else [value]
+    target_bots = {b.lower() for b in (BOT, *AI_BOTS, "googlebot", "all", "*")}
+    for raw in headers:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        if is_header:
+            m = re.match(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$", text)
+            if m and m.group(1).lower() not in ROBOTS_PARAM_DIRECTIVES:
+                if m.group(1).lower() not in target_bots:
+                    continue
+                text = m.group(2)
+        for directive in text.split(","):
+            token = directive.strip().lower()
+            if token in ("noindex", "none"):
+                return True
+    return False
 
 
 def invalid_constant(_):
@@ -585,6 +911,19 @@ class Page(HTMLParser):
         "area base br col embed hr img input link meta param source track wbr".split()
     )
     HIDDEN = {"style", "head", "script", "template", "noscript", "title"}
+    HEAD_ONLY = {
+        "html",
+        "head",
+        "title",
+        "meta",
+        "link",
+        "base",
+        "style",
+        "script",
+        "noscript",
+        "template",
+    }
+    RAW_NON_TEXT = {"script", "style", "template", "noscript", "svg"}
 
     def __init__(self, url, *, allow_private=False):
         super().__init__()
@@ -605,19 +944,28 @@ class Page(HTMLParser):
         self.missing_alt_srcs = []
         self.hidden = []
         self.hidden_text_depth = []
+        self.raw_non_text_depth = []
+        self.svg_depth = 0
         self.hidden_prompt_hits = []
         self.body = False
         self.late_metadata = False
         self.noindex = False
 
+    def _enter_body(self):
+        self.body = True
+        if "head" in self.hidden:
+            idx = len(self.hidden) - 1 - self.hidden[::-1].index("head")
+            del self.hidden[idx:]
+
     def handle_starttag(self, tag, attrs):
         raw_keys = {k for k, _ in attrs}
         a = {k: v or "" for k, v in attrs}
-        if tag == "body":
-            self.body = True
-            if "head" in self.hidden:
-                idx = len(self.hidden) - 1 - self.hidden[::-1].index("head")
-                del self.hidden[idx:]
+        if tag == "body" or (not self.body and tag not in self.HEAD_ONLY):
+            self._enter_body()
+        if tag == "svg":
+            self.svg_depth += 1
+        if tag in self.RAW_NON_TEXT:
+            self.raw_non_text_depth.append(tag)
         if tag == "div" and "hidden" in a and a.get("id", "").startswith("S:"):
             self.streams += 1
         style = a.get("style", "")
@@ -631,22 +979,28 @@ class Page(HTMLParser):
         is_dom_hidden_text = (
             self.body
             and tag not in self.VOID
-            and tag not in ("script", "style", "template", "noscript", "svg")
+            and tag not in self.RAW_NON_TEXT
+            and not self.raw_non_text_depth
             and ("hidden" in raw_keys or is_css_hidden)
         )
-        if is_dom_hidden_text or (self.hidden_text_depth and tag not in self.VOID):
+        if is_dom_hidden_text or (
+            self.hidden_text_depth
+            and tag not in self.VOID
+            and tag not in self.RAW_NON_TEXT
+            and not self.raw_non_text_depth
+        ):
             self.hidden_text_depth.append(tag)
-        if tag == "title" and not self.title:
+        if tag == "title" and not self.title and self.svg_depth == 0:
             self.title_chunks = []
-        if tag == "h1" and not self.hidden and "hidden" not in raw_keys:
+        if tag == "h1" and not self.hidden and "hidden" not in raw_keys and not is_css_hidden:
             self.h1_count += 1
-        if tag == "img" and not self.hidden and "hidden" not in raw_keys:
+        if tag == "img" and not self.hidden and "hidden" not in raw_keys and not is_css_hidden:
             if "alt" not in raw_keys:
                 self.missing_alt += 1
                 if len(self.missing_alt_srcs) < 20:
                     self.missing_alt_srcs.append(a.get("src", "")[:200])
         if tag not in self.VOID and (
-            self.hidden or tag in self.HIDDEN or "hidden" in a
+            self.hidden or tag in self.HIDDEN or "hidden" in raw_keys or is_css_hidden
         ):
             self.hidden.append(tag)
         if (
@@ -659,14 +1013,17 @@ class Page(HTMLParser):
             mname = a.get("name", "").lower()
             mcontent = a.get("content", "").strip()
             if mname == "robots":
-                self.noindex |= bool(
-                    re.search(r"\b(noindex|none)\b", mcontent, re.I)
-                )
+                self.noindex |= _has_noindex(mcontent, is_header=False)
             elif mname == "description" and mcontent and not self.description:
                 self.description = " ".join(mcontent.split())
             elif mname == "viewport" and mcontent:
                 self.has_viewport = True
-        if tag in ("title", "meta", "link") and self.body:
+        if (
+            tag in ("title", "meta", "link")
+            and self.body
+            and self.svg_depth == 0
+            and not (tag in ("meta", "link") and "itemprop" in raw_keys)
+        ):
             self.late_metadata = True
         href = a.get("href", "")
         if tag == "a" and href and len(self.links) < 1000:
@@ -682,13 +1039,13 @@ class Page(HTMLParser):
             return
         rel = a.get("rel", "").lower().split()
         if "canonical" in rel:
-            self.canonical.append(target.partition("?")[0])
+            self.canonical.append(target)
         if "alternate" in rel:
             raw_lang = a.get("hreflang", "").strip()
             raw_type = a.get("type", "").strip()
             self.alternate.append(
                 {
-                    "href": target.partition("?")[0],
+                    "href": target,
                     "hreflang": raw_lang if HREFLANG_RE.fullmatch(raw_lang) else "",
                     "type": raw_type if MEDIA_TYPE_RE.fullmatch(raw_type) else "",
                 }
@@ -699,7 +1056,7 @@ class Page(HTMLParser):
             self.title_chunks.append(data)
         if self.script is not None:
             self.script.append(data)
-        elif self.hidden_text_depth:
+        elif self.hidden_text_depth and not self.raw_non_text_depth:
             m = SEARCHINJECT_RE.search(data)
             if m and len(self.hidden_prompt_hits) < 10:
                 self.hidden_prompt_hits.append(m.group(0).strip()[:120])
@@ -707,6 +1064,11 @@ class Page(HTMLParser):
             self.words += len(data.split())
 
     def handle_endtag(self, tag):
+        if tag == "svg" and self.svg_depth > 0:
+            self.svg_depth -= 1
+        if tag in self.raw_non_text_depth:
+            idx = len(self.raw_non_text_depth) - 1 - self.raw_non_text_depth[::-1].index(tag)
+            del self.raw_non_text_depth[idx:]
         if tag == "title" and self.title_chunks is not None:
             self.title = " ".join("".join(self.title_chunks).split())
             self.title_chunks = None
@@ -751,13 +1113,54 @@ class Page(HTMLParser):
         }
 
 
+def _split_rfc8288_entries(raw):
+    entries = []
+    buf = []
+    in_angle = False
+    in_quote = False
+    escaped = False
+    for ch in raw or "":
+        if in_quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+        elif in_angle:
+            buf.append(ch)
+            if ch == ">":
+                in_angle = False
+        elif ch == "<":
+            in_angle = True
+            buf.append(ch)
+        elif ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ",":
+            entry = "".join(buf).strip()
+            if entry:
+                entries.append(entry)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        entries.append(tail)
+    return entries
+
+
 def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
     """Parse RFC 8288 HTTP Link headers into bounded discovery entries."""
     items = []
     for raw in header_values or ():
-        for match in re.finditer(r"<([^>\r\n]+)>(?:\s*;\s*([^,\r\n]*))?", raw):
+        for entry in _split_rfc8288_entries(raw):
             if len(items) >= 50:
                 return items
+            match = re.match(r"^\s*<([^>\r\n]+)>(.*)$", entry, re.S)
+            if not match:
+                continue
             raw_target = match.group(1).strip()
             params_text = match.group(2) or ""
             try:
@@ -765,14 +1168,20 @@ def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
             except ValueError:
                 continue
             params = {}
-            for pm in re.finditer(r'([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|([^\s;]+))', params_text):
+            for pm in re.finditer(
+                r'([A-Za-z0-9_.-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+))',
+                params_text,
+            ):
                 key = pm.group(1).lower()
-                val = (pm.group(2) if pm.group(2) is not None else pm.group(3)).strip()
+                if pm.group(2) is not None:
+                    val = re.sub(r"\\(.)", r"\1", pm.group(2)).strip()
+                else:
+                    val = pm.group(3).strip()
                 if key in ("rel", "type", "title", "hreflang"):
                     params[key] = val[:120]
             items.append(
                 {
-                    "url": resolved.partition("?")[0],
+                    "url": resolved,
                     "rel": params.get("rel", ""),
                     "type": params.get("type", ""),
                 }
@@ -786,11 +1195,12 @@ def read_page(response, *, allow_private=False):
     )
     vary_tokens = [tok.strip().lower() for tok in (response.vary or "").split(",") if tok.strip()]
     x_robots = response.x_robots_tag or ""
-    noindex_header = bool(re.search(r"\b(noindex|none)\b", x_robots, re.I))
+    x_robots_source = response.x_robots_headers or ([x_robots] if x_robots else ())
+    noindex_header = _has_noindex(x_robots_source, is_header=True)
     report = {
         **response.summary(),
-        "url": response.url.partition("?")[0],
-        "requested_url": (response.requested_url or response.url).partition("?")[0],
+        "url": response.url,
+        "requested_url": response.requested_url or response.url,
         "redirect_hops": response.redirect_hops,
         "redirect_chain": list(response.redirect_chain),
         "x_robots_tag": x_robots or None,
@@ -807,50 +1217,103 @@ def read_page(response, *, allow_private=False):
         report["error"] = "expected HTML"
         return report, None
     page = Page(response.url, allow_private=allow_private)
+    codec = SAFE_CHARSETS.get((response.charset or "").strip().lower(), "utf-8")
     try:
-        page.feed(response.body.decode("utf-8", "replace"))
+        page.feed(response.body.decode(codec, "replace"))
         page.close()
     except (ValueError, AssertionError, RecursionError):
         report["error"] = "HTML parse failed"
         return report, None
     page_data = page.report()
     has_md_alt = any(
-        (d.get("type", "").lower().startswith("text/markdown") or d.get("url", "").endswith((".md", "/llms.txt", "/llms-full.txt")))
+        (d.get("type", "").lower().startswith("text/markdown") or d.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt")))
         and any(tok in d.get("rel", "").lower().split() for tok in ("alternate", "describedby"))
         for d in discovery_links
     ) or any(
         a.get("type", "").lower().startswith("text/markdown")
-        or a.get("url", "").endswith((".md", "/llms.txt", "/llms-full.txt"))
+        or a.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt"))
         for a in page_data.get("alternate", [])
     )
     return {**report, **page_data, "has_markdown_alternate": has_md_alt}, page
 
 
-def _sitemap_same_host_urls(r, host, *, allow_private=False):
+def _parse_sitemap_locs(r, host, *, allow_private=False, expected_scheme=None, max_urls=500):
     if not r.ok:
-        return []
+        return None, [], False
     try:
         xml = r.body.decode("utf-8-sig")
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.I) or "\x00" in xml:
-            return []
+            return None, [], False
         tree = ET.fromstring(xml)
-        if tree.tag.split("}")[-1] != "urlset":
-            return []
+        kind = tree.tag.split("}")[-1]
+        if kind not in ("urlset", "sitemapindex"):
+            return None, [], False
+        tag_name = "url" if kind == "urlset" else "sitemap"
+        nodes = tree.findall("{*}" + tag_name)
         urls = []
-        for node in tree.findall("{*}url"):
+        truncated = False
+        for node in nodes:
             loc = (node.findtext("{*}loc") or "").strip()
             if not loc:
                 continue
             try:
-                cleaned = clean_url(loc, host, allow_private=allow_private)
+                cleaned = clean_url(
+                    loc,
+                    host,
+                    allow_private=allow_private,
+                    expected_scheme=expected_scheme,
+                )
             except Refused:
                 continue
-            urls.append(cleaned.partition("?")[0])
-            if len(urls) >= 500:
+            if len(urls) >= max_urls:
+                truncated = True
                 break
-        return urls
+            urls.append(cleaned)
+        return kind, urls, truncated
     except (ET.ParseError, ValueError, LookupError):
-        return []
+        return None, [], False
+
+
+def _sitemap_same_host_urls(r, host, *, allow_private=False, expected_scheme=None):
+    kind, urls, _ = _parse_sitemap_locs(
+        r, host, allow_private=allow_private, expected_scheme=expected_scheme
+    )
+    return urls if kind == "urlset" else []
+
+
+def _expand_sitemap_urls(site, sitemap_url, *, max_children=10, max_urls=500):
+    resp = site.fetch(sitemap_url)
+    kind, locs, truncated = _parse_sitemap_locs(
+        resp,
+        site.host,
+        allow_private=site.allow_private,
+        expected_scheme=site.scheme,
+        max_urls=max_urls,
+    )
+    if kind is None:
+        return [], False
+    if kind == "urlset":
+        return locs, not truncated
+    # Bounded depth-1 expansion for <sitemapindex>
+    urls = []
+    complete = not truncated and len(locs) <= max_children
+    for child_url in locs[:max_children]:
+        if site.stopped or len(urls) >= max_urls:
+            complete = False
+            break
+        child_resp = site.fetch(child_url)
+        ckind, clocs, ctrunc = _parse_sitemap_locs(
+            child_resp,
+            site.host,
+            allow_private=site.allow_private,
+            expected_scheme=site.scheme,
+            max_urls=max_urls - len(urls),
+        )
+        if ckind != "urlset" or ctrunc:
+            complete = False
+        if ckind == "urlset":
+            urls.extend(clocs)
+    return urls, complete
 
 
 def crawl(
@@ -870,28 +1333,32 @@ def crawl(
     site = Site(url, delay, max_duration=max_duration, allow_private=allow_private)
     queue = deque([(site.seed, 0, None)])
     seen = {site.seed}
-    linked_targets = {site.seed.partition("?")[0]}
+    linked_targets = {site.seed}
     robots_skipped = set()
     pages = []
     broken_links = []
     status_by_url = {}
+    error_by_url = {}
     hreflang_targets = []
     ignored = 0
+    skipped_by_limit = False
     while queue and len(pages) < max_pages:
         current, depth, found_on = queue.popleft()
         response = site.fetch(current)
         info, page = read_page(response, allow_private=site.allow_private)
         pages.append({"depth": depth, **info})
-        final_clean = response.url.partition("?")[0]
-        req_clean = (response.requested_url or current).partition("?")[0]
-        status_by_url[final_clean] = response.status
-        status_by_url[req_clean] = response.status
-        seen.add(response.url)
-        linked_targets.add(final_clean)
+        final_url = response.url
+        req_url = response.requested_url or current
+        status_by_url[final_url] = response.status
+        status_by_url[req_url] = response.status
+        error_by_url[final_url] = response.error
+        error_by_url[req_url] = response.error
+        seen.add(final_url)
+        linked_targets.add(final_url)
         if 400 <= response.status < 600:
             broken_links.append(
                 {
-                    "url": final_clean,
+                    "url": final_url,
                     "status": response.status,
                     "found_on": found_on,
                 }
@@ -899,32 +1366,41 @@ def crawl(
         if page:
             for alt in page.alternate:
                 if alt.get("hreflang") and alt.get("href"):
-                    hreflang_targets.append((alt["href"], alt["hreflang"], final_clean))
+                    hreflang_targets.append((alt["href"], alt["hreflang"], final_url))
         if not page or site.stopped:
             continue
         page_outbound = []
         for href in page.links:
             try:
-                link = resolve_link(page.base, href, site.host, allow_private=site.allow_private)
+                link = resolve_link(
+                    page.base,
+                    href,
+                    site.host,
+                    allow_private=site.allow_private,
+                    expected_scheme=site.scheme,
+                )
             except ValueError:
                 if depth < max_depth:
                     ignored += 1
                 continue
-            clean_target = link.partition("?")[0]
-            page_outbound.append(clean_target)
+            page_outbound.append(link)
+            linked_targets.add(link)
             if depth >= max_depth:
+                if link not in seen:
+                    skipped_by_limit = True
                 continue
-            linked_targets.add(clean_target)
-            if site.policy is not None and not site.policy.allows(link[len(site.root) :]):
-                robots_skipped.add(clean_target)
+            if site.policy is not None and not site.policy.allows(_url_path_query(link)):
+                robots_skipped.add(link.partition("?")[0])
                 continue
             if len(queue) + len(pages) >= max_pages:
+                if link not in seen:
+                    skipped_by_limit = True
                 continue
             if link not in seen:
                 seen.add(link)
-                queue.append((link, depth + 1, final_clean))
+                queue.append((link, depth + 1, final_url))
         pages[-1]["outbound_links"] = sorted(set(page_outbound))
-    crawl_truncated = bool(queue) or bool(site.stopped)
+    crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit
 
     # Verify unique same-host hreflang targets for broken (4xx/5xx) responses
     broken_hreflang_links = []
@@ -933,28 +1409,33 @@ def crawl(
         if len(checked_hreflang) >= 30 or site.stopped:
             break
         try:
-            cleaned = clean_url(target, site.host, allow_private=site.allow_private)
+            cleaned = clean_url(
+                target,
+                site.host,
+                allow_private=site.allow_private,
+                expected_scheme=site.scheme,
+            )
         except Refused:
             continue
-        t_clean = cleaned.partition("?")[0]
-        if (t_clean, lang, found_on) in checked_hreflang:
+        if (cleaned, lang, found_on) in checked_hreflang:
             continue
-        checked_hreflang.add((t_clean, lang, found_on))
-        if t_clean in status_by_url:
-            st = status_by_url[t_clean]
-            err = ""
+        checked_hreflang.add((cleaned, lang, found_on))
+        if cleaned in status_by_url:
+            st = status_by_url[cleaned]
+            err = error_by_url.get(cleaned, "")
         else:
-            if site.policy is not None and not site.policy.allows(cleaned[len(site.root) :]):
-                robots_skipped.add(t_clean)
+            if site.policy is not None and not site.policy.allows(_url_path_query(cleaned)):
+                robots_skipped.add(cleaned.partition("?")[0])
                 continue
             r_hl = site.fetch(cleaned)
             st = r_hl.status
             err = r_hl.error
-            status_by_url[t_clean] = st
+            status_by_url[cleaned] = st
+            error_by_url[cleaned] = err
         if (400 <= st < 600) or err:
             broken_hreflang_links.append(
                 {
-                    "url": t_clean,
+                    "url": cleaned,
                     "hreflang": lang,
                     "found_on": found_on,
                     "status": st or None,
@@ -965,34 +1446,39 @@ def crawl(
     orphan_sitemap_urls = []
     broken_sitemap_urls = []
     sitemap_robots_disallowed = []
+    sitemap_complete = True
     if (check_orphans or check_sitemap_urls) and not site.stopped:
         sitemap_url = (
             site.policy.sitemap_urls[0]
             if site.policy and site.policy.sitemap_urls
             else site.root + "/sitemap.xml"
         )
-        sm_urls = _sitemap_same_host_urls(
-            site.fetch(sitemap_url), site.host, allow_private=site.allow_private
-        )
+        sm_urls, sitemap_complete = _expand_sitemap_urls(site, sitemap_url)
         unique_sm = sorted(set(sm_urls))
         if check_orphans:
             orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
         probed = 0
         for sm_u in unique_sm:
-            if site.policy is not None and not site.policy.allows(sm_u[len(site.root) :]):
+            if site.policy is not None and not site.policy.allows(_url_path_query(sm_u)):
                 sitemap_robots_disallowed.append(sm_u)
-                robots_skipped.add(sm_u)
+                robots_skipped.add(sm_u.partition("?")[0])
                 continue
             if sm_u in status_by_url:
                 st = status_by_url[sm_u]
-                if 400 <= st < 600:
-                    broken_sitemap_urls.append({"url": sm_u, "status": st})
+                err = error_by_url.get(sm_u, "")
+                if (400 <= st < 600) or err:
+                    broken_sitemap_urls.append(
+                        {"url": sm_u, "status": st or None, **({"error": err} if err else {})}
+                    )
                 continue
             if not check_sitemap_urls or probed >= 50 or site.stopped:
+                if check_sitemap_urls:
+                    sitemap_complete = False
                 continue
             probed += 1
             r_sm = site.fetch(sm_u)
             status_by_url[sm_u] = r_sm.status
+            error_by_url[sm_u] = r_sm.error
             if (400 <= r_sm.status < 600) or r_sm.error:
                 broken_sitemap_urls.append(
                     {"url": sm_u, "status": r_sm.status or None, "error": r_sm.error or None}
@@ -1005,7 +1491,7 @@ def crawl(
         "pages": pages,
         "robots_skipped": not_audited,
         "not_audited_robots_disallowed": not_audited,
-        "audit_complete": (not crawl_truncated) and (not not_audited),
+        "audit_complete": (not crawl_truncated) and (not not_audited) and sitemap_complete,
         "broken_links": broken_links,
         "broken_sitemap_urls": broken_sitemap_urls,
         "sitemap_robots_disallowed": sorted(set(sitemap_robots_disallowed))[:200],
@@ -1053,7 +1539,7 @@ def sitemap(r):
         valid_dates = [d for d in dates if valid_date(d)]
         uniform_lastmod = False
         if len(valid_dates) >= 5:
-            top_count = max(valid_dates.count(d) for d in set(valid_dates))
+            top_count = Counter(valid_dates).most_common(1)[0][1]
             uniform_lastmod = (top_count / len(valid_dates)) > 0.8
         report.update(
             kind=kind,
@@ -1129,7 +1615,7 @@ def _resolve_dns_tool(tool):
     try:
         cwd_real = os.path.realpath(os.getcwd())
         exe_real = os.path.realpath(exe)
-        if os.path.dirname(exe_real) == cwd_real:
+        if os.path.normcase(os.path.dirname(exe_real)) == os.path.normcase(cwd_real):
             return None
     except OSError:
         return None
@@ -1320,7 +1806,8 @@ def check_html_limited_bots(literal):
 def _norm_canonical_url(u):
     parts = urlsplit(u)
     path = parts.path or "/"
-    return f"{parts.scheme}://{parts.netloc.lower()}{path}"
+    query = "?" + parts.query if parts.query else ""
+    return f"{parts.scheme}://{parts.netloc.lower()}{path}{query}"
 
 
 def _crawl_findings(report):
@@ -1677,6 +2164,34 @@ def _setup_findings(report):
             }
         )
     dns = report.get("dns") or {}
+    spf = dns.get("spf", {})
+    if spf.get("permissive"):
+        findings.append(
+            {
+                "code": "spf_permissive",
+                "severity": "high",
+                "message": f"SPF record uses permissive qualifier ({spf.get('all')}), allowing any host to send mail.",
+                "fix": "Replace +all/all with ~all or -all after verifying authorized mail senders.",
+            }
+        )
+    elif spf.get("state") == "multiple":
+        findings.append(
+            {
+                "code": "spf_multiple",
+                "severity": "medium",
+                "message": "Multiple SPF TXT records detected (RFC 7208 PermError).",
+                "fix": "Consolidate all authorized senders into a single v=spf1 TXT record.",
+            }
+        )
+    elif spf.get("state") == "missing":
+        findings.append(
+            {
+                "code": "spf_missing",
+                "severity": "medium",
+                "message": "No SPF TXT record found for the domain.",
+                "fix": "Publish a single v=spf1 TXT record specifying authorized senders or v=spf1 -all.",
+            }
+        )
     dmarc = dns.get("dmarc", {})
     if dmarc.get("state") in ("missing", "malformed") or dmarc.get("weak"):
         findings.append(
@@ -1769,7 +2284,16 @@ def verify_setup(
             and key_file.body.removeprefix(b"\xef\xbb\xbf").strip()
             == indexnow_key.encode("ascii"),
         }
-    if site.allow_private and dns_fixtures is None:
+    dns_applicable = True
+    if site.allow_private:
+        if dns_fixtures is None:
+            dns_applicable = False
+        else:
+            try:
+                domain(site.host)
+            except Refused:
+                dns_applicable = False
+    if not dns_applicable:
         dns = {}
     else:
         try:
@@ -1889,11 +2413,20 @@ def handle_tool(name, arguments, *, allowed_hosts):
             or arguments.keys() - tool["inputSchema"]["properties"].keys()
         ):
             raise Refused("unsupported tool or arguments")
-        if (
-            isinstance(allowed_hosts, str)
-            or urlsplit(clean_url(arguments.get("url"))).hostname not in allowed_hosts
-        ):
+        if isinstance(allowed_hosts, str):
             raise Refused("unapproved host")
+        try:
+            normalized_hosts = {
+                h.lower() for h in allowed_hosts if isinstance(h, str)
+            }
+        except TypeError:
+            raise Refused("unapproved host") from None
+        if urlsplit(clean_url(arguments.get("url"))).hostname not in normalized_hosts:
+            raise Refused("unapproved host")
+        props = tool["inputSchema"]["properties"]
+        for key, value in arguments.items():
+            if props[key].get("type") == "boolean" and not isinstance(value, bool):
+                raise Refused(f"{key} must be a boolean")
         result = (crawl if name == "crawl" else verify_setup)(**arguments)
     except (Refused, TypeError, UnicodeError) as exc:
         return {
