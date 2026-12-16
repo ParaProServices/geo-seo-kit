@@ -670,6 +670,56 @@ class Diagnostics(InstallerCase):
                 for stale in stale_cli:
                     self.assertNotIn(stale, combined, f"{argv} help still contains stale name {stale!r}")
 
+    def test_doctor_accepts_shipped_parapro_aeo_mcp_alias(self):
+        # Plain doctor accepts shipped parapro-aeo-mcp alias (bare and absolute path)
+        for label, make_cmd in (
+            ("bare", lambda _r: "parapro-aeo-mcp"),
+            ("abs", lambda r: str(r / "bin" / "parapro-aeo-mcp")),
+            ("abs-exe", lambda r: str(r / "Scripts" / "parapro-aeo-mcp.exe")),
+        ):
+            with self.subTest(kind=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cmd = make_cmd(root)
+                (root / ".mcp.json").write_text(
+                    json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": cmd, "args": []}}}),
+                    encoding="utf-8",
+                )
+                self.assertEqual(setup.doctor(root, None), 0)
+
+        # Explicit non-default --command must still reject the alias
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": "parapro-aeo-mcp", "args": []}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(setup.doctor(root, None, command="custom-mcp"), 1)
+
+        # Unrelated commands remain rejected
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".mcp.json").write_text(
+                json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": "other-mcp", "args": []}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(setup.doctor(root, None), 1)
+
+    def test_install_preserves_parapro_aeo_mcp_alias_and_writes_canonical_for_new(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mcp_path = root / ".mcp.json"
+            existing = {"mcpServers": {setup.SERVER: {"type": "stdio", "command": "parapro-aeo-mcp", "args": []}}}
+            mcp_path.write_text(json.dumps(existing), encoding="utf-8")
+            changes = list(setup.config_plan(root, ["claude"], False, setup.COMMAND))
+            self.assertEqual(len(changes), 1)
+            self.assertEqual(changes[0].after, changes[0].before)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changes = list(setup.config_plan(root, ["claude"], False, setup.COMMAND))
+            data = json.loads(changes[0].after.decode("utf-8"))
+            self.assertEqual(data["mcpServers"][setup.SERVER]["command"], "geo-seo-mcp")
+
 
 if __name__ == "__main__":
     unittest.main()
