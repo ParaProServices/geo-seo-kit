@@ -1,6 +1,7 @@
 """Tool catalogue and argument validation shared by both wire formats."""
 
 import hashlib
+import math
 import re
 
 from . import network
@@ -382,7 +383,7 @@ TOOLS = {
                     ),
                     "minItems": 1,
                 },
-                "min_delta_pct": {"type": "number"},
+                "min_delta_pct": {"type": "number", "exclusiveMinimum": 0},
             },
             "baseline_prompts",
             "current_prompts",
@@ -419,7 +420,7 @@ TOOLS = {
                         max_items=500,
                     ),
                     "zero_mention_prompts": array(string(1000), max_items=200),
-                    "top_n": {"type": "integer"},
+                    "top_n": {"type": "integer", "minimum": 1},
                 }
             ),
             "minProperties": 1,
@@ -517,6 +518,13 @@ def validate(value, schema, path="arguments"):
     )
     if type(value) not in allowed:
         raise ValueError(f"Invalid type for {path}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite number for {path}")
+        if "minimum" in schema and value < schema["minimum"]:
+            raise ValueError(f"Value below minimum for {path}")
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            raise ValueError(f"Value must exceed exclusiveMinimum for {path}")
     if isinstance(value, dict):
         if len(value) < schema.get("minProperties", 0):
             raise ValueError(f"Empty {path}")

@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from parapro_aeo_mcp import network
+from parapro_aeo_mcp import network, tools
 from parapro_aeo_mcp.tools import call, catalogue
 
 URL = "https://source.example.invalid/news"
@@ -444,6 +444,257 @@ class Offline(unittest.TestCase):
         self.assertTrue(prio_res["ok"])
         self.assertEqual(len(prio_res["top_actions"]), 3)
         self.assertEqual(prio_res["top_actions"][0]["code"], "robots_blocks_ai_crawler")
+
+    def test_analytics_correctness_regressions(self):
+        # 1a. diff_brand_audits rejects non-positive min_delta_pct (no VERIFIED_LIFT on 0 delta)
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_diff_brand_audits",
+                {
+                    "baseline_prompts": [{"prompt": "p", "engine": "e", "mention_rate_pct": 50.0}],
+                    "current_prompts": [{"prompt": "p", "engine": "e", "mention_rate_pct": 50.0}],
+                    "min_delta_pct": 0,
+                },
+            )
+        # 1b. disjoint prompts yield INSUFFICIENT_DATA, not UNCHANGED
+        disjoint = call(
+            "aeo_diff_brand_audits",
+            {
+                "baseline_prompts": [{"prompt": "A", "engine": "e", "mention_rate_pct": 100.0}],
+                "current_prompts": [{"prompt": "B", "engine": "e", "mention_rate_pct": 100.0}],
+            },
+        )
+        self.assertEqual(disjoint["verdict"], "INSUFFICIENT_DATA")
+        self.assertEqual(disjoint["summary"]["compared_prompts"], 0)
+        # 1c. omitted current mention_rate_pct must not default to 0.0 and report REGRESSED
+        missing_metric = call(
+            "aeo_diff_brand_audits",
+            {
+                "baseline_prompts": [{"prompt": "A", "engine": "e", "mention_rate_pct": 100.0}],
+                "current_prompts": [{"prompt": "A", "engine": "e"}],
+            },
+        )
+        self.assertNotEqual(missing_metric["verdict"], "REGRESSED")
+        self.assertEqual(missing_metric["verdict"], "INSUFFICIENT_DATA")
+        self.assertIsNone(missing_metric["prompt_diffs"][0]["mention_delta_pct"])
+
+        # 2a. join_gsc_ai must be order-independent across engines and not leak tied matches to ai_only
+        gsc = [{"query": "tea", "impressions": 42}]
+        ai_ab = [
+            {"engine": "a", "prompt": "tea", "mention_rate_pct": 0.0, "link_rate_pct": 0.0},
+            {"engine": "b", "prompt": "tea", "mention_rate_pct": 100.0, "link_rate_pct": 100.0},
+        ]
+        res_ab = call("aeo_join_gsc_ai", {"gsc_rows": gsc, "ai_prompts": ai_ab})
+        res_ba = call("aeo_join_gsc_ai", {"gsc_rows": gsc, "ai_prompts": list(reversed(ai_ab))})
+        self.assertEqual(res_ab["summary"], res_ba["summary"])
+        self.assertEqual(res_ab["summary"]["google_and_ai_aligned"], 1)
+        self.assertEqual(res_ab["summary"]["google_visible_ai_blindspots"], 0)
+        self.assertEqual(res_ab["summary"]["ai_only_not_in_gsc"], 0)
+        # 2b. "cat" must not match "education" via raw substring
+        sub_res = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "cat", "impressions": 10}],
+                "ai_prompts": [{"engine": "a", "prompt": "education", "mention_rate_pct": 100.0}],
+            },
+        )
+        self.assertEqual(sub_res["summary"]["google_and_ai_aligned"], 0)
+        self.assertEqual(sub_res["summary"]["google_visible_ai_blindspots"], 1)
+
+        # 3a. analyze_link_graph resolves relative links against page URL
+        rel_graph = call(
+            "aeo_analyze_link_graph",
+            {
+                "pages": [
+                    {"url": "https://a.invalid/", "links": ["/p"]},
+                    {"url": "https://a.invalid/p"},
+                ]
+            },
+        )
+        self.assertEqual(rel_graph["summary"]["total_nodes"], 2)
+        self.assertEqual(rel_graph["orphans"], [])
+        # 3b. external links excluded from internal graph equity
+        ext_graph = call(
+            "aeo_analyze_link_graph",
+            {"pages": [{"url": "https://a.invalid/", "links": ["https://b.invalid/"]}]},
+        )
+        self.assertEqual(ext_graph["summary"]["total_nodes"], 1)
+        self.assertEqual(ext_graph["summary"]["total_internal_edges"], 0)
+        # 3c. empty normalized pages + valid sitemap_urls must not raise IndexError
+        sm_graph = call(
+            "aeo_analyze_link_graph",
+            {"pages": [{"url": "#top"}], "sitemap_urls": ["/a"]},
+        )
+        self.assertEqual(sm_graph["root_url"], "/a")
+        self.assertEqual(sm_graph["summary"]["total_nodes"], 1)
+
+        # 4a. mine_gsc_queries wraps re.error as ValueError
+        with self.assertRaises(ValueError):
+            call("aeo_mine_gsc_queries", {"rows": [{"query": "hello"}], "custom_regex": "["})
+        # 4b. repeated whitespace still counts as 7-word long conversational query
+        long_res = call("aeo_mine_gsc_queries", {"rows": [{"query": "find  a b c d e f", "impressions": 10}]})
+        self.assertEqual(long_res["counts"]["long_conversational"], 1)
+
+        # 5a. analyze_bot_logs survives a malformed path URL without aborting the batch
+        bad_url_logs = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "path": "/ok"}),
+                    json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "path": "http://["}),
+                ]
+            },
+        )
+        self.assertEqual(bad_url_logs["parsed_lines"], 2)
+        self.assertEqual(bad_url_logs["ai_search_bot_hits"], 2)
+        # 5b. Accept: text/markdown;q=0 is observed (not missing) and not explicit markdown
+        q0_logs = call(
+            "aeo_analyze_bot_logs",
+            {"lines": [json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "accept": "text/markdown;q=0"})]},
+        )
+        self.assertEqual(q0_logs["accept_negotiation_summary"]["accept_header_observed_hits"], 1)
+        self.assertEqual(q0_logs["accept_negotiation_summary"]["missing_accept_requests"], 0)
+        self.assertEqual(q0_logs["accept_negotiation_summary"]["explicit_markdown_requests"], 0)
+        # 5c. fractional status 403.5 must not truncate to 403 and trigger silent block alert
+        frac_logs = call(
+            "aeo_analyze_bot_logs",
+            {"lines": [json.dumps({"user_agent": "ChatGPT-User/1.0", "status": 403.5, "path": "/"})]},
+        )
+        self.assertEqual(frac_logs["silent_block_alerts"], [])
+
+        # 6a. prioritize_findings rejects top_n < 1
+        with self.assertRaises(ValueError):
+            call("aeo_prioritize_findings", {"orphan_urls": ["/a", "/b", "/c"], "top_n": -1})
+        # 6b. duplicate site_findings keeps highest severity (critical over low)
+        dup_prio = call(
+            "aeo_prioritize_findings",
+            {
+                "site_findings": [
+                    {"code": "dup", "severity": "low", "url": "https://a.invalid/", "message": "low"},
+                    {"code": "dup", "severity": "critical", "url": "https://a.invalid/", "message": "crit"},
+                ],
+                "top_n": 3,
+            },
+        )
+        self.assertEqual(len(dup_prio["top_actions"]), 1)
+        self.assertEqual(dup_prio["top_actions"][0]["why_it_matters"], "crit")
+        self.assertGreaterEqual(dup_prio["top_actions"][0]["impact_score"], 95.0)
+        # 6c. decimal price equivalence ($9.5 == $9.50)
+        price_res = call(
+            "aeo_score_brand_audit",
+            {
+                "brand": "Acme",
+                "expected_prices": ["$9.5"],
+                "answers": [{"prompt": "price", "engine": "e", "answer": "Acme costs $9.50"}],
+            },
+        )
+        self.assertTrue(price_res["ok"], price_res["drift_findings"])
+
+        # 7. Astra pre-push edge-case regressions:
+        # 7a. relative link from directory URL preserves trailing slash (/docs/ + guide -> /docs/guide)
+        dir_graph = call(
+            "aeo_analyze_link_graph",
+            {
+                "pages": [
+                    {"url": "https://a.invalid/docs/", "links": ["guide"]},
+                    {"url": "https://a.invalid/docs/guide"},
+                ]
+            },
+        )
+        self.assertEqual(dir_graph["orphans"], [])
+        self.assertEqual(dir_graph["summary"]["total_nodes"], 2)
+        # 7b. explicit root_url locks internal origin (external page in pages excluded)
+        root_locked = call(
+            "aeo_analyze_link_graph",
+            {
+                "root_url": "https://a.invalid/",
+                "pages": [
+                    {"url": "https://a.invalid/", "links": ["https://b.invalid/"]},
+                    {"url": "https://b.invalid/"},
+                ],
+            },
+        )
+        self.assertEqual(root_locked["summary"]["total_nodes"], 1)
+        # 7c. path-only page URLs resolve relative links and reject protocol-relative externals
+        path_only_graph = call(
+            "aeo_analyze_link_graph",
+            {
+                "root_url": "https://a.invalid/",
+                "pages": [
+                    {"url": "/docs/index", "links": ["guide", "//b.invalid/foo"]},
+                    {"url": "/docs/guide"},
+                ],
+            },
+        )
+        self.assertEqual(path_only_graph["summary"]["total_nodes"], 2)
+        self.assertEqual(path_only_graph["orphans"], [])
+        # 7d. exact prompt beats reordered words & never mixes distinct prompts
+        exact_vs_reordered = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "red shoes", "impressions": 100}],
+                "ai_prompts": [
+                    {"engine": "a", "prompt": "red shoes", "mention_rate_pct": 0.0},
+                    {"engine": "b", "prompt": "shoes red", "mention_rate_pct": 100.0},
+                ],
+            },
+        )
+        self.assertEqual(exact_vs_reordered["summary"]["google_and_ai_aligned"], 0)
+        self.assertEqual(exact_vs_reordered["summary"]["google_visible_ai_blindspots"], 1)
+        # 7e. tiny positive average mention rate (0.1/3) stays aligned, not blindspot
+        tiny_pos = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "tea", "impressions": 10}],
+                "ai_prompts": [
+                    {"engine": "a", "prompt": "tea", "mention_rate_pct": 0.1},
+                    {"engine": "b", "prompt": "tea", "mention_rate_pct": 0.0},
+                    {"engine": "c", "prompt": "tea", "mention_rate_pct": 0.0},
+                ],
+            },
+        )
+        self.assertEqual(tiny_pos["summary"]["google_and_ai_aligned"], 1)
+        self.assertEqual(tiny_pos["summary"]["google_visible_ai_blindspots"], 0)
+        # 7f. Unicode-aware whole-token matching ("cat" != "catégorie"; Cyrillic matches)
+        uni_nonmatch = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "cat", "impressions": 10}],
+                "ai_prompts": [{"engine": "a", "prompt": "catégorie", "mention_rate_pct": 100.0}],
+            },
+        )
+        self.assertEqual(uni_nonmatch["summary"]["google_and_ai_aligned"], 0)
+        uni_match = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "чай", "impressions": 10}],
+                "ai_prompts": [{"engine": "a", "prompt": "купить чай", "mention_rate_pct": 100.0}],
+            },
+        )
+        self.assertEqual(uni_match["summary"]["google_and_ai_aligned"], 1)
+        # 7g. validate() directly enforces exclusiveMinimum, minimum, and finite numbers
+        diff_schema = next(t["inputSchema"] for t in tools.catalogue() if t["name"] == "aeo_diff_brand_audits")
+        prio_schema = next(t["inputSchema"] for t in tools.catalogue() if t["name"] == "aeo_prioritize_findings")
+        with self.assertRaises(ValueError):
+            tools.validate(
+                {
+                    "baseline_prompts": [{"prompt": "p", "engine": "e"}],
+                    "current_prompts": [{"prompt": "p", "engine": "e"}],
+                    "min_delta_pct": 0,
+                },
+                diff_schema,
+            )
+        with self.assertRaises(ValueError):
+            tools.validate(
+                {
+                    "baseline_prompts": [{"prompt": "p", "engine": "e"}],
+                    "current_prompts": [{"prompt": "p", "engine": "e"}],
+                    "min_delta_pct": float("nan"),
+                },
+                diff_schema,
+            )
+        with self.assertRaises(ValueError):
+            tools.validate({"orphan_urls": ["/a"], "top_n": 0}, prio_schema)
 
     def test_md_parity_and_schema_audit_tools(self):
         html = (
