@@ -62,7 +62,7 @@ Every proposed action goes through review. This includes email drafts and sends,
 
 ## Two kinds of state
 
-**Between weeks**, the stable JSON digest is the baseline. One directory represents one monitor. Rerunning week W always reads W−1. No clock, random checkpoint ID, or raw interruption object enters the report. Missing history establishes a first observation. Partial files are excluded.
+**Between weeks**, the stable JSON digest is the baseline. One directory represents one monitor. Rerunning week W reads `W-1.json` when present; if `W-1.json` is absent (for example after a skipped or budget-exhausted week), it falls back to the latest completed snapshot earlier than W and records `"baseline_gap": true` in the digest and Markdown warning so regressions are never silently dropped. No clock, random checkpoint ID, or raw interruption object enters the report. Missing history establishes a first observation. Partial files are excluded.
 
 **Within one run**, the optional graph uses a [LangGraph checkpointer](https://docs.langchain.com/oss/python/langgraph/persistence). The CLI uses a fresh in-memory saver. Its process ends after rendering the reports, so the digest persists and the live interrupt does not. For inspection across restarts, embed the graph in a host with a durable, access-controlled local saver. Use a distinct thread ID per audit and the same ID when inspecting that audit.
 

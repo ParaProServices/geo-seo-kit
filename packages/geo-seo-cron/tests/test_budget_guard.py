@@ -115,6 +115,89 @@ class CronBudgetAndDryRunTests(unittest.TestCase):
             self.assertEqual(rc_cap, 4)
             self.assertFalse(out_dir.exists())
 
+    def test_max_budget_usd_never_loosens_zero_config_cap_and_rejects_non_finite(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "zero_cap.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "monitor_id": "m3",
+                        "week": "2026-W50",
+                        "run_id": "m3-2026-W50",
+                        "pages": [
+                            {
+                                "url": "https://example.invalid/",
+                                "title": "Home",
+                                "description": "Summary",
+                                "text": "Clean text.",
+                                "claims": {},
+                            }
+                        ],
+                        "expected_claims": {},
+                        "mentions": 1,
+                        "total_mentions": 1,
+                        "max_steps": 5,
+                        "step_cost_micros": 100_000,
+                        "max_cost_micros": 0,
+                        "proposed_actions": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_dir = Path(td) / "history"
+            # Explicit $0 config cap must stay $0 even when --max-budget-usd 1.0 is passed
+            rc_zero = cli.main(
+                [
+                    "--config",
+                    str(cfg_p),
+                    "--out-dir",
+                    str(out_dir),
+                    "--max-budget-usd",
+                    "1.0",
+                    "--dry-run",
+                ]
+            )
+            self.assertEqual(rc_zero, 4)
+
+            # Non-finite --max-budget-usd must exit 2 cleanly (no uncaught OverflowError)
+            for bad in ("inf", "nan", "-1"):
+                with self.subTest(bad=bad):
+                    rc_bad = cli.main(
+                        [
+                            "--config",
+                            str(cfg_p),
+                            "--out-dir",
+                            str(out_dir),
+                            "--max-budget-usd",
+                            bad,
+                            "--dry-run",
+                        ]
+                    )
+                    self.assertEqual(rc_bad, 2)
+
+            lint_p = Path(td) / "lint.json"
+            lint_p.write_text(
+                json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+                encoding="utf-8",
+            )
+            for bad in ("inf", "nan"):
+                with self.subTest(collect_bad=bad):
+                    rc_cbad = collect.main(
+                        [
+                            "--monitor-id",
+                            "m3",
+                            "--week",
+                            "2026-W50",
+                            "--lint-json",
+                            str(lint_p),
+                            "--max-budget-usd",
+                            bad,
+                            "--out",
+                            str(Path(td) / "out.json"),
+                        ]
+                    )
+                    self.assertEqual(rc_cbad, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

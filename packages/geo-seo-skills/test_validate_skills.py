@@ -374,6 +374,16 @@ class CopyTests(unittest.TestCase):
         self.assertIn("LIVE:", "\n".join(v.check_skill("aeo-source-freshness-watch", geo_live)))
         legacy_live = fresh_text.replace("geo-seo freshness", "aeo-kit freshness").replace("LIVE:", "Note:")
         self.assertIn("LIVE:", "\n".join(v.check_skill("aeo-source-freshness-watch", legacy_live)))
+        # #31: contradictory labels containing 'LIVE:' as a substring must fail
+        for bad_label in ("NOT LIVE:", "NON-LIVE:", "OFFLINE, NOT LIVE:"):
+            with self.subTest(bad_label=bad_label):
+                mutated = fresh_text.replace("LIVE:", bad_label)
+                self.assertIn("LIVE:", "\n".join(v.check_skill("aeo-source-freshness-watch", mutated)))
+        # Valid Markdown emphasis / list markers before LIVE: are accepted
+        for ok_label in ("**LIVE:**", "- LIVE:", "> LIVE:"):
+            with self.subTest(ok_label=ok_label):
+                mutated = fresh_text.replace("LIVE:", ok_label)
+                self.assertEqual(v.check_skill("aeo-source-freshness-watch", mutated), [])
 
         # Missing root returns a clean error instead of crashing
         self.assertTrue(v.validate(self.base / "does-not-exist"))

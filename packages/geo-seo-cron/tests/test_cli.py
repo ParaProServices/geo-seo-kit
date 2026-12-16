@@ -235,55 +235,41 @@ class CliTests(unittest.TestCase):
         finally:
             lock.unlink(missing_ok=True)
 
-        # Real aeo-kit lint report envelope (pages[].metrics.title/first_200) -> collect -> run
-        kit_src = ROOT.parent / "open-aeo-kit/src"
+        # Real geo-seo-kit lint report envelope (pages[].metrics.title/description/first_200) -> collect -> run
+        # Fails closed if sibling geo-seo-kit source is missing (no silent fallback).
+        kit_src = ROOT.parent / "geo-seo-kit/src"
+        self.assertTrue(
+            kit_src.is_dir(),
+            f"sibling geo-seo-kit/src not found at {kit_src}; end-to-end lint test requires it",
+        )
         lint_file = self.path.parent / "lint.json"
-        if kit_src.is_dir():
-            html_file = self.path.parent / "sample.html"
-            html_file.write_text(
-                "<!doctype html><html lang='en'><head><title>Guide</title></head>"
-                "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
-                encoding="utf-8",
-            )
-            kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
-            res = subprocess.run(  # noqa: S603
-                [
-                    sys.executable,
-                    "-B",
-                    "-m",
-                    "parapro_aeo",
-                    "lint",
-                    "--html-file",
-                    str(html_file),
-                    "--url",
-                    "https://example.invalid/guide",
-                    "--json-out",
-                    str(lint_file),
-                ],
-                capture_output=True,
-                text=True,
-                env=kit_env,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-        else:
-            lint_file.write_text(
-                json.dumps(
-                    {
-                        "pages": [
-                            {
-                                "url": "https://example.invalid/guide",
-                                "final_url": "https://example.invalid/guide",
-                                "metrics": {
-                                    "title": "Guide",
-                                    "first_200": "Direct answer about public records.",
-                                    "main_words": 5,
-                                },
-                            }
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
+        html_file = self.path.parent / "sample.html"
+        html_file.write_text(
+            "<!doctype html><html lang='en'><head><title>Guide</title>"
+            "<meta name='description' content='Verified public guide description.'></head>"
+            "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
+            encoding="utf-8",
+        )
+        kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
+        res = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "parapro_aeo",
+                "lint",
+                "--html-file",
+                str(html_file),
+                "--url",
+                "https://example.invalid/guide",
+                "--json-out",
+                str(lint_file),
+            ],
+            capture_output=True,
+            text=True,
+            env=kit_env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
         tracker_file = self.path.parent / "tracker.json"
         tracker_file.write_text(
             json.dumps(
@@ -317,6 +303,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         cfg_data = json.loads(collected.read_text(encoding="utf-8"))
         self.assertEqual(cfg_data["pages"][0]["title"], "Guide")
+        self.assertEqual(cfg_data["pages"][0]["description"], "Verified public guide description.")
         self.assertIn("Direct answer", cfg_data["pages"][0]["text"])
         out2 = self.path.parent / "reports2"
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -324,7 +311,288 @@ class CliTests(unittest.TestCase):
         rep2 = json.loads((out2 / "2026-W50.json").read_text(encoding="utf-8"))
         self.assertEqual(rep2["sov_summary"]["mentions"], 1)
         self.assertEqual(rep2["sov_summary"]["total_mentions"], 1)
+        # #5: real meta description from geo-seo lint must NOT produce a 'missing description' finding
+        self.assertFalse(
+            any("missing description" in f for f in rep2["lint_findings"]),
+            rep2["lint_findings"],
+        )
+
+        # #30: native geo-seo lint JSON + --expected-claims fails closed (exit 2) rather than emitting false missing claims
+        exp_claims = self.path.parent / "expected_claims.json"
+        exp_claims.write_text(json.dumps({"category": "example"}), encoding="utf-8")
+        collected_bad = self.path.parent / "collected_bad_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err_ec:
+            rc_ec = collect.main(
+                [
+                    "--monitor-id",
+                    "demo-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_file),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_bad),
+                ]
+            )
+        self.assertEqual(rc_ec, 2)
+        self.assertIn("claims", err_ec.getvalue())
+        self.assertFalse(collected_bad.exists())
+
+        # #30: page entries carrying an explicit claims dict still detect mismatch & missing normally
+        claims_pages = self.path.parent / "pages_with_claims.json"
+        claims_pages.write_text(
+            json.dumps(
+                [
+                    {
+                        "url": "https://example.invalid/a",
+                        "title": "A",
+                        "description": "Desc A",
+                        "text": "Body A",
+                        "claims": {"category": "wrong"},
+                    },
+                    {
+                        "url": "https://example.invalid/b",
+                        "title": "B",
+                        "description": "Desc B",
+                        "text": "Body B",
+                        "claims": {},
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        # #30: mixing a native lint file (no claims) with a page file carrying claims must ALSO fail closed
+        collected_mixed = self.path.parent / "collected_mixed_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err_mix:
+            rc_mix = collect.main(
+                [
+                    "--monitor-id",
+                    "claims-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_file),
+                    "--lint-json",
+                    str(claims_pages),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_mixed),
+                ]
+            )
+        self.assertEqual(rc_mix, 2)
+        self.assertIn("https://example.invalid/guide", err_mix.getvalue())
+        self.assertFalse(collected_mixed.exists())
+
+        collected_claims = self.path.parent / "collected_with_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc_ok_claims = collect.main(
+                [
+                    "--monitor-id",
+                    "claims-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(claims_pages),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_claims),
+                ]
+            )
+        self.assertEqual(rc_ok_claims, 0)
+        out3 = self.path.parent / "reports3"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--config", str(collected_claims), "--out-dir", str(out3)]), 0)
+        rep3 = json.loads((out3 / "2026-W50.json").read_text(encoding="utf-8"))
+        self.assertIn("https://example.invalid/a mismatch category", rep3["accuracy_findings"])
+        self.assertIn("https://example.invalid/b missing category", rep3["accuracy_findings"])
 
         # Public architecture doc describes neutral checkpointer injection
         arch = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         self.assertIn("synchronous LangGraph checkpointer interface", arch)
+
+    def test_lock_released_on_write_error_and_held_during_audit(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        self.out.mkdir()
+        with patch("os.write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                with cli_mod._dir_lock(self.out):
+                    pass
+        self.assertFalse((self.out / ".aeo-cron.lock").exists())
+
+        lock_seen_during_audit = False
+        real_run_audit = cli_mod.run_audit
+
+        def _spy_run_audit(state):
+            nonlocal lock_seen_during_audit
+            lock_seen_during_audit = (self.out / ".aeo-cron.lock").exists()
+            return real_run_audit(state)
+
+        with patch.object(cli_mod, "run_audit", side_effect=_spy_run_audit):
+            self.invoke(0)
+        self.assertTrue(lock_seen_during_audit)
+        self.assertFalse((self.out / ".aeo-cron.lock").exists())
+
+    def test_atomic_pair_publish_rolls_back_md_if_json_fails(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        self.invoke(0)
+        orig_md = (self.out / "2026-W50.md").read_bytes()
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+
+        real_replace = Path.replace
+        calls = 0
+
+        def _fail_second_replace(self_path, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated json replace failure")
+            return real_replace(self_path, target)
+
+        with patch.object(Path, "replace", _fail_second_replace):
+            self.invoke(1, run_id="changed-run")
+        self.assertEqual((self.out / "2026-W50.md").read_bytes(), orig_md)
+        self.assertEqual((self.out / "2026-W50.json").read_bytes(), orig_json)
+
+    def test_collect_rejects_malformed_tracker_claims_and_unc_paths(self):
+        from parapro_aeo_langgraph import collect
+
+        lint_p = self.path.parent / "lint_strict.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        out_p = self.path.parent / "collected_strict.json"
+
+        # Missing prompt id must not match missing run prompt_id as None in brand_prompts
+        bad_trackers = [
+            {"prompts": [{"brand": "demo"}], "weekly_runs": [{"run_date_utc": "2026-12-08", "brand_mentioned": True}]},
+            {"prompts": [{"id": ["bad"], "brand": "demo"}], "weekly_runs": []},
+            {"prompts": [{"id": "p1", "brand": "other"}], "weekly_runs": []},
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08T00:00:00Z", "brand_mentioned": True}],
+            },
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": "true"}],
+            },
+        ]
+        for idx, bad_tracker in enumerate(bad_trackers):
+            tp = self.path.parent / f"bad_tracker_{idx}.json"
+            tp.write_text(json.dumps(bad_tracker), encoding="utf-8")
+            with self.subTest(bad_tracker=idx), redirect_stderr(io.StringIO()):
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "m",
+                        "--week",
+                        "2026-W50",
+                        "--lint-json",
+                        str(lint_p),
+                        "--tracker-state",
+                        str(tp),
+                        "--brand",
+                        "demo",
+                        "--out",
+                        str(out_p),
+                    ]
+                )
+                self.assertEqual(rc, 2)
+
+        # Non-dict or non-string claims must be rejected, not silently coerced
+        for idx, bad_claims in enumerate((["not-a-dict"], {"pickup": False}, {"pickup": None})):
+            lp = self.path.parent / f"bad_claims_{idx}.json"
+            lp.write_text(
+                json.dumps([{"url": "https://example.invalid/", "claims": bad_claims}]),
+                encoding="utf-8",
+            )
+            with self.subTest(bad_claims=idx), redirect_stderr(io.StringIO()):
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "m",
+                        "--week",
+                        "2026-W50",
+                        "--lint-json",
+                        str(lp),
+                        "--out",
+                        str(out_p),
+                    ]
+                )
+                self.assertEqual(rc, 2)
+
+        # UNC path rejected in collect.main
+        with redirect_stderr(io.StringIO()) as err:
+            rc_unc = collect.main(
+                [
+                    "--monitor-id",
+                    "m",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_p),
+                    "--out",
+                    "//legacy-retired-example.invalid/share/out.json",
+                ]
+            )
+        self.assertEqual(rc_unc, 2)
+        self.assertIn("geo-seo-cron-collect:", err.getvalue())
+
+    def test_publish_and_collect_refuse_serialized_output_over_max_bytes(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+        from parapro_aeo_langgraph import collect
+
+        # Compute digest size on a normal run, then run into a fresh directory with a cap
+        # larger than the input config but smaller than the serialized digest.
+        self.invoke(0)
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+        cfg_size = len(self.path.read_bytes())
+        self.assertGreater(len(orig_json), cfg_size)
+        small_cap = len(orig_json) - 10
+        fresh_out = self.path.parent / "reports_cap"
+        with (
+            patch.object(cli_mod, "MAX_BYTES", small_cap),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err_buf,
+        ):
+            rc_cap = main(["--config", str(self.path), "--out-dir", str(fresh_out)])
+        self.assertEqual(rc_cap, 2)
+        self.assertIn("serialized snapshot exceeds maximum size", err_buf.getvalue())
+        self.assertFalse((fresh_out / "2026-W50.json").exists())
+        self.assertFalse((fresh_out / "2026-W50.md").exists())
+
+        # collect.main refuses to write a run_config.json exceeding collect.MAX_BYTES
+        lint_p = self.path.parent / "lint_cap.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        out_p = self.path.parent / "too_large_config.json"
+        with patch.object(collect, "MAX_BYTES", 150), redirect_stderr(io.StringIO()) as cerr:
+            rc = collect.main(
+                [
+                    "--monitor-id",
+                    "m",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_p),
+                    "--out",
+                    str(out_p),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("exceeds maximum size", cerr.getvalue())
+        self.assertFalse(out_p.exists())

@@ -4,14 +4,14 @@ import json
 import math
 import re
 from collections import Counter, defaultdict, deque
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit
 
-LONG_CONVERSATIONAL_REGEX = r"^(\S+\s){6,}\S+$"
+LONG_CONVERSATIONAL_REGEX = r"^\S+(?:\s+\S+){6,}$"
 QUESTION_PREFIX_REGEX = r"^(who|what|when|where|why|how|which|can|should|does|is|are)\b"
 
 _LONG_RE = re.compile(LONG_CONVERSATIONAL_REGEX)
 _QUESTION_RE = re.compile(QUESTION_PREFIX_REGEX, re.IGNORECASE)
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _PRICE_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d{1,2})?")
 
 BOT_PATTERNS = (
@@ -93,8 +93,10 @@ def _norm_price(value):
         return ""
     if "." in digits:
         whole, frac = digits.split(".", 1)
-        return whole if set(frac) <= {"0"} else f"{whole}.{frac}"
-    return digits
+        whole = whole.lstrip("0") or "0"
+        frac = frac.rstrip("0")
+        return whole if not frac else f"{whole}.{frac}"
+    return digits.lstrip("0") or "0"
 
 
 def score_brand_audit(
@@ -214,7 +216,13 @@ def score_brand_audit(
 
 
 def mine_gsc_queries(rows, custom_regex=None):
-    custom_re = re.compile(custom_regex, re.IGNORECASE) if custom_regex else None
+    if custom_regex:
+        try:
+            custom_re = re.compile(custom_regex, re.IGNORECASE)
+        except (re.error, OverflowError) as exc:
+            raise ValueError(f"Invalid custom_regex: {exc}") from None
+    else:
+        custom_re = None
     long_q, quest_q, combined = [], [], {}
     for row in rows:
         q = row["query"].strip()
@@ -329,6 +337,35 @@ def _parse_accept_q(params_str):
     return 1.0
 
 
+def _safe_log_path(raw_path):
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return "/"
+    try:
+        return urlsplit(raw).path or "/"
+    except ValueError:
+        cleaned = raw.split("#", 1)[0].split("?", 1)[0]
+        return cleaned or "/"
+
+
+def _parse_status_code(raw):
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw if 100 <= raw <= 599 else 0
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            code = int(raw)
+            return code if 100 <= code <= 599 else 0
+        return 0
+    if isinstance(raw, str):
+        s = raw.strip()
+        if re.fullmatch(r"\d{3}", s):
+            code = int(s)
+            return code if 100 <= code <= 599 else 0
+    return 0
+
+
 def _classify_accept(accept_header):
     """Classify HTTP Accept header without ever counting */* wildcard as explicit text/markdown."""
     raw = str(accept_header or "").strip()
@@ -360,7 +397,7 @@ def _classify_accept(accept_header):
         return "other_with_wildcard"
     if has_other_concrete:
         return "other"
-    return "missing"
+    return "other"
 
 
 def analyze_bot_logs(lines):
@@ -414,12 +451,7 @@ def analyze_bot_logs(lines):
                 status_raw = _first_present(obj, "status", "statusCode", "responseStatusCode", "EdgeResponseStatus")
                 if status_raw is None:
                     status_raw = _first_present(proxy, "statusCode", "status")
-                if status_raw is None:
-                    status_raw = 0
-                try:
-                    status = int(status_raw)
-                except (TypeError, ValueError):
-                    status = 0
+                status = _parse_status_code(status_raw)
                 path_raw = (
                     _first_present(obj, "path", "requestPath", "url", "ClientRequestURI")
                     or _first_present(proxy, "path")
@@ -443,7 +475,7 @@ def analyze_bot_logs(lines):
                     obj, "accept", "Accept", "request_accept", "requestAccept"
                 ) or _lookup_header(obj, "accept")
                 rec = {
-                    "path": urlsplit(str(path_raw)).path or "/",
+                    "path": _safe_log_path(path_raw),
                     "status": status,
                     "ua": str(ua),
                     "ip": str(ip_raw).strip() if ip_raw is not None and str(ip_raw).strip() else None,
@@ -464,8 +496,8 @@ def analyze_bot_logs(lines):
                 if ip_val == "-":
                     ip_val = None
                 rec = {
-                    "path": urlsplit(m.group("path")).path or "/",
-                    "status": int(m.group("status")),
+                    "path": _safe_log_path(m.group("path")),
+                    "status": _parse_status_code(m.group("status")),
                     "ua": m.group("ua"),
                     "ip": ip_val,
                     "asn": None,
@@ -803,18 +835,96 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None):
 _HIGH_INTENT = ("/pricing", "/alternatives", "/vs/", "/how-it-works", "/faq", "/calculator", "/eligibility")
 
 
-def _norm_graph_url(u):
-    raw = str(u or "").strip().split("#", 1)[0].split("?", 1)[0]
+def _url_origin(u):
+    if not u or not u.startswith(("http://", "https://")):
+        return None
+    try:
+        sp = urlsplit(u)
+    except ValueError:
+        return None
+    if not sp.hostname:
+        return None
+    scheme = sp.scheme.lower()
+    host = sp.hostname.lower()
+    port = sp.port
+    default_port = 443 if scheme == "https" else 80
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != default_port:
+        netloc = f"{netloc}:{port}"
+    return (scheme, netloc)
+
+
+_LOCAL_BASE_HOST = "local.invalid"
+
+
+def _resolve_raw_url(u, base_url=None):
+    raw = str(u or "").strip()
+    if not raw or raw.startswith("#"):
+        return ""
+    try:
+        raw_sp = urlsplit(raw)
+    except ValueError:
+        return ""
+    if raw_sp.scheme:
+        if raw_sp.scheme.lower() not in ("http", "https"):
+            return ""
+        return raw
+    if base_url:
+        base_str = str(base_url).strip()
+        if base_str.lower().startswith(("http://", "https://")):
+            try:
+                return urljoin(base_str, raw)
+            except ValueError:
+                return ""
+        else:
+            synthetic_base = f"https://{_LOCAL_BASE_HOST}{base_str if base_str.startswith('/') else '/' + base_str}"
+            try:
+                joined = urljoin(synthetic_base, raw)
+                jsp = urlsplit(joined)
+            except ValueError:
+                return ""
+            if (jsp.hostname or "").lower() != _LOCAL_BASE_HOST:
+                return ""
+            return jsp.path or "/"
+    return raw
+
+
+def _norm_graph_url(u, base_url=None):
+    raw = _resolve_raw_url(u, base_url=base_url)
+    if not raw or raw.startswith("#"):
+        return ""
+    if raw.startswith("//"):
+        return ""
+    raw = raw.split("#", 1)[0].split("?", 1)[0]
     if not raw:
         return ""
-    if raw.startswith(("http://", "https://")):
-        sp = urlsplit(raw)
+    if raw.lower().startswith(("http://", "https://")):
+        try:
+            sp = urlsplit(raw)
+            if not sp.hostname:
+                return ""
+            port = sp.port
+        except ValueError:
+            return ""
+        scheme = sp.scheme.lower()
+        host = sp.hostname.lower()
+        default_port = 443 if scheme == "https" else 80
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None and port != default_port:
+            netloc = f"{netloc}:{port}"
         path = sp.path or "/"
         if path != "/" and path.endswith("/"):
             path = path.rstrip("/")
-        return f"{sp.scheme}://{sp.netloc.lower()}{path}"
+        return f"{scheme}://{netloc}{path}"
+    if ":" in raw.split("/", 1)[0]:
+        return ""
     path = raw if raw.startswith("/") else "/" + raw
     return path.rstrip("/") if path != "/" else "/"
+
+
+def _origin_to_base_url(origin):
+    scheme, netloc = origin
+    return f"{scheme}://{netloc}/"
 
 
 def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
@@ -823,31 +933,79 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
     outbound = defaultdict(set)
     inbound = defaultdict(set)
     ordered = []
+    warnings = []
+    explicit_root_raw = str(root_url or "").strip() if root_url else ""
+    explicit_root_norm = _norm_graph_url(explicit_root_raw) if explicit_root_raw else ""
+    explicit_root_origin = _url_origin(explicit_root_norm) if explicit_root_norm else None
+
+    page_origin_counts = Counter()
     for p in pages:
-        u = _norm_graph_url(p["url"])
+        cand = str(p.get("url") or "").strip()
+        cand_orig = _url_origin(_norm_graph_url(cand))
+        if cand_orig:
+            page_origin_counts[cand_orig] += 1
+
+    if explicit_root_origin and explicit_root_origin in page_origin_counts:
+        primary_origin = explicit_root_origin
+    elif page_origin_counts:
+        primary_origin = min(page_origin_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        if explicit_root_origin and explicit_root_origin not in page_origin_counts:
+            warnings.append("root_url_origin_mismatch")
+    elif explicit_root_origin:
+        primary_origin = explicit_root_origin
+    else:
+        primary_origin = None
+
+    internal_origins = set(page_origin_counts)
+    if not internal_origins and explicit_root_origin:
+        internal_origins.add(explicit_root_origin)
+    base_origin_url = _origin_to_base_url(primary_origin) if primary_origin else None
+
+    page_records = []
+    for p in pages:
+        raw_u = str(p["url"] or "").strip()
+        resolved_u = (
+            _resolve_raw_url(raw_u, base_url=base_origin_url)
+            if (raw_u and not raw_u.lower().startswith(("http://", "https://")))
+            else raw_u
+        )
+        u = _norm_graph_url(resolved_u)
         if not u:
             continue
+        orig = _url_origin(u)
+        if orig:
+            internal_origins.add(orig)
         if u not in nodes:
             ordered.append(u)
         nodes.add(u)
-        for target in p.get("links", []):
-            t = _norm_graph_url(target)
-            if t and t != u:
-                outbound[u].add(t)
+        page_records.append((u, resolved_u, p.get("links", [])))
+    base_for_sitemap = base_origin_url or (ordered[0] if ordered else None)
     for sm in sitemap_urls or []:
-        t = _norm_graph_url(sm)
+        t = _norm_graph_url(sm, base_url=base_for_sitemap)
         if t:
-            nodes.add(t)
+            orig = _url_origin(t)
+            if not internal_origins or orig is None or orig in internal_origins:
+                nodes.add(t)
+    for u, raw_u, links in page_records:
+        for target in links:
+            t = _norm_graph_url(target, base_url=raw_u)
+            if not t or t == u:
+                continue
+            orig = _url_origin(t)
+            if internal_origins and orig is not None and orig not in internal_origins:
+                continue
+            outbound[u].add(t)
     for src, targets in list(outbound.items()):
         for t in targets:
             nodes.add(t)
             inbound[t].add(src)
     if not nodes:
         raise ValueError("No valid page URLs provided")
-    seed = _norm_graph_url(root_url) if root_url else ""
+    seed = _norm_graph_url(explicit_root_raw, base_url=base_origin_url) if explicit_root_raw else ""
     if not seed or seed not in nodes:
-        roots = [u for u in ordered if (urlsplit(u).path or "/") == "/"]
-        seed = roots[0] if roots else ordered[0]
+        candidates = ordered or sorted(nodes)
+        roots = [u for u in candidates if (urlsplit(u).path or "/") == "/"]
+        seed = roots[0] if roots else candidates[0]
     depth = {seed: 0}
     q = deque([seed])
     while q:
@@ -917,7 +1075,7 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
                     "suggested_link_from": [h for h in hubs if h != u and u not in outbound.get(h, ())][:3],
                 }
             )
-    return {
+    result = {
         "ok": not orphans,
         "root_url": seed,
         "summary": {
@@ -930,6 +1088,9 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
         "pages": rows,
         "recommendations": recs[:25],
     }
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 _STOP = {
@@ -944,45 +1105,71 @@ def _kw(text):
     return (t - _STOP) or t
 
 
+def _token_seq(text):
+    return _WORD_RE.findall((text or "").casefold())
+
+
+def _is_contiguous_subseq(short, long):
+    if not short or len(short) > len(long):
+        return False
+    n = len(short)
+    return any(long[i : i + n] == short for i in range(len(long) - n + 1))
+
+
 def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
     """Join GSC query demand with AI prompt consensus offline to surface AI blindspots."""
     matched_p = set()
     aligned, blindspots = [], []
+    prompt_info = []
+    for idx, p in enumerate(ai_prompts):
+        pn = " ".join(p["prompt"].casefold().split())
+        prompt_info.append((idx, p, pn, _token_seq(pn), _kw(pn)))
     for row in gsc_rows:
         q = row["query"].strip()
         imp = int(row.get("impressions", 0))
         clicks = int(row.get("clicks", 0))
         pos = float(row.get("position", 0.0))
-        best_i, best_s = -1, 0.0
+        best_s = 0.0
+        tied = []
         qn = " ".join(q.casefold().split())
+        qt = _token_seq(qn)
         qk = _kw(qn)
-        for idx, p in enumerate(ai_prompts):
-            pn = " ".join(p["prompt"].casefold().split())
+        for idx, p, pn, pt, pk in prompt_info:
             if qn == pn:
                 sim = 1.0
-            elif qn in pn or pn in qn:
+            elif _is_contiguous_subseq(qt, pt) or _is_contiguous_subseq(pt, qt):
                 sim = 0.85
             else:
-                pk = _kw(pn)
-                sim = round(len(qk & pk) / len(qk | pk), 3) if (qk and pk and (qk & pk)) else 0.0
+                sim = min(0.84, round(len(qk & pk) / len(qk | pk), 3)) if (qk and pk and (qk & pk)) else 0.0
             if sim > best_s:
-                best_s, best_i = sim, idx
-        if best_i >= 0 and best_s >= min_similarity:
-            matched_p.add(best_i)
-            p = ai_prompts[best_i]
-            mr = float(p.get("mention_rate_pct", 0.0))
-            lr = float(p.get("link_rate_pct", 0.0))
+                best_s = sim
+                tied = [(idx, pn)]
+            elif sim == best_s and sim > 0.0:
+                tied.append((idx, pn))
+        if tied and best_s >= min_similarity:
+            winning_pn = min(pn for _, pn in tied)
+            winning_indices = [idx for idx, pn in tied if pn == winning_pn]
+            matched_p.update(winning_indices)
+            matched_rows = [ai_prompts[i] for i in winning_indices]
+            matched_prompt = min(
+                (r["prompt"] for r in matched_rows),
+                key=lambda s: (s.casefold(), s),
+            )
+            raw_mr = sum(float(r.get("mention_rate_pct", 0.0)) for r in matched_rows) / len(matched_rows)
+            raw_lr = sum(float(r.get("link_rate_pct", 0.0)) for r in matched_rows) / len(matched_rows)
+            mr = round(raw_mr, 1)
+            lr = round(raw_lr, 1)
             entry = {
                 "query": q,
                 "impressions": imp,
                 "clicks": clicks,
                 "position": pos,
-                "matched_prompt": p["prompt"],
+                "matched_prompt": matched_prompt,
                 "similarity": best_s,
                 "ai_mention_rate_pct": mr,
                 "ai_link_rate_pct": lr,
             }
-            if mr > 0.0:
+            if raw_mr > 0.0:
                 aligned.append(entry)
             else:
                 blindspots.append({**entry, "gap_reason": "matched_prompt_zero_ai_mentions"})
@@ -1020,29 +1207,43 @@ def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
 
 def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delta_pct=10.0):
     """Compare baseline vs current multi-run prompt consensus offline to verify lift vs noise."""
+    if isinstance(min_delta_pct, bool) or not math.isfinite(float(min_delta_pct)) or float(min_delta_pct) <= 0.0:
+        raise ValueError("min_delta_pct must be a positive finite number")
+    min_delta = float(min_delta_pct)
     base_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in baseline_prompts}
     curr_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in current_prompts}
     prompt_diffs = []
     counts = Counter()
     for k in sorted(set(base_map) & set(curr_map)):
         b, c = base_map[k], curr_map[k]
-        b_m, c_m = float(b.get("mention_rate_pct", 0.0)), float(c.get("mention_rate_pct", 0.0))
-        b_l, c_l = float(b.get("link_rate_pct", 0.0)), float(c.get("link_rate_pct", 0.0))
-        m_delta = round(c_m - b_m, 1)
-        l_delta = round(c_l - b_l, 1)
+        b_m_raw, c_m_raw = b.get("mention_rate_pct"), c.get("mention_rate_pct")
+        b_l_raw, c_l_raw = b.get("link_rate_pct"), c.get("link_rate_pct")
+        m_delta = round(float(c_m_raw) - float(b_m_raw), 1) if (b_m_raw is not None and c_m_raw is not None) else None
+        l_delta = round(float(c_l_raw) - float(b_l_raw), 1) if (b_l_raw is not None and c_l_raw is not None) else None
         b_stable = bool(b.get("consistent_across_runs", True))
         c_stable = bool(c.get("consistent_across_runs", True))
         smallest = min(max(1, int(b.get("runs", 1))), max(1, int(c.get("runs", 1))))
-        noise_floor = max(float(min_delta_pct), round(100.0 / smallest, 1) + 0.2)
-        strong = abs(m_delta) > noise_floor or abs(l_delta) > noise_floor or (b_stable and c_stable)
-        if (m_delta >= min_delta_pct or (l_delta >= min_delta_pct and m_delta >= 0.0)) and (c_stable or strong):
-            status = "VERIFIED_LIFT"
-        elif (m_delta <= -min_delta_pct or l_delta <= -min_delta_pct) and (c_stable or strong):
-            status = "REGRESSED"
-        elif not b_stable or not c_stable:
-            status = "NOISY"
+        noise_floor = max(min_delta, round(100.0 / smallest, 1) + 0.2)
+        if m_delta is None and l_delta is None:
+            status = "INSUFFICIENT_DATA"
         else:
-            status = "UNCHANGED"
+            strong = (
+                (m_delta is not None and abs(m_delta) > noise_floor)
+                or (l_delta is not None and abs(l_delta) > noise_floor)
+                or (b_stable and c_stable)
+            )
+            lifted_m = m_delta is not None and m_delta >= min_delta
+            lifted_l = l_delta is not None and l_delta >= min_delta and (m_delta is None or m_delta >= 0.0)
+            regressed_m = m_delta is not None and m_delta <= -min_delta
+            regressed_l = l_delta is not None and l_delta <= -min_delta
+            if (lifted_m or lifted_l) and (c_stable or strong):
+                status = "VERIFIED_LIFT"
+            elif (regressed_m or regressed_l) and (c_stable or strong):
+                status = "REGRESSED"
+            elif not b_stable or not c_stable:
+                status = "NOISY"
+            else:
+                status = "UNCHANGED"
         counts[status] += 1
         prompt_diffs.append(
             {
@@ -1053,8 +1254,13 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
                 "status": status,
             }
         )
-    lifted, regressed, noisy = counts["VERIFIED_LIFT"], counts["REGRESSED"], counts["NOISY"]
-    if lifted > 0 and regressed == 0:
+    lifted = counts["VERIFIED_LIFT"]
+    regressed = counts["REGRESSED"]
+    noisy = counts["NOISY"]
+    insufficient = counts["INSUFFICIENT_DATA"]
+    if not prompt_diffs or insufficient == len(prompt_diffs):
+        verdict = "INSUFFICIENT_DATA"
+    elif lifted > 0 and regressed == 0:
         verdict = "VERIFIED_LIFT"
     elif regressed > 0 and lifted == 0:
         verdict = "REGRESSED"
@@ -1065,7 +1271,7 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
     else:
         verdict = "UNCHANGED"
     return {
-        "ok": verdict != "REGRESSED",
+        "ok": verdict not in ("REGRESSED", "INSUFFICIENT_DATA"),
         "brand": brand,
         "verdict": verdict,
         "summary": {
@@ -1074,6 +1280,7 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
             "regressed": regressed,
             "noisy": noisy,
             "unchanged": counts["UNCHANGED"],
+            "insufficient_data": insufficient,
         },
         "prompt_diffs": prompt_diffs,
     }
@@ -1099,26 +1306,28 @@ def prioritize_findings(
     top_n=3,
 ):
     """Rank audit findings, orphan URLs, GSC blindspots, and zero-mention prompts into a Top-N action queue."""
-    items = []
-    seen = set()
+    if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+        raise ValueError("top_n must be a positive integer")
+    by_key = {}
 
     def add(source, code, target, impact, effort, why):
         k = (source, code, target)
-        if k in seen:
-            return
-        seen.add(k)
         imp = round(min(100.0, max(1.0, impact)), 1)
-        items.append(
-            {
-                "source": source,
-                "code": code,
-                "target": target,
-                "impact_score": imp,
-                "effort": effort,
-                "priority_score": round(imp * _EFFORT_MULT.get(effort, 1.0), 1),
-                "why_it_matters": why,
-            }
-        )
+        entry = {
+            "source": source,
+            "code": code,
+            "target": target,
+            "impact_score": imp,
+            "effort": effort,
+            "priority_score": round(imp * _EFFORT_MULT.get(effort, 1.0), 1),
+            "why_it_matters": why,
+        }
+        prev = by_key.get(k)
+        if prev is None or (entry["priority_score"], entry["impact_score"]) > (
+            prev["priority_score"],
+            prev["impact_score"],
+        ):
+            by_key[k] = entry
 
     for f in site_findings or []:
         sev = str(f.get("severity", "medium")).lower()
@@ -1137,11 +1346,12 @@ def prioritize_findings(
     for p in zero_mention_prompts or []:
         add("brand_audit", "zero_mention_buyer_prompt", str(p), 80.0, "medium", "0% AI mention rate on buyer prompt.")
 
+    items = list(by_key.values())
     items.sort(key=lambda c: (-c["priority_score"], -c["impact_score"], c["source"], c["code"], c["target"]))
-    top = [{"rank": idx + 1, **x} for idx, x in enumerate(items[: int(top_n)])]
+    top = [{"rank": idx + 1, **x} for idx, x in enumerate(items[:top_n])]
     return {
         "ok": True,
-        "top_n": int(top_n),
+        "top_n": top_n,
         "total_candidates": len(items),
         "deferred_count": max(0, len(items) - len(top)),
         "top_actions": top,
