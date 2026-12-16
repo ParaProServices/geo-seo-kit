@@ -589,6 +589,199 @@ class Offline(unittest.TestCase):
             s_codes,
         )
 
+    def test_parity_schema_head_main_ids_urls_and_faq_regressions(self):
+        # 1a. <head><meta name="robots" content="noindex"> must be detected
+        noindex_res = call(
+            "aeo_audit_schema",
+            {
+                "html": '<head><meta name="robots" content="noindex"></head>',
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
+            },
+        )
+        self.assertFalse(noindex_res["ok"])
+        self.assertTrue(noindex_res["noindex_leakage"]["page_is_noindex"])
+        self.assertEqual(noindex_res["summary"]["noindex_leakage_count"], 1)
+        self.assertIn("schema_jsonld_on_noindex_page", {f["code"] for f in noindex_res["findings"]})
+
+        # 1b. <head><link rel="alternate" type="text/markdown"> must be detected
+        alt_res = call(
+            "aeo_check_md_parity",
+            {
+                "html": '<head><link rel="alternate" type="text/markdown" href="/a.md"></head><p>hello</p>',
+                "markdown": "hello",
+                "html_headers": {"Content-Type": "text/html"},
+            },
+        )
+        alt_codes = {f["code"] for f in alt_res["findings"]}
+        self.assertNotIn("md_missing_alternate_link", alt_codes)
+        self.assertIn("md_missing_http_alternate_link", alt_codes)
+        self.assertTrue(alt_res["summary"]["has_alternate_link"])
+
+        # 2. Content before/after <main> must not leak into <main> parity word/heading counts
+        main_res = call(
+            "aeo_check_md_parity",
+            {
+                "html": "<p>before</p><main><h1>Guide</h1></main><p>after</p><h2>OutsideH2</h2>",
+                "markdown": "# Guide",
+            },
+        )
+        self.assertEqual(main_res["summary"]["html_words"], 1)
+        self.assertEqual(main_res["summary"]["html_headings"], 1)
+        self.assertEqual(main_res["summary"]["word_drift_pct"], 0.0)
+        self.assertEqual(main_res["summary"]["heading_coverage_pct"], 100.0)
+        self.assertEqual(main_res["parity"]["html_headings"], ["Guide"])
+
+        # 3. Relative #id and absolute canonical_url#id must resolve to the same node
+        rel_id_res = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid/",
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@graph": [
+                        {"@id": "#a", "@type": "Thing"},
+                        {"@id": "#b", "@type": "Thing", "subjectOf": {"@id": "https://example.invalid/#a"}},
+                    ],
+                },
+            },
+        )
+        self.assertTrue(rel_id_res["ok"], rel_id_res["findings"])
+        self.assertEqual(rel_id_res["summary"]["dangling_refs"], 0)
+
+        # 4a. Relative JSON-LD URLs match noindex_urls when resolved against canonical_url
+        rel_leak = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid/",
+                "noindex_urls": ["https://example.invalid/draft"],
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing", "url": "/draft"},
+            },
+        )
+        self.assertFalse(rel_leak["ok"])
+        self.assertIn("schema_references_noindex_url", {f["code"] for f in rel_leak["findings"]})
+
+        # 4b. Non-default ports are distinct and must not false-match default port
+        port_res = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid/",
+                "noindex_urls": ["https://example.invalid/draft"],
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing", "url": "https://example.invalid:8443/draft"},
+            },
+        )
+        self.assertTrue(port_res["ok"], port_res["findings"])
+        self.assertEqual(port_res["summary"]["noindex_leakage_count"], 0)
+
+        # 5a. Malformed canonical <link> in lint_html reports finding instead of raising ValueError
+        bad_canon = call(
+            "aeo_lint_html",
+            {
+                "html": '<link rel="canonical" href="https://example.invalid:abc/">',
+                "canonical_url": "https://example.invalid/",
+            },
+        )
+        self.assertFalse(bad_canon["ok"])
+        self.assertIn("invalid_canonical_url", bad_canon["issues"])
+
+        # 5b. Malformed embedded URL in audit_schema reports finding instead of raising ValueError
+        bad_url = call(
+            "aeo_audit_schema",
+            {
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing", "url": "https://["},
+                "noindex_urls": ["https://example.invalid/draft"],
+            },
+        )
+        self.assertFalse(bad_url["ok"])
+        self.assertIn("schema_invalid_url", {f["code"] for f in bad_url["findings"]})
+
+        # 6. Scalar FAQPage.mainEntity and BreadcrumbList.itemListElement must fail
+        scalar_faq = call(
+            "aeo_audit_schema",
+            {"jsonld": {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": "Q"}},
+        )
+        self.assertFalse(scalar_faq["ok"])
+        self.assertIn("schema_faq_invalid_item", {f["code"] for f in scalar_faq["findings"]})
+
+        scalar_bc = call(
+            "aeo_audit_schema",
+            {"jsonld": {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": ["Home"]}},
+        )
+        self.assertFalse(scalar_bc["ok"])
+        self.assertIn("schema_breadcrumb_invalid_item", {f["code"] for f in scalar_bc["findings"]})
+
+        # 7. Astra P2 edge cases: hidden <head>, hostless https://, distinct /news vs /news/,
+        #    resolved FAQ @id ref to wrong type, malformed <link> href, and deep chain cycle detection
+        hidden_head = call(
+            "aeo_audit_schema",
+            {
+                "html": '<head hidden><meta name="robots" content="noindex"></head>',
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
+            },
+        )
+        self.assertFalse(hidden_head["noindex_leakage"]["page_is_noindex"])
+
+        hostless = call(
+            "aeo_lint_html",
+            {"html": '<link rel="canonical" href="https://">', "canonical_url": "https://example.invalid/"},
+        )
+        self.assertIn("invalid_canonical_url", hostless["issues"])
+
+        distinct_slash = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid/",
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@graph": [
+                        {"@id": "/news", "@type": "Thing", "subjectOf": {"@id": "/news/"}},
+                        {"@id": "/news/", "@type": "Thing"},
+                        {"@id": "urn:example:A", "@type": "Thing"},
+                        {"@id": "urn:example:a", "@type": "Thing"},
+                    ],
+                },
+            },
+        )
+        self.assertTrue(distinct_slash["ok"], distinct_slash["findings"])
+        self.assertEqual(distinct_slash["summary"]["duplicate_ids"], 0)
+        self.assertEqual(distinct_slash["summary"]["cycles"], 0)
+
+        bad_faq_ref = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid/",
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@graph": [
+                        {"@id": "#wrong", "@type": "Thing"},
+                        {"@type": "FAQPage", "mainEntity": [{"@id": "https://example.invalid/#wrong"}]},
+                    ],
+                },
+            },
+        )
+        self.assertIn("schema_faq_invalid_item", {f["code"] for f in bad_faq_ref["findings"]})
+
+        bad_alt_href = call(
+            "aeo_check_md_parity",
+            {
+                "html": '<head><link rel="alternate" type="text/markdown" href="https://["></head><p>hello</p>',
+                "markdown": "hello",
+                "canonical_url": "https://example.invalid/",
+            },
+        )
+        self.assertIn("md_invalid_link_url", {f["code"] for f in bad_alt_href["findings"]})
+
+        # Deep 1,150-node @id chain must not raise RecursionError
+        chain = [
+            {"@id": f"#n{i}", "@type": "Thing", "subjectOf": {"@id": f"https://example.invalid/#n{i + 1}"}}
+            for i in range(1150)
+        ] + [{"@id": "#n1150", "@type": "Thing"}]
+        deep_res = call(
+            "aeo_audit_schema",
+            {"canonical_url": "https://example.invalid/", "jsonld": {"@context": "https://schema.org", "@graph": chain}},
+        )
+        self.assertTrue(deep_res["ok"], deep_res["findings"])
+        self.assertEqual(deep_res["summary"]["cycles"], 0)
+
 
 class Online(unittest.TestCase):
     def run_tool(self, body, name="aeo_check_source_freshness", media="text/html", **kwargs):

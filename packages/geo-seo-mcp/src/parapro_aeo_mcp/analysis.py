@@ -255,6 +255,9 @@ def risks(text):
 def _norm_canonical(url):
     p = urlsplit(url)
     scheme = p.scheme.lower()
+    if scheme in ("http", "https"):
+        if not p.hostname or any(ch.isspace() for ch in p.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
     host = (p.hostname or "").lower()
     port = p.port
     default_port = 443 if scheme == "https" else (80 if scheme == "http" else None)
@@ -292,8 +295,29 @@ def lint_html(html, canonical_url=None, headers=None):
         issues.append("bluf_capsule")
     if len(page.canonicals) != 1 or not page.canonicals[0]:
         issues.append("canonical_missing_or_duplicate")
-    elif canonical_url and _norm_canonical(urljoin(canonical_url, page.canonicals[0])) != _norm_canonical(canonical_url):
-        issues.append("canonical_mismatch")
+    else:
+        raw_canon = page.canonicals[0]
+        try:
+            raw_sp = urlsplit(raw_canon)
+            if raw_sp.scheme.lower() in ("http", "https") and (
+                not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)
+            ):
+                raise ValueError("Invalid HTTP(S) canonical URL")
+            _ = raw_sp.port
+            resolved_canonical = _norm_canonical(
+                urljoin(canonical_url, raw_canon) if canonical_url else raw_canon
+            )
+        except ValueError:
+            issues.append("invalid_canonical_url")
+        else:
+            if canonical_url:
+                try:
+                    expected_canonical = _norm_canonical(canonical_url)
+                except ValueError:
+                    issues.append("invalid_canonical_url")
+                else:
+                    if resolved_canonical != expected_canonical:
+                        issues.append("canonical_mismatch")
     descriptions = page.meta_tags.get(("name", "description"), [])
     description_length = len(descriptions[0]) if descriptions else 0
     if not descriptions:
