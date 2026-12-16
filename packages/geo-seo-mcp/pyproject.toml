@@ -8,7 +8,7 @@ version = "0.3.1"
 description = "Read-only MCP tools for answer extractability, brand claims and source freshness"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "ParaProServices, LLC" }]
 requires-python = ">=3.11"
 dependencies = []

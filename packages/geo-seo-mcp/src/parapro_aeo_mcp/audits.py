@@ -99,6 +99,11 @@ def _norm_price(value):
     return digits.lstrip("0") or "0"
 
 
+def _mention_pattern(brand):
+    """Match the brand as a whole word: no letter, digit or underscore may touch either end."""
+    return re.compile(r"(?<!\w)" + re.escape(brand.strip().casefold()) + r"(?!\w)")
+
+
 def score_brand_audit(
     brand,
     answers,
@@ -108,6 +113,8 @@ def score_brand_audit(
     forbidden_claims=None,
 ):
     hosts = [h.strip().casefold() for h in (brand_hosts or [])]
+    brand_clean = brand.strip()
+    brand_re = _mention_pattern(brand_clean) if brand_clean else None
     exp_prices = {_norm_price(p) for p in (expected_prices or []) if _norm_price(p)}
     forbidden = list(forbidden_claims or [])
 
@@ -122,7 +129,7 @@ def score_brand_audit(
         text = row.get("answer", "")
         cited = row.get("cited_urls", [])
 
-        mentioned = brand.casefold() in text.casefold()
+        mentioned = bool(brand_re.search(text.casefold())) if brand_re else False
         linked = any(_host_matches(u, hosts) for u in cited) if hosts else False
         overlap = None
         if canonical_boilerplate:
@@ -960,12 +967,18 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
     if not internal_origins and explicit_root_origin:
         internal_origins.add(explicit_root_origin)
     base_origin_url = _origin_to_base_url(primary_origin) if primary_origin else None
+    if explicit_root_raw and explicit_root_origin == primary_origin:
+        relative_base_url = explicit_root_raw
+    elif explicit_root_raw and explicit_root_origin is None and base_origin_url:
+        relative_base_url = _resolve_raw_url(explicit_root_raw, base_url=base_origin_url) or base_origin_url
+    else:
+        relative_base_url = base_origin_url
 
     page_records = []
     for p in pages:
         raw_u = str(p["url"] or "").strip()
         resolved_u = (
-            _resolve_raw_url(raw_u, base_url=base_origin_url)
+            _resolve_raw_url(raw_u, base_url=relative_base_url)
             if (raw_u and not raw_u.lower().startswith(("http://", "https://")))
             else raw_u
         )
@@ -979,7 +992,7 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
             ordered.append(u)
         nodes.add(u)
         page_records.append((u, resolved_u, p.get("links", [])))
-    base_for_sitemap = base_origin_url or (ordered[0] if ordered else None)
+    base_for_sitemap = relative_base_url or (ordered[0] if ordered else None)
     for sm in sitemap_urls or []:
         t = _norm_graph_url(sm, base_url=base_for_sitemap)
         if t:
