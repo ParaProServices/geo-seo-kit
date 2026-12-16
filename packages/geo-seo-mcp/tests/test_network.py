@@ -324,7 +324,7 @@ class PolicyAndLimits(unittest.TestCase):
                 patch.object(net, "PinnedHTTPS") as cls,
             ):
                 conn = cls.return_value
-                conn.getresponse.return_value.__enter__.return_value = resp
+                conn.getresponse.return_value = resp
                 return net.request(net.parse_url(URL), 64)
 
         huge_header = (
@@ -589,28 +589,29 @@ class PolicyAndLimits(unittest.TestCase):
         ct = threading.Thread(target=close_server, daemon=True)
         ct.start()
         try:
+            used_wrapper = []
+
             class CloseLoopbackConn(net.PinnedHTTPS):
                 def connect(self):
                     raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     raw.settimeout(self.timeout)
                     raw.connect(("127.0.0.1", c_port))
-                    self.sock = (
-                        net._DeadlineSocket(raw, self._deadline, self.timeout)
-                        if self._deadline is not None
-                        else raw
-                    )
+                    assert self._deadline is not None
+                    self.sock = net._DeadlineSocket(raw, self._deadline, self.timeout)
+                    used_wrapper.append(True)
 
             with (
                 patch("socket.getaddrinfo", return_value=[record(PUBLIC)]),
                 patch.object(net, "PinnedHTTPS", CloseLoopbackConn),
             ):
-                res = net.request(net.parse_url(URL), 64)
+                res = net.request(net.parse_url(URL), 64, deadline=time.monotonic() + 5.0)
+                self.assertEqual(used_wrapper, [True])
                 self.assertEqual(res.status, 200)
                 self.assertEqual(res.body, b"hello world")
         finally:
             ct.join(timeout=2.0)
 
-        # 7. read_body enforces body_deadline even when call deadline is far in the future
+        # 7. read_body enforces body_deadline even when both call deadline and socket read_timeout are long
         b_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         b_server.bind(("127.0.0.1", 0))
         b_port = b_server.getsockname()[1]
@@ -638,9 +639,9 @@ class PolicyAndLimits(unittest.TestCase):
             class SlowBodyConn(net.PinnedHTTPS):
                 def connect(self):
                     raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    raw.settimeout(self.timeout)
+                    raw.settimeout(5.0)
                     raw.connect(("127.0.0.1", b_port))
-                    self.sock = net._DeadlineSocket(raw, time.monotonic() + 30.0, self.timeout)
+                    self.sock = net._DeadlineSocket(raw, time.monotonic() + 30.0, 5.0)
 
             with (
                 patch.object(net, "TIMEOUT", 0.2),
@@ -649,7 +650,7 @@ class PolicyAndLimits(unittest.TestCase):
             ):
                 started = time.monotonic()
                 with self.assertRaises((TimeoutError, ValueError)):
-                    net.request(net.parse_url(URL), 64)
+                    net.request(net.parse_url(URL), 64, deadline=time.monotonic() + 30.0)
                 self.assertLess(time.monotonic() - started, 1.5)
         finally:
             b_stop.set()

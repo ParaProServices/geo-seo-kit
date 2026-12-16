@@ -470,15 +470,53 @@ class Offline(unittest.TestCase):
                 "aeo_mine_gsc_queries",
                 {"rows": [{"query": "what is aeo", "impressions": 100, "clicks": 1, "position": 10**309}]},
             )
+        # Huge integer counts must not raise OverflowError or produce inf
+        huge_attr = call(
+            "aeo_attribute_ai_traffic",
+            {"referrals": [{"engine": "chatgpt", "visits": 10**309, "leads": 10**309}]},
+        )
+        self.assertEqual(huge_attr["engines"][0]["lead_rate_pct"], 100.0)
+        huge_runs = call(
+            "aeo_diff_brand_audits",
+            {
+                "baseline_prompts": [{"prompt": "q", "runs": 10**309, "mention_rate_pct": 10.0}],
+                "current_prompts": [{"prompt": "q", "runs": 10**309, "mention_rate_pct": 50.0}],
+            },
+        )
+        self.assertEqual(huge_runs["verdict"], "VERIFIED_LIFT")
 
-        # 2. Negation does not cross paragraph or newline boundaries, while multi-word claims still match across newlines
+        # 2. Negation does not cross paragraph/newline/Unicode-separator/semantic-block boundaries,
+        #    while HTML source formatting inside a single paragraph preserves negation
         html_neg = call("aeo_lint_html", {"html": "<p>No</p><p>We guarantee results.</p>"})
         self.assertIn("guarantee", html_neg["claim_risks"])
+        html_src_wrap = call("aeo_lint_html", {"html": "<p>We do not\nguarantee results.</p>"})
+        self.assertEqual(html_src_wrap["claim_risks"], [])
+        html_brand_wrap = call(
+            "aeo_check_brand_claims",
+            {"content": "<p>We are not\nlive.</p>", "facts": {"canonical_name": "Acme", "launch_status": "prelaunch"}},
+        )
+        self.assertTrue(html_brand_wrap["ok"])
+        dl_neg = call("aeo_lint_html", {"html": "<dl><dt>No</dt><dd> We guarantee results.</dd></dl>"})
+        self.assertIn("guarantee", dl_neg["claim_risks"])
+        th_neg = call("aeo_lint_html", {"html": "<table><tr><th>No</th><th>Guarantee results</th></tr></table>"})
+        self.assertIn("guarantee", th_neg["claim_risks"])
         llm_neg = call(
             "aeo_audit_llm_accuracy",
             {"answer": "No\nWe guarantee results.", "rules": {"forbidden_claims": ["free"]}},
         )
         self.assertIn("guarantee", llm_neg["legal_risks"])
+        llm_u2029 = call(
+            "aeo_audit_llm_accuracy",
+            {"answer": "No\u2029We guarantee results.", "rules": {"forbidden_claims": ["guarantee results"]}},
+        )
+        self.assertEqual(llm_u2029["hallucinations"], ["guarantee results"])
+        self.assertIn("guarantee", llm_u2029["legal_risks"])
+        wrapped_post_neg = call(
+            "aeo_audit_llm_accuracy",
+            {"answer": "The free plan is\nnot available.", "rules": {"required_claims": ["free plan"]}},
+        )
+        self.assertFalse(wrapped_post_neg["ok"])
+        self.assertEqual(wrapped_post_neg["missing_claims"], ["free plan"])
         multiline_claim = call(
             "aeo_audit_llm_accuracy",
             {
@@ -497,13 +535,14 @@ class Offline(unittest.TestCase):
         heading_br_neg = call("aeo_lint_html", {"html": "<h2>No<br>We guarantee results.</h2>"})
         self.assertIn("guarantee", heading_br_neg["claim_risks"])
 
-        # 3. cited_urls preserves IPv6 & balanced parens, splits adjacent markdown links, rejects bad port, stays O(n)
+        # 3. cited_urls preserves IPv6 & balanced parens, splits adjacent markdown links & [1](url), rejects bad port, stays O(n)
         from parapro_aeo_mcp.analysis import cited_urls
 
         urls = list(
             cited_urls(
                 "See https://[2001:db8::1]/a and (https://a.invalid/Foo_(bar)). "
                 "[A](https://a.invalid/x)[B](https://b.invalid/y) "
+                "https://d.invalid[1](https://e.invalid) "
                 "**[source](https://c.invalid/z)** "
                 "Bad port https://a.invalid:bad/ should be ignored."
             )
@@ -515,6 +554,8 @@ class Offline(unittest.TestCase):
                 "https://a.invalid/Foo_(bar)",
                 "https://a.invalid/x",
                 "https://b.invalid/y",
+                "https://d.invalid",
+                "https://e.invalid",
                 "https://c.invalid/z",
             ],
         )

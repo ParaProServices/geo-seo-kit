@@ -13,7 +13,7 @@ def normalize(text):
 
 def normalize_lines(text):
     lines = []
-    for line in re.split(r"[\r\n]+", unicodedata.normalize("NFC", text)):
+    for line in unicodedata.normalize("NFC", text).splitlines():
         collapsed = " ".join(line.split())
         if collapsed:
             lines.append(collapsed)
@@ -41,6 +41,7 @@ class Page(HTMLParser):
     BLOCK = set(
         "article aside div footer header section nav main h1 h2 h3 h4 h5 h6 li p blockquote td tr ul ol br".split()
     )
+    CLAIM_BLOCK = BLOCK | set("dt dd th dl table caption figcaption summary address pre".split())
     P_CLOSERS = frozenset(
         "address article aside blockquote details div dl dt dd fieldset figcaption figure footer form "
         "h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section table ul".split()
@@ -53,6 +54,7 @@ class Page(HTMLParser):
         self.buffer = []
         self.claim_blocks = []
         self._claim_buf = []
+        self.has_markup = False
         self.tag = ""
         self.metadata = []
         self.meta_tags = {}
@@ -70,7 +72,8 @@ class Page(HTMLParser):
         self.visible = normalize(" ".join(s for _, s in self.blocks))
 
     def flush_claims(self):
-        text = normalize_lines("".join(self._claim_buf))
+        raw = "".join(self._claim_buf)
+        text = normalize(raw) if self.has_markup else normalize_lines(raw)
         if text:
             self.claim_blocks.append(text)
         self._claim_buf.clear()
@@ -86,15 +89,19 @@ class Page(HTMLParser):
         for i in range(len(self.stack) - 1, -1, -1):
             open_tag, was_hidden, _ = self.stack[i]
             if open_tag in targets:
-                if open_tag in self.BLOCK and not was_hidden:
-                    self.flush()
-                    self.tag = ""
+                if not was_hidden:
+                    if open_tag in self.BLOCK:
+                        self.flush()
+                        self.tag = ""
+                    elif open_tag in self.CLAIM_BLOCK:
+                        self.flush_claims()
                 del self.stack[i:]
                 return
             if open_tag in boundaries:
                 return
 
     def handle_starttag(self, tag, attrs):
+        self.has_markup = True
         if tag == "li":
             self._close_open({"li"}, {"ul", "ol", "menu"})
         elif tag in {"dt", "dd"}:
@@ -135,24 +142,31 @@ class Page(HTMLParser):
                 re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I)
             )
         )
-        if not hidden and tag in self.BLOCK:
-            if tag == "br" and any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
-                self.buffer.append(" ")
+        if not hidden:
+            if tag in self.BLOCK:
+                if tag == "br" and any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
+                    self.buffer.append(" ")
+                    self.flush_claims()
+                else:
+                    self.flush()
+                    self.tag = tag
+            elif tag in self.CLAIM_BLOCK:
                 self.flush_claims()
-            else:
-                self.flush()
-                self.tag = tag
         if tag not in self.VOID:
             if len(self.stack) >= 256:
                 raise ValueError("Excessive nesting")
             self.stack.append((tag, hidden, a.get("type", "").lower().split(";")[0]))
 
     def handle_endtag(self, tag):
+        self.has_markup = True
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                if tag in self.BLOCK and not self.stack[i][1]:
-                    self.flush()
-                    self.tag = ""
+                if not self.stack[i][1]:
+                    if tag in self.BLOCK:
+                        self.flush()
+                        self.tag = ""
+                    elif tag in self.CLAIM_BLOCK:
+                        self.flush_claims()
                 del self.stack[i:]
                 break
 
@@ -291,7 +305,7 @@ def affirmative(text, pattern, *, allow_referral=False):
             continue
         if allow_referral and DISCLAIMER_REFERRAL.search(prefix):
             continue
-        if re.match(r" (?:is|are|was|were) (?:not|never)\b", text[m.end() : m.end() + 16]):
+        if re.match(r"[ \t]+(?:is|are|was|were)\s+(?:not|never)\b", text[m.end() : m.end() + 20]):
             continue
         return True
     return False
@@ -481,7 +495,10 @@ def cited_urls(answer):
                     break
                 paren -= 1
             elif ch == "[":
-                bracket += 1
+                if end == match.end():
+                    bracket += 1
+                else:
+                    break
             elif ch == "]":
                 if bracket == 0:
                     break
