@@ -1150,6 +1150,60 @@ class HardeningAuditRegression(unittest.TestCase):
             text = skill.read_text(encoding="utf-8")
             self.assertNotIn("parapro-aeo-setup", text, skill.parent.name)
 
+    def test_bugbot_folds_head_template_depth_robots_delay_group_and_private_port_dns(self):
+        # 1. <noscript><img> and <template><div> inside <head> must NOT trigger implicit <body>
+        head_tmpl = (
+            '<!doctype html><html><head>'
+            '<noscript><img src="/pixel.gif"></noscript>'
+            '<template><div>Hidden template</div></template>'
+            '<title>Real Title</title>'
+            '<meta name="description" content="Real desc">'
+            '</head><body><h1>Main</h1><p>Visible copy.</p></body></html>'
+        )
+        pdata, _ = v.read_page(html(head_tmpl))
+        self.assertEqual(pdata["title"], "Real Title")
+        self.assertFalse(pdata["ssr"]["metadata_in_body"])
+        self.assertEqual(pdata["missing_alt_count"], 0)
+        self.assertEqual(pdata["ssr"]["visible_word_estimate"], 3)
+
+        # 2. Robots-disallowed link at max_depth must NOT set crawl_truncated=True
+        routes = {
+            ROBOTS: plain("User-agent: *\nAllow: /\nDisallow: /login\n"),
+            SEED: html('<body><h1>Home</h1><a href="/about">About</a></body>'),
+            ROOT + "/about": html('<body><h1>About</h1><a href="/login">Sign in</a></body>', "/about"),
+        }
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=10, max_depth=1)
+        self.assertFalse(rep["crawl_truncated"])
+        self.assertIn(ROOT + "/login", rep["robots_skipped"])
+
+        # 3. Crawl-delay fallback respects bot group existence (specific group without delay -> 0)
+        r_grp = v.Robots(
+            f"User-agent: *\nCrawl-delay: 10\nAllow: /\n"
+            f"User-agent: {v.BOT}\nAllow: /\n"
+        )
+        self.assertEqual(r_grp.delay(), 0)
+        r_star = v.Robots("User-agent: *\nCrawl-delay: 7\nAllow: /\n")
+        self.assertEqual(r_star.delay(), 7)
+
+        # 4. allow_private + port-qualified domain + dns_fixtures honors fixtures using stripped hostname
+        stg = "http://staging.example.invalid:8080"
+        stg_routes = {
+            stg + "/robots.txt": v.Response(stg + "/robots.txt", 404),
+            stg + "/": v.Response(stg + "/", 200, b"<html><head><title>S</title></head><body><h1>S</h1></body></html>", "text/html"),
+            stg + "/llms.txt": v.Response(stg + "/llms.txt", 404),
+            stg + "/llms-full.txt": v.Response(stg + "/llms-full.txt", 404),
+            stg + "/sitemap.xml": v.Response(stg + "/sitemap.xml", 404),
+        }
+        fixtures = {
+            "staging.example.invalid": ["v=spf1 -all"],
+            "_dmarc.staging.example.invalid": ["v=DMARC1; p=reject; rua=mailto:d@example.invalid"],
+        }
+        with patch.object(v, "get_once", side_effect=lambda u, **kw: stg_routes[u]):
+            srep = v.verify_setup(stg + "/", delay=0, allow_private=True, dns_fixtures=fixtures)
+        self.assertEqual(srep["dns"]["spf"]["state"], "present")
+        self.assertEqual(srep["dns"]["dmarc"]["policy"], "reject")
+
 
 if __name__ == "__main__":
     unittest.main()

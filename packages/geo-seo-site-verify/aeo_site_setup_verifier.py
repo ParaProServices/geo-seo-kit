@@ -682,8 +682,8 @@ class Robots:
 
     def delay(self, bot=BOT):
         name = bot.lower()
-        has_specific = any(name in agents for agents, _ in self._delays)
-        target_agent = name if has_specific else "*"
+        has_group = any(name in agents for agents, _ in self.groups)
+        target_agent = name if has_group else "*"
         return max(
             (
                 float(s)
@@ -960,7 +960,9 @@ class Page(HTMLParser):
     def handle_starttag(self, tag, attrs):
         raw_keys = {k for k, _ in attrs}
         a = {k: v or "" for k, v in attrs}
-        if tag == "body" or (not self.body and tag not in self.HEAD_ONLY):
+        if tag == "body" or (
+            not self.body and not self.raw_non_text_depth and tag not in self.HEAD_ONLY
+        ):
             self._enter_body()
         if tag == "svg":
             self.svg_depth += 1
@@ -1385,12 +1387,12 @@ def crawl(
                 continue
             page_outbound.append(link)
             linked_targets.add(link)
+            if site.policy is not None and not site.policy.allows(_url_path_query(link)):
+                robots_skipped.add(link.partition("?")[0])
+                continue
             if depth >= max_depth:
                 if link not in seen:
                     skipped_by_limit = True
-                continue
-            if site.policy is not None and not site.policy.allows(_url_path_query(link)):
-                robots_skipped.add(link.partition("?")[0])
                 continue
             if len(queue) + len(pages) >= max_pages:
                 if link not in seen:
@@ -2284,22 +2286,23 @@ def verify_setup(
             and key_file.body.removeprefix(b"\xef\xbb\xbf").strip()
             == indexnow_key.encode("ascii"),
         }
+    dns_host = urlsplit(site.seed).hostname or site.host
     dns_applicable = True
     if site.allow_private:
         if dns_fixtures is None:
             dns_applicable = False
         else:
             try:
-                domain(site.host)
+                dns_host = domain(dns_host)
             except Refused:
                 dns_applicable = False
     if not dns_applicable:
         dns = {}
     else:
         try:
-            dns = dns_report(site.host, dns_fixtures, deadline=site.deadline)
+            dns = dns_report(dns_host, dns_fixtures, deadline=site.deadline)
         except TypeError:
-            dns = dns_report(site.host, dns_fixtures)
+            dns = dns_report(dns_host, dns_fixtures)
     report = {
         "host": site.host,
         "page": page,
