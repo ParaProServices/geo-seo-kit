@@ -167,11 +167,19 @@ def prioritize_findings(
                 )
         deep_pages = link_graph.get("deep_pages") or []
         if isinstance(deep_pages, list):
+            depths = {
+                p.get("url"): p.get("click_depth")
+                for p in link_graph.get("pages") or [] if isinstance(p, dict)
+            }
             for entry in deep_pages:
-                if not isinstance(entry, dict):
+                if isinstance(entry, str):
+                    url = entry
+                    depth = int(depths.get(url) or 0)
+                elif isinstance(entry, dict):
+                    url = str(entry.get("url") or "").strip()
+                    depth = int(entry.get("depth") or 0)
+                else:
                     continue
-                url = str(entry.get("url") or "").strip()
-                depth = int(entry.get("depth") or 0)
                 if not url or depth <= 3:
                     continue
                 _add(
@@ -206,6 +214,7 @@ def prioritize_findings(
                 # Log-scale demand so 100+ impression blindspots outrank trivial cosmetic warnings
                 demand_bonus = min(35.0, math.log10(max(1, impressions) + 1) * 14.0)
                 click_bonus = min(10.0, clicks * 2.0)
+                untracked = row.get("gap_reason") == "untracked_in_ai_audit"
                 _add(
                     source="gsc_ai_join",
                     code="gsc_ai_blindspot",
@@ -214,9 +223,11 @@ def prioritize_findings(
                     effort="medium",
                     why_it_matters=(
                         f"Proven Google demand ({impressions} impressions, {clicks} clicks, avg pos {pos:.1f}) "
-                        "with 0% AI citation visibility."
+                        + ("is untracked in the AI audit." if untracked else "with 0% AI mentions.")
                     ),
                     recommended_action=(
+                        f"Track '{query}' in the next brand audit to measure AI visibility."
+                        if untracked else
                         f"Publish or strengthen a dedicated SSR answer block + HTML table + FAQPage targeting '{query}' "
                         "and re-test across LLM engines."
                     ),
@@ -381,5 +392,8 @@ def run(args) -> int:
         brand_audit=read_json(args.brand_audit) if args.brand_audit else None,
         top_n=args.top,
     )
-    emit(args, report, _render_md(report), _render_csv(report))
+    emit(
+        args, report, _render_md(report), _render_csv(report),
+        inputs=(args.site_verify, args.link_graph, args.gsc_join, args.brand_audit),
+    )
     return 0
