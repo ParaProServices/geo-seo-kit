@@ -346,7 +346,8 @@ def record_runs(state, items, hosts, engines, replace=False):
                 all(v == index[key].get(k) for k, v in run.items() if k not in FLAGS),
                 "week already recorded; use --replace to correct it",
             )
-        index[key] = run
+        else:
+            index[key] = run
         submitted[key] = item
     state["weekly_runs"] = sorted(
         index.values(), key=lambda r: (r["run_date_utc"], run_key(r))
@@ -730,15 +731,18 @@ def run(args):
             recommended=args.recommended,
             run_date_utc=args.run_date,
         )
+        outputs = {}
         if args.out:
             distinct(args.config, args.state, args.answer_file, args.out)
-            publish({args.out: pretty([row])})
+            outputs[args.out] = pretty([row])
         if args.record:
             record_runs(state, [row], hosts, engines, args.replace)
             analyze(state, hosts, engines, refresh=True)
             data = pretty(state)
             require(len(data.encode()) <= 8 * 1024 * 1024, "Ledger exceeds size limit")
-            publish({args.state: data})
+            outputs[args.state] = data
+        if outputs:
+            publish(outputs)
         if not args.out:
             print(json.dumps(row, indent=2, allow_nan=False))
         return 0

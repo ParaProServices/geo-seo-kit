@@ -1,6 +1,7 @@
 """Console and module entry points."""
 
 import argparse
+import csv
 import importlib.resources
 import re
 import sys
@@ -27,7 +28,7 @@ from . import (
     sov,
     tracker,
 )
-from .common import is_linked, publish, require
+from .common import check_output_parents, is_linked, publish, require
 
 
 def _configure_examples(parser):
@@ -52,6 +53,7 @@ def _run_examples(args):
             if entry.is_dir():
                 collect(entry, out)
             elif entry.is_file():
+                check_output_parents(dest, out)
                 require(not out.exists(), f"Example file already exists: {out}")
                 files[out] = entry.read_text(encoding="utf-8")
 
@@ -142,6 +144,7 @@ def main(argv=None):
         return args.handler(args)
     except (
         OSError,
+        csv.Error,
         ValueError,
         KeyError,
         TypeError,
