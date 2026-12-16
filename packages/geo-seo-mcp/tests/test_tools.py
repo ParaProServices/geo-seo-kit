@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from parapro_aeo_mcp import network
+from parapro_aeo_mcp import analysis, network
 from parapro_aeo_mcp.tools import call, catalogue
 
 URL = "https://source.example.invalid/news"
@@ -781,6 +781,39 @@ class Offline(unittest.TestCase):
         )
         self.assertTrue(deep_res["ok"], deep_res["findings"])
         self.assertEqual(deep_res["summary"]["cycles"], 0)
+
+        # 8. max-image-preview:none must NOT be misclassified as noindex/robots_restricted
+        mip_schema = call(
+            "aeo_audit_schema",
+            {
+                "html": '<head><meta name="robots" content="index, max-image-preview:none"></head>',
+                "x_robots_tag": "max-image-preview:none",
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
+            },
+        )
+        self.assertFalse(mip_schema["noindex_leakage"]["page_is_noindex"])
+        self.assertTrue(mip_schema["ok"], mip_schema["findings"])
+
+        mip_parity = call(
+            "aeo_check_md_parity",
+            {
+                "html": "<p>hello</p>",
+                "markdown": "hello",
+                "md_headers": {"Content-Type": "text/markdown", "Vary": "Accept", "X-Robots-Tag": "max-image-preview:none"},
+            },
+        )
+        self.assertFalse(mip_parity["summary"]["x_robots_noindex"])
+
+        mip_lint = call(
+            "aeo_lint_html",
+            {"html": '<head><meta name="robots" content="index, max-image-preview:none"></head>'},
+        )
+        self.assertNotIn("robots_restricted", mip_lint["issues"])
+        mip_hdr_lint = analysis.lint_html(
+            "<p>ok</p>",
+            headers={"x-robots-tag": "max-image-preview:none"},
+        )
+        self.assertNotIn("robots_restricted", mip_hdr_lint["issues"])
 
 
 class Online(unittest.TestCase):

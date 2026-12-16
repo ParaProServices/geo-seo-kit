@@ -332,7 +332,13 @@ def lint_html(html, canonical_url=None, headers=None):
     if missing_social:
         issues.append("social_meta_missing")
     directives = page.robots + [(headers or {}).get("x-robots-tag", "").lower()]
-    if any(re.search(r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b", d) for d in directives):
+    if any(
+        re.search(
+            r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b",
+            re.sub(r"\bmax-image-preview\s*:\s*none\b", "", d),
+        )
+        for d in directives
+    ):
         issues.append("robots_restricted")
     if page.nosnippet:
         issues.append("data_nosnippet")

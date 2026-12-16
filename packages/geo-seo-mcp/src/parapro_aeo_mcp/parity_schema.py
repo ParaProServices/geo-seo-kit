@@ -283,6 +283,15 @@ def _extract_markdown(markdown):
     }
 
 
+def _has_noindex(value, *, allow_agent_prefix=False):
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    cleaned = re.sub(r"\bmax-image-preview\s*:\s*none\b", "", text)
+    pattern = r"(?:^|[,\s:])(?:noindex|none)\b" if allow_agent_prefix else r"(?:^|[,\s])(?:noindex|none)\b"
+    return bool(re.search(pattern, cleaned))
+
+
 def _norm_headers(raw):
     if not raw:
         return {}
@@ -582,7 +591,7 @@ def check_md_parity(
 
     x_robots_noindex = None
     if m_hdrs:
-        x_robots_noindex = any(re.search(r"(?:^|[,\s:])(?:noindex|none)\b", v.lower()) for v in m_hdrs.get("x-robots-tag", []))
+        x_robots_noindex = any(_has_noindex(v, allow_agent_prefix=True) for v in m_hdrs.get("x-robots-tag", []))
         if not x_robots_noindex:
             add("md_missing_x_robots_noindex", "medium", "Markdown response missing `X-Robots-Tag: noindex`.", "Emit `X-Robots-Tag: noindex, follow` on Markdown responses.")
 
@@ -776,9 +785,9 @@ def audit_schema(
         ext = _HtmlExtractor(html)
         raw_texts.extend(ext.jsonld_raw)
         for rname, rcontent in ext.robots_meta:
-            if re.search(r"(?:^|[,\s])(?:noindex|none)\b", rcontent):
+            if _has_noindex(rcontent, allow_agent_prefix=False):
                 robots_sources.append(f"meta:{rname}={_clean(rcontent)}")
-    if x_robots_tag and re.search(r"(?:^|[,\s:])(?:noindex|none)\b", x_robots_tag.lower()):
+    if x_robots_tag and _has_noindex(x_robots_tag, allow_agent_prefix=True):
         robots_sources.append(f"x-robots-tag:{_clean(x_robots_tag.lower())}")
 
     parsed_docs = []
