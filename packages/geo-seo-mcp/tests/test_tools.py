@@ -445,6 +445,56 @@ class Offline(unittest.TestCase):
         self.assertEqual(len(prio_res["top_actions"]), 3)
         self.assertEqual(prio_res["top_actions"][0]["code"], "robots_blocks_ai_crawler")
 
+    def test_validation_bounds_negation_boundaries_citations_and_heading_br(self):
+        # 1. Numeric bounds and non-finite float rejection in validate()/call()
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_attribute_ai_traffic",
+                {"referrals": [{"engine": "e", "visits": -1}]},
+            )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_attribute_ai_traffic",
+                {
+                    "referrals": [{"engine": "e", "visits": 1}],
+                    "citation_rates": [{"engine": "e", "link_rate_pct": 101}],
+                },
+            )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_check_md_parity",
+                {"html": "<p>a</p>", "markdown": "a", "max_word_drift_pct": float("inf")},
+            )
+
+        # 2. Negation does not cross paragraph or newline boundaries
+        html_neg = call("aeo_lint_html", {"html": "<p>No</p><p>We guarantee results.</p>"})
+        self.assertIn("guarantee", html_neg["claim_risks"])
+        llm_neg = call(
+            "aeo_audit_llm_accuracy",
+            {"answer": "No\nWe guarantee results.", "rules": {"forbidden_claims": ["free"]}},
+        )
+        self.assertIn("guarantee", llm_neg["legal_risks"])
+
+        # 3. cited_urls preserves IPv6 & balanced parens, rejects bad port
+        from parapro_aeo_mcp.analysis import cited_urls
+
+        urls = list(
+            cited_urls(
+                "See https://[2001:db8::1]/a and (https://a.invalid/Foo_(bar)). "
+                "Bad port https://a.invalid:bad/ should be ignored."
+            )
+        )
+        self.assertEqual(urls, ["https://[2001:db8::1]/a", "https://a.invalid/Foo_(bar)"])
+
+        # 4. <br> inside heading does not split BLUF capsule measurement
+        words_40 = " ".join(f"word{i}" for i in range(40))
+        br_res = call(
+            "aeo_lint_html",
+            {"html": f"<h1>Title</h1><h2>Topic<br>continued</h2><p>{words_40}</p>"},
+        )
+        self.assertEqual(br_res["capsules"], [{"words": 40, "covered": True}])
+        self.assertNotIn("bluf_capsule", br_res["issues"])
+
     def test_md_parity_and_schema_audit_tools(self):
         html = (
             '<html><head><link rel="alternate" type="text/markdown" href="https://example.invalid/guide.md"></head>'

@@ -32,7 +32,7 @@ Open **View raw config** in the MCP manager. Use [Antigravity's configuration](h
 ```json
 {
   "mcpServers": {
-    "geo-seo": { "command": "geo-seo-mcp", "args": [] }
+    "geo_seo": { "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -44,7 +44,7 @@ Use [project scope](https://code.claude.com/docs/en/mcp) in `.mcp.json` at the p
 ```json
 {
   "mcpServers": {
-    "geo-seo": { "type": "stdio", "command": "geo-seo-mcp", "args": [] }
+    "geo_seo": { "type": "stdio", "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -54,7 +54,7 @@ Use [project scope](https://code.claude.com/docs/en/mcp) in `.mcp.json` at the p
 Add a [stdio server](https://developers.openai.com/codex/mcp/) to `~/.codex/config.toml`.
 
 ```toml
-[mcp_servers.geo-seo]
+[mcp_servers.geo_seo]
 command = "geo-seo-mcp"
 args = []
 ```
@@ -66,7 +66,7 @@ Use [Cursor's MCP configuration](https://cursor.com/docs/mcp) in `.cursor/mcp.js
 ```json
 {
   "mcpServers": {
-    "geo-seo": { "command": "geo-seo-mcp", "args": [] }
+    "geo_seo": { "command": "geo-seo-mcp", "args": [] }
   }
 }
 ```
@@ -76,7 +76,7 @@ Use [Cursor's MCP configuration](https://cursor.com/docs/mcp) in `.cursor/mcp.js
 Add a stdio server to `~/.grok/config.toml` globally or `.grok/config.toml` in a project.
 
 ```toml
-[mcp_servers.geo-seo]
+[mcp_servers.geo_seo]
 command = "geo-seo-mcp"
 args = []
 ```

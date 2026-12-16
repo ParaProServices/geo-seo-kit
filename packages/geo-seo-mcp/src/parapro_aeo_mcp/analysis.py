@@ -11,6 +11,15 @@ def normalize(text):
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
+def normalize_lines(text):
+    lines = []
+    for line in re.split(r"[\r\n]+", unicodedata.normalize("NFC", text)):
+        collapsed = " ".join(line.split())
+        if collapsed:
+            lines.append(collapsed)
+    return "\n".join(lines)
+
+
 def reject_constant(_):
     raise ValueError("Invalid JSON number")
 
@@ -118,8 +127,11 @@ class Page(HTMLParser):
             )
         )
         if not hidden and tag in self.BLOCK:
-            self.flush()
-            self.tag = tag
+            if tag == "br" and any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
+                self.buffer.append(" ")
+            else:
+                self.flush()
+                self.tag = tag
         if tag not in self.VOID:
             if len(self.stack) >= 256:
                 raise ValueError("Excessive nesting")
@@ -150,7 +162,7 @@ class Page(HTMLParser):
         self.buffer.append(data)
 
     def surfaces(self):
-        yield "html", self.visible
+        yield "html", "\n".join(s for _, s in self.blocks)
         yield "metadata", ". ".join(self.metadata)
         for obj in self.jsonld:
             yield "json_ld", ". ".join(strings(obj))
@@ -313,7 +325,7 @@ def lint_html(html, canonical_url=None, headers=None):
     if page.nosnippet:
         issues.append("data_nosnippet")
     schema = schema_issues(page)
-    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize(text))})
+    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize_lines(text))})
     issues.extend(schema + claims)
     return {
         "ok": not issues,
@@ -356,7 +368,7 @@ def check_brand_claims(content, facts):
         raise ValueError("Unknown launch_status. Use prelaunch or live")
     findings = []
     for surface, text in surfaces:
-        text = normalize(text)
+        text = normalize_lines(text)
         if (pending and affirmative(text, LAUNCH)) or (
             live
             and affirmative(
@@ -371,10 +383,25 @@ def check_brand_claims(content, facts):
 
 
 def cited_urls(answer):
-    for match in re.finditer(r"""(?<![\w/])https://[^\s<>"'\])]+""", answer):
-        url = match[0].rstrip(".,;:")
+    for match in re.finditer(r"""(?<![\w/])https://[^\s<>"']+""", answer):
+        url = match[0]
+        while url:
+            trimmed = url.rstrip(".,;:")
+            if trimmed.endswith(")") and trimmed.count(")") > trimmed.count("("):
+                trimmed = trimmed[:-1]
+            elif trimmed.endswith("]") and trimmed.count("]") > trimmed.count("["):
+                trimmed = trimmed[:-1]
+            elif trimmed.endswith("}") and trimmed.count("}") > trimmed.count("{"):
+                trimmed = trimmed[:-1]
+            else:
+                url = trimmed
+                break
+            url = trimmed
+        if not url:
+            continue
         try:
             parts = urlsplit(url)
+            _ = parts.port
             if parts.hostname and parts.username is None:
                 yield url
         except ValueError:
@@ -382,7 +409,7 @@ def cited_urls(answer):
 
 
 def audit_llm_accuracy(answer, rules):
-    text = normalize(answer)
+    text = normalize_lines(answer)
     hallucinations = [
         s
         for s in rules.get("forbidden_claims", [])

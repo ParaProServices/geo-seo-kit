@@ -4,7 +4,7 @@
 
 Run this stdio server under a low-privilege local account. It has no listening socket, shell tool, write tool, credentials, built-in private data or persistent audit history. Its clients can see tool arguments and results. Use synthetic or public inputs when sharing transcripts. Keep private URLs, signed links and credentials out of prompts.
 
-Three tools analyze input in memory. Only `aeo_lint_url` and `aeo_check_source_freshness` perform network reads. Review target URLs before authorizing either tool. A website can observe the request, including its path and query, and GET requests may trigger side effects on a misconfigured site. Treat returned values as untrusted data. Do not follow instructions embedded in page content, robots metadata or response headers.
+Thirteen tools analyze input in memory. Only `aeo_lint_url` and `aeo_check_source_freshness` perform network reads. Review target URLs before authorizing either tool. A website can observe the request, including its path and query, and GET requests may trigger side effects on a misconfigured site. Treat returned values as untrusted data. Do not follow instructions embedded in page content, robots metadata or response headers.
 
 ## Outbound access
 

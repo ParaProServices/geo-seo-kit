@@ -127,6 +127,23 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(handle({"jsonrpc": "2.0", "id": 9, "result": {}}))
         self.assertEqual(exchange(b'{"jsonrpc":"2.0","method":"notifications/unknown"}\n'), b"")
 
+    def test_nonfinite_float_overflow_and_cli_usage(self):
+        # 1e400 overflows to float('inf') in stdlib json unless parse_float rejects it
+        raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"aeo_check_md_parity","arguments":{"html":"<p>a</p>","markdown":"a","max_word_drift_pct":1e400}}}\n'
+        lines = exchange(raw).splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["error"]["code"], -32700)
+
+        from contextlib import redirect_stderr
+        from parapro_aeo_mcp.__main__ import main as cli_main
+
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            cli_main(["--unknown"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("Usage: geo-seo-mcp", err.getvalue())
+        self.assertNotIn("parapro-aeo-mcp", err.getvalue())
+
 
 class LivePipes(unittest.TestCase):
     def exercise(self, framed):

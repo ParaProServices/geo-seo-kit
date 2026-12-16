@@ -136,20 +136,95 @@ def resolve(host):
     return public_ip(host)
 
 
+class _DeadlineRawIO(io.RawIOBase):
+    def __init__(self, sock, deadline, read_timeout):
+        self._sock = sock
+        self._deadline = deadline
+        self._read_timeout = read_timeout
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Source did not respond within {CALL_TIMEOUT} s")
+        self._sock.settimeout(min(self._read_timeout, remaining))
+        return self._sock.recv_into(b)
+
+
+class _DeadlineSocket:
+    def __init__(self, sock, deadline, read_timeout):
+        self._sock = sock
+        self._deadline = deadline
+        self._read_timeout = read_timeout
+
+    def _cap_timeout(self):
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Source did not respond within {CALL_TIMEOUT} s")
+        self._sock.settimeout(min(self._read_timeout, remaining))
+
+    def recv(self, bufsize, flags=0):
+        self._cap_timeout()
+        return self._sock.recv(bufsize, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        self._cap_timeout()
+        return self._sock.recv_into(buffer, nbytes, flags)
+
+    def send(self, data, flags=0):
+        self._cap_timeout()
+        return self._sock.send(data, flags)
+
+    def sendall(self, data, flags=0):
+        self._cap_timeout()
+        return self._sock.sendall(data, flags)
+
+    def makefile(self, mode="r", buffering=None, *args, **kwargs):
+        if "b" in mode and "w" not in mode and "+" not in mode:
+            raw = _DeadlineRawIO(self._sock, self._deadline, self._read_timeout)
+            if buffering == 0:
+                return raw
+            bufsize = buffering if isinstance(buffering, int) and buffering > 0 else io.DEFAULT_BUFFER_SIZE
+            return io.BufferedReader(raw, buffer_size=bufsize)
+        return self._sock.makefile(mode, buffering, *args, **kwargs)
+
+    def close(self):
+        return self._sock.close()
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, ip):
+    def __init__(self, host, ip, deadline=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_default_certs()
         super().__init__(host, 443, timeout=TIMEOUT, context=context)
         self.ip = ip
+        self._deadline = deadline
 
     def connect(self):
         family = socket.AF_INET6 if self.ip.version == 6 else socket.AF_INET
+        connect_timeout = self.timeout
+        if self._deadline is not None:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Source did not respond within {CALL_TIMEOUT} s")
+            connect_timeout = min(self.timeout, remaining)
         with socket.socket(family, socket.SOCK_STREAM) as raw:
-            raw.settimeout(self.timeout)
+            raw.settimeout(connect_timeout)
             raw.connect((str(self.ip), 443))
-            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+            tls_sock = self._context.wrap_socket(raw, server_hostname=self.host)
+            self.sock = (
+                _DeadlineSocket(tls_sock, self._deadline, self.timeout)
+                if self._deadline is not None
+                else tls_sock
+            )
 
 
 @dataclass(frozen=True)
@@ -174,17 +249,20 @@ class Response:
 
 
 def read_body(response, limit, deadline=None):
-    encoding = response.getheader("Content-Encoding", "identity").lower()
+    encoding_raw = response.getheader("Content-Encoding", "identity")
+    encoding = (encoding_raw if encoding_raw is not None else "identity").strip().lower() or "identity"
     if encoding not in ("identity", "gzip"):
         raise ValueError("Encoded response refused")
-    size = response.getheader("Content-Length")
+    size_raw = response.getheader("Content-Length")
+    size = size_raw.strip() if size_raw is not None else None
+    te_raw = response.getheader("Transfer-Encoding")
+    te = te_raw.strip().lower() if te_raw is not None else ""
     if size is not None:
-        if (
-            not (size.isascii() and size.isdigit())
-            or int(size) > limit
-            or response.getheader("Transfer-Encoding")
-        ):
+        if not (size.isascii() and size.isdigit()) or int(size) > limit or te:
             raise ValueError("Invalid or excessive response size")
+    if te:
+        if te != "chunked" or getattr(response, "chunked", None) is False:
+            raise ValueError("Unsupported or undecoded Transfer-Encoding")
     data = bytearray()
     call_deadline = deadline if deadline is not None else _DEADLINE.get()
     body_deadline = time.monotonic() + TIMEOUT
@@ -201,10 +279,12 @@ def read_body(response, limit, deadline=None):
             except OSError:
                 pass
         chunk = response.read1(min(65536, limit + 1 - len(data)))
+        if time.monotonic() > effective_deadline:
+            raise ValueError("Response exceeded read limits")
         if not chunk:
             break
         data.extend(chunk)
-        if len(data) > limit or time.monotonic() > effective_deadline:
+        if len(data) > limit:
             raise ValueError("Response exceeded read limits")
     if size is not None and len(data) != int(size):
         raise ValueError("Incomplete response")
@@ -224,6 +304,8 @@ def request(parts, limit, deadline=None):
     if call_deadline is not None and call_deadline - time.monotonic() <= 0:
         raise ValueError(f"Source did not respond within {CALL_TIMEOUT} s")
     conn = PinnedHTTPS(parts.hostname, resolve(parts.hostname))
+    if call_deadline is not None and hasattr(conn, "_deadline"):
+        conn._deadline = call_deadline
     timed_out = threading.Event()
     timer = None
     if call_deadline is not None:
@@ -256,6 +338,8 @@ def request(parts, limit, deadline=None):
             },
         )
         with conn.getresponse() as response:
+            if timed_out.is_set() or (call_deadline is not None and time.monotonic() > call_deadline):
+                raise ValueError(f"Source did not respond within {CALL_TIMEOUT} s")
             msg = getattr(response, "headers", None)
             locations = msg.get_all("Location") if hasattr(msg, "get_all") else None
             if isinstance(locations, list) and len(locations) > 1:
@@ -269,9 +353,11 @@ def request(parts, limit, deadline=None):
                         raise ValueError("Response header exceeded limit")
                     headers[k.lower()] = val
             body = read_body(response, limit, call_deadline) if response.status == 200 else b""
+            if timed_out.is_set() or (call_deadline is not None and time.monotonic() > call_deadline):
+                raise ValueError(f"Source did not respond within {CALL_TIMEOUT} s")
             return Response(parts.geturl(), response.status, headers, body)
     except (OSError, http.client.HTTPException) as exc:
-        if timed_out.is_set():
+        if timed_out.is_set() or (call_deadline is not None and time.monotonic() >= call_deadline):
             raise ValueError(f"Source did not respond within {CALL_TIMEOUT} s") from exc
         raise
     finally:
@@ -334,8 +420,6 @@ def allowed(policy, path, agent=AGENT):
             for name in groups:
                 if name in agents:
                     groups[name].append((octets(value), key == "allow"))
-        elif key != "sitemap":
-            has_rules = True
     rules = groups[token] if token in seen else groups["*"]
     target = octets(path)
     return max(((len(p), ok) for p, ok in rules if p and matches(p, target)), default=(0, True))[1]

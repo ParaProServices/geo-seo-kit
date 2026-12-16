@@ -429,8 +429,16 @@ class PolicyAndLimits(unittest.TestCase):
             "User-agent: ParaproAEO\nCrawl-delay: 5\n"
             "User-agent: *\nDisallow: /\n"
         )
-        self.assertTrue(net.allowed(unrelated_before_wildcard, "/public"))
+        # RFC 9309 §2.2.4: unknown/other records (Crawl-delay) must not split a User-agent group.
+        self.assertFalse(net.allowed(unrelated_before_wildcard, "/public"))
         self.assertFalse(net.allowed(unrelated_before_wildcard, "/public", "GPTBot"))
+
+        # #27 §2: Crawl-delay and Content-Signal between User-agent lines do not split the group
+        for sep_line in ("Crawl-delay: 10", "Content-Signal: ai-input=no", "Sitemap: https://a.invalid/s.xml"):
+            policy = f"User-agent: GPTBot\n{sep_line}\nUser-agent: ClaudeBot\nDisallow: /\n"
+            with self.subTest(sep_line=sep_line):
+                self.assertFalse(net.allowed(policy, "/", "GPTBot"))
+                self.assertFalse(net.allowed(policy, "/", "ClaudeBot"))
 
         multi_named = (
             "User-agent: *\nDisallow: /\n"
@@ -440,6 +448,106 @@ class PolicyAndLimits(unittest.TestCase):
         self.assertTrue(net.allowed(multi_named, "/a"))
         self.assertFalse(net.allowed(multi_named, "/b"))
         self.assertTrue(net.allowed(multi_named, "/c"))
+
+    def test_header_drip_deadline_eof_deadline_and_header_ows(self):
+        # 1. #27 §1: slow-drip response headers bounded by CALL_TIMEOUT (even with 1 byte every 0.08s)
+        import threading
+
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.bind(("127.0.0.1", 0))
+        port = server_sock.getsockname()[1]
+        server_sock.listen(1)
+        stop_srv = threading.Event()
+
+        def drip_server():
+            try:
+                server_sock.settimeout(3.0)
+                conn, _ = server_sock.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(4096)
+                    except OSError:
+                        pass
+                    payload = b"HTTP/1.1 200 OK\x0d\x0a" + b"X-Slow: " + b"a" * 60 + b"\x0d\x0a\x0d\x0ahi"
+                    for i in range(len(payload)):
+                        if stop_srv.is_set():
+                            break
+                        try:
+                            conn.sendall(payload[i : i + 1])
+                        except OSError:
+                            break
+                        stop_srv.wait(0.08)
+            finally:
+                server_sock.close()
+
+        t = threading.Thread(target=drip_server, daemon=True)
+        t.start()
+        try:
+            class PlainLoopbackConn(net.PinnedHTTPS):
+                def connect(self):
+                    raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    raw.settimeout(self.timeout)
+                    raw.connect(("127.0.0.1", port))
+                    self.sock = (
+                        net._DeadlineSocket(raw, self._deadline, self.timeout)
+                        if self._deadline is not None
+                        else raw
+                    )
+
+            with (
+                patch.object(net, "CALL_TIMEOUT", 0.25),
+                patch("socket.getaddrinfo", return_value=[record(PUBLIC)]),
+                patch.object(net, "PinnedHTTPS", PlainLoopbackConn),
+            ):
+                started = time.monotonic()
+                with self.assertRaisesRegex(ValueError, "did not respond within"):
+                    net.fetch(URL)
+                elapsed = time.monotonic() - started
+                self.assertLess(elapsed, 1.5)
+        finally:
+            stop_srv.set()
+            t.join(timeout=2.0)
+
+        # 2. #14 §2: read_body checks expired deadline before breaking on EOF
+        resp_eof = MagicMock()
+        resp_eof.getheader.side_effect = {}.get
+        resp_eof.fp = None
+        resp_eof.read1.side_effect = [b"hi", b""]
+        ticks = iter([0.0, 0.0, 0.2, 0.2, 5.0])
+        with patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
+            with self.assertRaisesRegex(ValueError, "exceeded read limits"):
+                net.read_body(resp_eof, 64, deadline=1.0)
+
+        # 3. #14 §2: trailing OWS on Content-Length & Content-Encoding accepted
+        resp_ows_cl = MagicMock()
+        resp_ows_cl.getheader.side_effect = {"Content-Length": "5 "}.get
+        resp_ows_cl.fp = None
+        resp_ows_cl.read1.side_effect = io.BytesIO(b"hello").read1
+        self.assertEqual(net.read_body(resp_ows_cl, 64), b"hello")
+
+        resp_ows_gz = MagicMock()
+        resp_ows_gz.getheader.side_effect = {"Content-Encoding": "gzip "}.get
+        resp_ows_gz.fp = None
+        resp_ows_gz.read1.side_effect = io.BytesIO(gzip.compress(b"ok")).read1
+        self.assertEqual(net.read_body(resp_ows_gz, 64), b"ok")
+
+        # 4. #14 §2: undecoded Transfer-Encoding: chunked (with trailing OWS) refused
+        class FakeSock:
+            def __init__(self, raw):
+                self._buf = io.BytesIO(raw)
+
+            def makefile(self, mode):
+                return self._buf
+
+        raw_te = b"HTTP/1.1 200 OK\x0d\x0aTransfer-Encoding: chunked \x0d\x0a\x0d\x0a5\x0d\x0ahello\x0d\x0a0\x0d\x0a\x0d\x0a"
+        te_resp = http.client.HTTPResponse(FakeSock(raw_te))
+        te_resp.begin()
+        try:
+            with self.assertRaisesRegex(ValueError, "Transfer-Encoding"):
+                net.read_body(te_resp, 64)
+        finally:
+            te_resp.close()
 
     def test_read_body_handles_closed_socket_after_first_chunk(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
