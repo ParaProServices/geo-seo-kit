@@ -263,7 +263,7 @@ def preflight(page: Report, doc: Document, url: str, headers: list[str]) -> None
         )
 
 
-def discovery_metadata(page: Report, doc: Document) -> None:
+def discovery_metadata(page: Report, doc: Document) -> str:
     contents = defaultdict(list)
     for node in doc.tags["meta"]:
         content = clean(node.attrs.get("content", ""))
@@ -288,6 +288,7 @@ def discovery_metadata(page: Report, doc: Document) -> None:
             if not contents[attribute, tag]:
                 code = tag.replace(":", "_")
                 issue(page, f"V02.{code}_missing", f"No nonempty {tag} metadata.")
+    return descriptions[0] if descriptions else ""
 
 
 def passages(
@@ -810,7 +811,7 @@ def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
 def inspect_html(page: Report, html: str, headers: list[str], profile=None) -> None:
     doc = Document(html)
     preflight(page, doc, page["final_url"], headers)
-    discovery_metadata(page, doc)
+    description = discovery_metadata(page, doc)
     blocks, counts = extract(doc.root, main_only=True)
     claim_blocks, all_counts = extract(doc.root, main_only=False)
     page["data_nosnippet"] = all_counts["data-nosnippet"]
@@ -822,6 +823,8 @@ def inspect_html(page: Report, html: str, headers: list[str], profile=None) -> N
         )
     passages(page, doc, blocks, counts)
     raw_headings = {tag: len(doc.tags[tag]) for tag in sorted(HEADINGS)}
+    page["metrics"]["description"] = description
+    page["metrics"]["description_chars"] = len(description)
     page["metrics"]["document_headings"] = raw_headings
     if raw_headings != page["metrics"]["headings"]:
         issue(
