@@ -2,8 +2,27 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
+
+
+def _usd(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite number >= 0")
+    return value
+
+
+def _count(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be an integer >= 0")
+    return value
+
+
+def _micros(usd: float, rounding: str) -> int:
+    # Caps round down and charges round up, so rounding can never add headroom.
+    return int((Decimal(str(usd)) * 1_000_000).to_integral_value(rounding=rounding))
 
 
 class BudgetExceededError(RuntimeError):
@@ -26,14 +45,16 @@ class SpendGuard:
     ledger: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if self.max_budget_usd < 0:
-            raise ValueError("max_budget_usd must be >= 0")
-        if self.max_requests < 0:
-            raise ValueError("max_requests must be >= 0")
+        _usd(self.max_budget_usd, "max_budget_usd")
+        _count(self.max_requests, "max_requests")
+        _count(self.cost_micros_used, "cost_micros_used")
+        _count(self.requests_used, "requests_used")
+        if not isinstance(self.allow_write, bool):
+            raise ValueError("allow_write must be a boolean")
 
     @property
     def max_cost_micros(self) -> int:
-        return int(round(self.max_budget_usd * 1_000_000))
+        return _micros(self.max_budget_usd, ROUND_FLOOR)
 
     @property
     def remaining_usd(self) -> float:
@@ -46,11 +67,11 @@ class SpendGuard:
             )
 
     def charge(self, *, action: str, cost_usd: float = 0.0, requests: int = 1, is_write: bool = False) -> None:
-        if cost_usd < 0 or requests < 0:
-            raise ValueError("cost_usd and requests must be >= 0")
+        _usd(cost_usd, "cost_usd")
+        _count(requests, "requests")
         if is_write:
             self.require_write(action)
-        add_micros = int(round(cost_usd * 1_000_000))
+        add_micros = _micros(cost_usd, ROUND_CEILING)
         if self.max_requests > 0 and (self.requests_used + requests) > self.max_requests:
             raise BudgetExceededError(
                 f"Request cap exceeded for '{action}': {self.requests_used + requests} > {self.max_requests}"
