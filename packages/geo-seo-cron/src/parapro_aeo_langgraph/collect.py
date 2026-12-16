@@ -68,6 +68,12 @@ def _first_str(*values: Any) -> str:
 
 def _page_from_lint(data: Any) -> list[dict[str, Any]]:
     """Convert an aeo-kit lint JSON report or page list into runner page records."""
+    pages, _ = _parse_lint_pages(data)
+    return pages
+
+
+def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], bool]:
+    """Convert an aeo-kit lint JSON report or page list into runner page records and whether any entry supplied claims."""
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
         items = data["pages"]
     elif isinstance(data, list):
@@ -79,6 +85,7 @@ def _page_from_lint(data: Any) -> list[dict[str, Any]]:
     if not items:
         raise ValueError("lint-json contains no pages")
     pages: list[dict[str, Any]] = []
+    any_claims_provided = False
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("lint-json entries must be JSON objects")
@@ -99,6 +106,7 @@ def _page_from_lint(data: Any) -> list[dict[str, Any]]:
         elif not isinstance(raw_claims, dict):
             raise ValueError("lint-json entry claims must be a JSON object mapping strings to strings")
         else:
+            any_claims_provided = True
             claims = {}
             for k, v in raw_claims.items():
                 if not isinstance(k, str) or not isinstance(v, str):
@@ -113,7 +121,7 @@ def _page_from_lint(data: Any) -> list[dict[str, Any]]:
                 "claims": claims,
             }
         )
-    return pages
+    return pages, any_claims_provided
 
 
 def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
@@ -180,14 +188,23 @@ def build_config(
 ) -> dict[str, Any]:
     prior_week(week)
     pages: list[dict[str, Any]] = []
+    any_claims_provided = False
     for path in lint_files or []:
-        pages.extend(_page_from_lint(_read_json(path)))
+        parsed_pages, has_claims = _parse_lint_pages(_read_json(path))
+        pages.extend(parsed_pages)
+        any_claims_provided = any_claims_provided or has_claims
     expected_claims: dict[str, str] = {}
     if expected_claims_file is not None:
         raw_claims = _read_json(expected_claims_file)
         if not isinstance(raw_claims, dict):
             raise ValueError("expected-claims JSON must be an object mapping claim names to strings")
         expected_claims = raw_claims
+        if expected_claims and not any_claims_provided:
+            raise ValueError(
+                "--expected-claims requires page entries with a 'claims' mapping; "
+                "native geo-seo lint JSON does not extract claims "
+                "(supply page JSON objects containing a 'claims' dict or omit --expected-claims)"
+            )
     if tracker_state_file is not None:
         if not brand:
             raise ValueError("--tracker-state requires --brand")

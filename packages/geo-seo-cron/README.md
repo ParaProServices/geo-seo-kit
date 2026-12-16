@@ -46,11 +46,14 @@ geo-seo-cron-collect \
   --monitor-id example-site \
   --week 2026-W50 \
   --lint-json lint-home.json \
-  --expected-claims expected_claims.json \
   --tracker-state tracker/state.json \
   --brand example \
   --max-budget-usd 1.00 \
   --out run_config.json
+
+# Note: native `geo-seo lint` JSON does not extract structured claims. Only pass
+# `--expected-claims expected_claims.json` when your `--lint-json` input consists of
+# page objects that include a `"claims": {"<key>": "<value>"}` mapping.
 
 # 3. Run the weekly monitor (add --dry-run to evaluate without writing files)
 geo-seo-cron-run --config run_config.json --out-dir digests/example-site

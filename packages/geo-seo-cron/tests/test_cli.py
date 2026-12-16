@@ -235,55 +235,41 @@ class CliTests(unittest.TestCase):
         finally:
             lock.unlink(missing_ok=True)
 
-        # Real geo-seo-kit lint report envelope (pages[].metrics.title/first_200) -> collect -> run
+        # Real geo-seo-kit lint report envelope (pages[].metrics.title/description/first_200) -> collect -> run
+        # Fails closed if sibling geo-seo-kit source is missing (no silent fallback).
         kit_src = ROOT.parent / "geo-seo-kit/src"
+        self.assertTrue(
+            kit_src.is_dir(),
+            f"sibling geo-seo-kit/src not found at {kit_src}; end-to-end lint test requires it",
+        )
         lint_file = self.path.parent / "lint.json"
-        if kit_src.is_dir():
-            html_file = self.path.parent / "sample.html"
-            html_file.write_text(
-                "<!doctype html><html lang='en'><head><title>Guide</title></head>"
-                "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
-                encoding="utf-8",
-            )
-            kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
-            res = subprocess.run(  # noqa: S603
-                [
-                    sys.executable,
-                    "-B",
-                    "-m",
-                    "parapro_aeo",
-                    "lint",
-                    "--html-file",
-                    str(html_file),
-                    "--url",
-                    "https://example.invalid/guide",
-                    "--json-out",
-                    str(lint_file),
-                ],
-                capture_output=True,
-                text=True,
-                env=kit_env,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-        else:
-            lint_file.write_text(
-                json.dumps(
-                    {
-                        "pages": [
-                            {
-                                "url": "https://example.invalid/guide",
-                                "final_url": "https://example.invalid/guide",
-                                "metrics": {
-                                    "title": "Guide",
-                                    "first_200": "Direct answer about public records.",
-                                    "main_words": 5,
-                                },
-                            }
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
+        html_file = self.path.parent / "sample.html"
+        html_file.write_text(
+            "<!doctype html><html lang='en'><head><title>Guide</title>"
+            "<meta name='description' content='Verified public guide description.'></head>"
+            "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
+            encoding="utf-8",
+        )
+        kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
+        res = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "parapro_aeo",
+                "lint",
+                "--html-file",
+                str(html_file),
+                "--url",
+                "https://example.invalid/guide",
+                "--json-out",
+                str(lint_file),
+            ],
+            capture_output=True,
+            text=True,
+            env=kit_env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
         tracker_file = self.path.parent / "tracker.json"
         tracker_file.write_text(
             json.dumps(
@@ -317,6 +303,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         cfg_data = json.loads(collected.read_text(encoding="utf-8"))
         self.assertEqual(cfg_data["pages"][0]["title"], "Guide")
+        self.assertEqual(cfg_data["pages"][0]["description"], "Verified public guide description.")
         self.assertIn("Direct answer", cfg_data["pages"][0]["text"])
         out2 = self.path.parent / "reports2"
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -324,6 +311,81 @@ class CliTests(unittest.TestCase):
         rep2 = json.loads((out2 / "2026-W50.json").read_text(encoding="utf-8"))
         self.assertEqual(rep2["sov_summary"]["mentions"], 1)
         self.assertEqual(rep2["sov_summary"]["total_mentions"], 1)
+        # #5: real meta description from geo-seo lint must NOT produce a 'missing description' finding
+        self.assertFalse(
+            any("missing description" in f for f in rep2["lint_findings"]),
+            rep2["lint_findings"],
+        )
+
+        # #30: native geo-seo lint JSON + --expected-claims fails closed (exit 2) rather than emitting false missing claims
+        exp_claims = self.path.parent / "expected_claims.json"
+        exp_claims.write_text(json.dumps({"category": "example"}), encoding="utf-8")
+        collected_bad = self.path.parent / "collected_bad_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err_ec:
+            rc_ec = collect.main(
+                [
+                    "--monitor-id",
+                    "demo-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_file),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_bad),
+                ]
+            )
+        self.assertEqual(rc_ec, 2)
+        self.assertIn("claims", err_ec.getvalue())
+        self.assertFalse(collected_bad.exists())
+
+        # #30: page entries carrying an explicit claims dict still detect mismatch & missing normally
+        claims_pages = self.path.parent / "pages_with_claims.json"
+        claims_pages.write_text(
+            json.dumps(
+                [
+                    {
+                        "url": "https://example.invalid/a",
+                        "title": "A",
+                        "description": "Desc A",
+                        "text": "Body A",
+                        "claims": {"category": "wrong"},
+                    },
+                    {
+                        "url": "https://example.invalid/b",
+                        "title": "B",
+                        "description": "Desc B",
+                        "text": "Body B",
+                        "claims": {},
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        collected_claims = self.path.parent / "collected_with_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc_ok_claims = collect.main(
+                [
+                    "--monitor-id",
+                    "claims-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(claims_pages),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_claims),
+                ]
+            )
+        self.assertEqual(rc_ok_claims, 0)
+        out3 = self.path.parent / "reports3"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--config", str(collected_claims), "--out-dir", str(out3)]), 0)
+        rep3 = json.loads((out3 / "2026-W50.json").read_text(encoding="utf-8"))
+        self.assertIn("https://example.invalid/a mismatch category", rep3["accuracy_findings"])
+        self.assertIn("https://example.invalid/b missing category", rep3["accuracy_findings"])
 
         # Public architecture doc describes neutral checkpointer injection
         arch = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
