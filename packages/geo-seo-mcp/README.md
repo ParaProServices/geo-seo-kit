@@ -353,7 +353,7 @@ python -m unittest discover -s tests -v
 
 ## Distribution
 
-[SECURITY.md](SECURITY.md) documents network limits and trust boundaries. [LICENSE](LICENSE) contains the MIT license.
+[SECURITY.md](SECURITY.md) documents network limits and trust boundaries. [LICENSE](LICENSE) contains the MIT license; [NOTICE](NOTICE) documents third-party attribution for the embedded CC BY-SA 3.0 Schema.org vocabulary.
 
 [server.json](server.json) targets the [Official MCP Registry](https://modelcontextprotocol.io/registry/quickstart) under `io.github.paraproservices/geo-seo-mcp`. The local install above works independently of any publication.
 
