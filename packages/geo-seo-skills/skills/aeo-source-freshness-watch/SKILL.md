@@ -21,22 +21,22 @@ Use an approved inventory of issuing publishers or agencies, official public doc
 LIVE: sends one HTTPS GET per source; `--check` only skips saving.
 
 ```sh
-aeo-kit freshness --help
-aeo-kit freshness --sources sources.json --ledger candidate.json --check
+geo-seo freshness --help
+geo-seo freshness --sources sources.json --ledger candidate.json --check
 ```
 
 3. To capture a candidate, rerun without `--check` against the working copy only. Review the new response again before approval. For local replay use a separate ledger with saved fixtures named by ID, such as `guide.html` for ID `guide`.
 
 ```sh
-aeo-kit freshness --sources sources.json --offline-dir snapshots --ledger replay.json
+geo-seo freshness --sources sources.json --offline-dir snapshots --ledger replay.json
 ```
 
 Keep offline and live ledgers separate. Inspect all source states and the diff, including additions, removals, reconfiguration and header changes.
 
 ## MCP
 
-1. Use `tools/list` on `parapro-aeo-mcp` to verify `aeo_check_source_freshness`. Send `tools/call` with that name and an `arguments` object containing `url` set to one approved public HTTPS source. Save the returned `snapshot` as a candidate.
-2. On subsequent calls add `prior` containing the verified MCP snapshot for that URL, including `sha256`. Inspect `changed`, `diff`, `snapshot.normalization`, `etag` and `last_modified`. A first observation has no comparison. Do not interchange CLI and MCP fingerprints.
+1. Use `tools/list` on `geo-seo-mcp` to verify `aeo_check_source_freshness`. Send `tools/call` with that name and an `arguments` object containing `url` set to one approved public HTTPS source. Save the returned `snapshot` as a candidate.
+2. On subsequent calls add `prior` containing the verified MCP snapshot for that URL, including `sha256`. Inspect `changed`, `content_changed`, `headers_changed`, `diff`, `snapshot.normalization`, `snapshot.etag` and `snapshot.last_modified`. A first observation has no comparison. Do not interchange CLI and MCP fingerprints.
 
 ## Workflow
 

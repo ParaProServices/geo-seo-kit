@@ -105,7 +105,8 @@ def _norm_price(value):
         return ""
     if "." in digits:
         whole, frac = digits.split(".", 1)
-        return whole if set(frac) <= {"0"} else f"{whole}.{frac}"
+        frac = frac.rstrip("0")
+        return f"{whole}.{frac}" if frac else whole
     return digits
 
 
@@ -121,6 +122,12 @@ def score_brand_audit(
     """Score multi-run LLM answers for mention/link consensus, pricing, and fact drift."""
     brand_clean = string(brand, "brand").strip()
     require(isinstance(answers, list) and len(answers) > 0, "answers must be a nonempty list")
+    for name, values in (
+        ("brand_hosts", brand_hosts),
+        ("expected_prices", expected_prices),
+        ("forbidden_claims", forbidden_claims),
+    ):
+        require(isinstance(values, (list, tuple)), f"{name} must be an array")
     hosts = [string(h, "brand_host").strip().casefold() for h in brand_hosts]
     exp_prices_norm = {_norm_price(p) for p in expected_prices if _norm_price(p)}
     forbidden = [string(c, "forbidden_claim").strip() for c in forbidden_claims]
@@ -305,6 +312,18 @@ def _render_score_csv(report):
     return buf.getvalue()
 
 
+def weighted_rate(rows, field):
+    """Pool reported percentages by observation count, omitting unavailable rates."""
+    total = 0
+    weighted = 0.0
+    for row in rows:
+        if row.get(field) is not None:
+            runs = int(row.get("runs", 1))
+            weighted += float(row[field]) * runs
+            total += runs
+    return round(weighted / total, 2) if total else None
+
+
 def _noise_floor_pct(base_runs, curr_runs, min_delta_pct):
     """Single-run flip noise floor (+0.2 rounding slack) so 1-of-3 jitter is not misread as verified lift."""
     smallest = min(max(1, int(base_runs or 1)), max(1, int(curr_runs or 1)))
@@ -319,9 +338,11 @@ def _classify_prompt_change(base_row, curr_row, min_delta_pct):
     noise_floor = _noise_floor_pct(base_row.get("runs", 1), curr_row.get("runs", 1), min_delta_pct)
     strong_signal = (abs(m_delta) > noise_floor) or (abs(l_delta) > noise_floor) or (base_stable and curr_stable)
 
-    if (m_delta >= min_delta_pct or (l_delta >= min_delta_pct and m_delta >= 0.0)) and (curr_stable or strong_signal):
+    gain = max(m_delta, l_delta)
+    loss = -min(m_delta, l_delta)
+    if m_delta >= 0 and gain > 0 and gain >= min_delta_pct and (curr_stable or strong_signal):
         status = "VERIFIED_LIFT"
-    elif (m_delta <= -min_delta_pct or l_delta <= -min_delta_pct) and (curr_stable or strong_signal):
+    elif loss > 0 and loss >= min_delta_pct and (curr_stable or strong_signal):
         status = "REGRESSED"
     elif not base_stable or not curr_stable:
         status = "NOISY"

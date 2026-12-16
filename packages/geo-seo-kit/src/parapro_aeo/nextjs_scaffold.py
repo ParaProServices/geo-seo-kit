@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .common import emit, is_linked, publish, report_options, require
+from .common import check_output_parents, distinct, emit, is_linked, publish, report_options, require
 
 AI_CRAWLERS = (
     "OAI-SearchBot",
@@ -28,7 +28,7 @@ AI_CRAWLERS = (
 def _validate_site_url(raw: str) -> str:
     url = raw.strip().rstrip("/")
     parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
         raise ValueError("site_url must be a public https:// origin (e.g. https://example.com)")
     return f"https://{parts.netloc.lower()}"
 
@@ -107,16 +107,19 @@ export default function sitemap(): MetadataRoute.Sitemap {{
 }}
 """
 
+    heading = _js_str("# " + site_name.strip())
+    summary = _js_str("> " + description.strip())
+    links = "\n".join(f'  {_js_str(f"- [{r}]({origin}{r})")},' for r in pub_routes)
+
     llms_route_ts = f"""import {{ NextResponse }} from "next/server";
 
-const SITE_URL = {_js_str(origin)};
 const BODY = [
-  "# {site_name.strip()}",
+  {heading},
   "",
-  "> {description.strip()}",
+  {summary},
   "",
   "## Public Pages",
-{chr(10).join(f'  "- [{r}](${{SITE_URL}}{r})",' for r in pub_routes)}
+{links}
   "",
 ].join("\\n");
 
@@ -131,7 +134,7 @@ export async function GET() {{
 }}
 """
 
-    jsonld_tsx = """import React from "react";
+    jsonld_tsx = r"""import React from "react";
 
 interface JsonLdProps {
   data: Record<string, unknown> | Array<Record<string, unknown>>;
@@ -257,12 +260,12 @@ export function buildPageMetadata(input: {{
 
 const SITE_URL = {_js_str(origin)};
 const MARKDOWN = [
-  "# {site_name.strip()}",
+  {heading},
   "",
-  "> {description.strip()}",
+  {summary},
   "",
   "## Key Public Pages",
-{chr(10).join(f'  "- [{r}](${{SITE_URL}}{r})",' for r in pub_routes)}
+{links}
   "",
 ].join("\\n");
 
@@ -366,6 +369,7 @@ def write_scaffold(
     disallow: list[str] | None = None,
     ai_train: bool = True,
     force: bool = False,
+    report_paths: tuple[Path | None, ...] = (),
 ) -> dict[str, Any]:
     require(not is_linked(out_dir), f"Refusing linked output directory: {out_dir}")
     if out_dir.exists():
@@ -381,9 +385,12 @@ def write_scaffold(
     targets: dict[Path, str] = {}
     for rel, content in files_map.items():
         dest = out_dir / rel
+        check_output_parents(out_dir, dest)
         if dest.exists() and not force:
             raise ValueError(f"Refusing to overwrite existing file (pass --force): {dest}")
         targets[dest] = content
+    if report_paths:
+        distinct(*targets, *report_paths)
     for dest in targets:
         dest.parent.mkdir(parents=True, exist_ok=True)
     publish(targets)
@@ -423,6 +430,7 @@ def run(args) -> int:
         disallow=args.disallow or None,
         ai_train=(args.ai_train == "yes"),
         force=args.force,
+        report_paths=(args.json_out, args.md_out),
     )
     md_lines = [
         f"# Next.js App Router GEO/SEO Scaffold ({res['site_name']})",
