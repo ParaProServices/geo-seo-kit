@@ -549,6 +549,112 @@ class PolicyAndLimits(unittest.TestCase):
         finally:
             te_resp.close()
 
+        # 5. Non-ASCII whitespace in Content-Length / Content-Encoding and empty Transfer-Encoding refused
+        resp_nbsp_cl = MagicMock()
+        resp_nbsp_cl.getheader.side_effect = {"Content-Length": "5\xa0"}.get
+        resp_nbsp_cl.fp = None
+        with self.assertRaisesRegex(ValueError, "Invalid or excessive"):
+            net.read_body(resp_nbsp_cl, 64)
+
+        resp_empty_te = MagicMock()
+        resp_empty_te.getheader.side_effect = {"Transfer-Encoding": "   "}.get
+        resp_empty_te.fp = None
+        with self.assertRaisesRegex(ValueError, "Transfer-Encoding"):
+            net.read_body(resp_empty_te, 64)
+
+        # 6. Connection: close response body reads succeed through _DeadlineSocket + _DeadlineRawIO
+        c_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        c_server.bind(("127.0.0.1", 0))
+        c_port = c_server.getsockname()[1]
+        c_server.listen(1)
+
+        def close_server():
+            try:
+                c_server.settimeout(3.0)
+                conn, _ = c_server.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(4096)
+                    except OSError:
+                        pass
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\x0d\x0aConnection: close\x0d\x0aContent-Type: text/plain\x0d\x0a\x0d\x0a"
+                    )
+                    time.sleep(0.02)
+                    conn.sendall(b"hello world")
+            finally:
+                c_server.close()
+
+        ct = threading.Thread(target=close_server, daemon=True)
+        ct.start()
+        try:
+            class CloseLoopbackConn(net.PinnedHTTPS):
+                def connect(self):
+                    raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    raw.settimeout(self.timeout)
+                    raw.connect(("127.0.0.1", c_port))
+                    self.sock = (
+                        net._DeadlineSocket(raw, self._deadline, self.timeout)
+                        if self._deadline is not None
+                        else raw
+                    )
+
+            with (
+                patch("socket.getaddrinfo", return_value=[record(PUBLIC)]),
+                patch.object(net, "PinnedHTTPS", CloseLoopbackConn),
+            ):
+                res = net.request(net.parse_url(URL), 64)
+                self.assertEqual(res.status, 200)
+                self.assertEqual(res.body, b"hello world")
+        finally:
+            ct.join(timeout=2.0)
+
+        # 7. read_body enforces body_deadline even when call deadline is far in the future
+        b_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        b_server.bind(("127.0.0.1", 0))
+        b_port = b_server.getsockname()[1]
+        b_server.listen(1)
+        b_stop = threading.Event()
+
+        def slow_body_server():
+            try:
+                b_server.settimeout(3.0)
+                conn, _ = b_server.accept()
+                with conn:
+                    conn.settimeout(1.0)
+                    try:
+                        conn.recv(4096)
+                    except OSError:
+                        pass
+                    conn.sendall(b"HTTP/1.1 200 OK\x0d\x0aContent-Length: 10\x0d\x0a\x0d\x0ahi")
+                    b_stop.wait(2.0)
+            finally:
+                b_server.close()
+
+        bt = threading.Thread(target=slow_body_server, daemon=True)
+        bt.start()
+        try:
+            class SlowBodyConn(net.PinnedHTTPS):
+                def connect(self):
+                    raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    raw.settimeout(self.timeout)
+                    raw.connect(("127.0.0.1", b_port))
+                    self.sock = net._DeadlineSocket(raw, time.monotonic() + 30.0, self.timeout)
+
+            with (
+                patch.object(net, "TIMEOUT", 0.2),
+                patch("socket.getaddrinfo", return_value=[record(PUBLIC)]),
+                patch.object(net, "PinnedHTTPS", SlowBodyConn),
+            ):
+                started = time.monotonic()
+                with self.assertRaises((TimeoutError, ValueError)):
+                    net.request(net.parse_url(URL), 64)
+                self.assertLess(time.monotonic() - started, 1.5)
+        finally:
+            b_stop.set()
+            bt.join(timeout=2.0)
+
     def test_read_body_handles_closed_socket_after_first_chunk(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.close()

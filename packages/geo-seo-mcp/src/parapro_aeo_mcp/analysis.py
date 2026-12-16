@@ -51,6 +51,8 @@ class Page(HTMLParser):
         self.stack = []
         self.blocks = []
         self.buffer = []
+        self.claim_blocks = []
+        self._claim_buf = []
         self.tag = ""
         self.metadata = []
         self.meta_tags = {}
@@ -67,11 +69,18 @@ class Page(HTMLParser):
         self.flush()
         self.visible = normalize(" ".join(s for _, s in self.blocks))
 
+    def flush_claims(self):
+        text = normalize_lines("".join(self._claim_buf))
+        if text:
+            self.claim_blocks.append(text)
+        self._claim_buf.clear()
+
     def flush(self):
         text = normalize("".join(self.buffer))
         if text:
             self.blocks.append((self.tag, text))
         self.buffer.clear()
+        self.flush_claims()
 
     def _close_open(self, targets, boundaries):
         for i in range(len(self.stack) - 1, -1, -1):
@@ -129,6 +138,7 @@ class Page(HTMLParser):
         if not hidden and tag in self.BLOCK:
             if tag == "br" and any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
                 self.buffer.append(" ")
+                self.flush_claims()
             else:
                 self.flush()
                 self.tag = tag
@@ -160,9 +170,10 @@ class Page(HTMLParser):
             if hidden:
                 return
         self.buffer.append(data)
+        self._claim_buf.append(data)
 
     def surfaces(self):
-        yield "html", "\n".join(s for _, s in self.blocks)
+        yield "html", "\n".join(self.claim_blocks)
         yield "metadata", ". ".join(self.metadata)
         for obj in self.jsonld:
             yield "json_ld", ". ".join(strings(obj))
@@ -242,9 +253,39 @@ BREAK = re.compile(
 )
 
 
+def _ws_pattern(pattern):
+    out = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == " " and not in_class:
+                out.append(r"\s+")
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+        elif ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+        elif ch == " ":
+            out.append(r"\s" if in_class else r"\s+")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def affirmative(text, pattern, *, allow_referral=False):
     text = text.lower().replace("’", "'")
-    for m in re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", text):
+    compiled = r"(?<!\w)(?:" + _ws_pattern(pattern) + r")(?!\w)"
+    for m in re.finditer(compiled, text):
         prefix = BREAK.split(text[max(0, m.start() - 120) : m.start()])[-1]
         if NEGATION.search(prefix):
             continue
@@ -414,21 +455,46 @@ def check_brand_claims(content, facts):
     return {"brand": facts["canonical_name"], "ok": not findings, "findings": findings}
 
 
+_URL_START = re.compile(r"(?<![\w/])https://")
+
+
 def cited_urls(answer):
-    for match in re.finditer(r"""(?<![\w/])https://[^\s<>"']+""", answer):
-        url = match[0]
-        while url:
-            trimmed = url.rstrip(".,;:")
-            if trimmed.endswith(")") and trimmed.count(")") > trimmed.count("("):
-                trimmed = trimmed[:-1]
-            elif trimmed.endswith("]") and trimmed.count("]") > trimmed.count("["):
-                trimmed = trimmed[:-1]
-            elif trimmed.endswith("}") and trimmed.count("}") > trimmed.count("{"):
-                trimmed = trimmed[:-1]
-            else:
-                url = trimmed
+    pos = 0
+    n = len(answer)
+    while pos < n:
+        match = _URL_START.search(answer, pos)
+        if not match:
+            break
+        start = match.start()
+        end = match.end()
+        paren = 0
+        bracket = 0
+        brace = 0
+        while end < n:
+            ch = answer[end]
+            if ch.isspace() or ch in '<>"\'':
                 break
-            url = trimmed
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                if paren == 0:
+                    break
+                paren -= 1
+            elif ch == "[":
+                bracket += 1
+            elif ch == "]":
+                if bracket == 0:
+                    break
+                bracket -= 1
+            elif ch == "{":
+                brace += 1
+            elif ch == "}":
+                if brace == 0:
+                    break
+                brace -= 1
+            end += 1
+        pos = max(end, match.end())
+        url = answer[start:end].rstrip(".,;:")
         if not url:
             continue
         try:

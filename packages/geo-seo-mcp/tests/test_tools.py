@@ -465,8 +465,13 @@ class Offline(unittest.TestCase):
                 "aeo_check_md_parity",
                 {"html": "<p>a</p>", "markdown": "a", "max_word_drift_pct": float("inf")},
             )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_mine_gsc_queries",
+                {"rows": [{"query": "what is aeo", "impressions": 100, "clicks": 1, "position": 10**309}]},
+            )
 
-        # 2. Negation does not cross paragraph or newline boundaries
+        # 2. Negation does not cross paragraph or newline boundaries, while multi-word claims still match across newlines
         html_neg = call("aeo_lint_html", {"html": "<p>No</p><p>We guarantee results.</p>"})
         self.assertIn("guarantee", html_neg["claim_risks"])
         llm_neg = call(
@@ -474,17 +479,49 @@ class Offline(unittest.TestCase):
             {"answer": "No\nWe guarantee results.", "rules": {"forbidden_claims": ["free"]}},
         )
         self.assertIn("guarantee", llm_neg["legal_risks"])
+        multiline_claim = call(
+            "aeo_audit_llm_accuracy",
+            {
+                "answer": "We guarantee\nresults and offer a free\nguide.",
+                "rules": {"forbidden_claims": ["guarantee results"], "required_claims": ["free guide"]},
+            },
+        )
+        self.assertEqual(multiline_claim["hallucinations"], ["guarantee results"])
+        self.assertEqual(multiline_claim["missing_claims"], [])
+        self.assertIn("guarantee", multiline_claim["legal_risks"])
+        plain_brand_nl = call(
+            "aeo_check_brand_claims",
+            {"content": "No\nWe are live.", "facts": {"canonical_name": "Acme", "launch_status": "prelaunch"}},
+        )
+        self.assertIn("launch_status", {f["code"] for f in plain_brand_nl["findings"]})
+        heading_br_neg = call("aeo_lint_html", {"html": "<h2>No<br>We guarantee results.</h2>"})
+        self.assertIn("guarantee", heading_br_neg["claim_risks"])
 
-        # 3. cited_urls preserves IPv6 & balanced parens, rejects bad port
+        # 3. cited_urls preserves IPv6 & balanced parens, splits adjacent markdown links, rejects bad port, stays O(n)
         from parapro_aeo_mcp.analysis import cited_urls
 
         urls = list(
             cited_urls(
                 "See https://[2001:db8::1]/a and (https://a.invalid/Foo_(bar)). "
+                "[A](https://a.invalid/x)[B](https://b.invalid/y) "
+                "**[source](https://c.invalid/z)** "
                 "Bad port https://a.invalid:bad/ should be ignored."
             )
         )
-        self.assertEqual(urls, ["https://[2001:db8::1]/a", "https://a.invalid/Foo_(bar)"])
+        self.assertEqual(
+            urls,
+            [
+                "https://[2001:db8::1]/a",
+                "https://a.invalid/Foo_(bar)",
+                "https://a.invalid/x",
+                "https://b.invalid/y",
+                "https://c.invalid/z",
+            ],
+        )
+        self.assertEqual(
+            list(cited_urls("https://a.invalid/x" + ")" * 16000)),
+            ["https://a.invalid/x"],
+        )
 
         # 4. <br> inside heading does not split BLUF capsule measurement
         words_40 = " ".join(f"word{i}" for i in range(40))

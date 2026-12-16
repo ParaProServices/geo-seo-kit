@@ -138,8 +138,10 @@ def resolve(host):
 
 class _DeadlineRawIO(io.RawIOBase):
     def __init__(self, sock, deadline, read_timeout):
-        self._sock = sock
+        self._raw = sock.makefile("rb", buffering=0)
+        self._sock = getattr(self._raw, "_sock", sock)
         self._deadline = deadline
+        self._body_deadline = None
         self._read_timeout = read_timeout
 
     def readable(self):
@@ -148,11 +150,23 @@ class _DeadlineRawIO(io.RawIOBase):
     def readinto(self, b):
         if self.closed:
             raise ValueError("I/O operation on closed file")
-        remaining = self._deadline - time.monotonic()
+        deadline = (
+            min(self._deadline, self._body_deadline)
+            if self._body_deadline is not None
+            else self._deadline
+        )
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Source did not respond within {CALL_TIMEOUT} s")
         self._sock.settimeout(min(self._read_timeout, remaining))
-        return self._sock.recv_into(b)
+        return self._raw.readinto(b)
+
+    def close(self):
+        try:
+            if not self._raw.closed:
+                self._raw.close()
+        finally:
+            super().close()
 
 
 class _DeadlineSocket:
@@ -219,6 +233,11 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         with socket.socket(family, socket.SOCK_STREAM) as raw:
             raw.settimeout(connect_timeout)
             raw.connect((str(self.ip), 443))
+            if self._deadline is not None:
+                remaining = self._deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Source did not respond within {CALL_TIMEOUT} s")
+                raw.settimeout(min(self.timeout, remaining))
             tls_sock = self._context.wrap_socket(raw, server_hostname=self.host)
             self.sock = (
                 _DeadlineSocket(tls_sock, self._deadline, self.timeout)
@@ -250,24 +269,28 @@ class Response:
 
 def read_body(response, limit, deadline=None):
     encoding_raw = response.getheader("Content-Encoding", "identity")
-    encoding = (encoding_raw if encoding_raw is not None else "identity").strip().lower() or "identity"
+    encoding = (encoding_raw if encoding_raw is not None else "identity").strip(" \t").lower() or "identity"
     if encoding not in ("identity", "gzip"):
         raise ValueError("Encoded response refused")
     size_raw = response.getheader("Content-Length")
-    size = size_raw.strip() if size_raw is not None else None
+    size = size_raw.strip(" \t") if size_raw is not None else None
     te_raw = response.getheader("Transfer-Encoding")
-    te = te_raw.strip().lower() if te_raw is not None else ""
+    has_te = te_raw is not None
+    te = te_raw.strip(" \t").lower() if has_te else ""
     if size is not None:
-        if not (size.isascii() and size.isdigit()) or int(size) > limit or te:
+        if not (size.isascii() and size.isdigit()) or int(size) > limit or has_te:
             raise ValueError("Invalid or excessive response size")
-    if te:
+    if has_te:
         if te != "chunked" or getattr(response, "chunked", None) is False:
             raise ValueError("Unsupported or undecoded Transfer-Encoding")
     data = bytearray()
     call_deadline = deadline if deadline is not None else _DEADLINE.get()
     body_deadline = time.monotonic() + TIMEOUT
     effective_deadline = min(body_deadline, call_deadline) if call_deadline is not None else body_deadline
-    raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    raw_io = getattr(getattr(response, "fp", None), "raw", None)
+    if isinstance(raw_io, _DeadlineRawIO):
+        raw_io._body_deadline = effective_deadline
+    raw_sock = getattr(raw_io, "_sock", None)
     while True:
         remaining = effective_deadline - time.monotonic()
         if remaining <= 0:

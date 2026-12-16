@@ -519,8 +519,16 @@ def validate(value, schema, path="arguments"):
     if type(value) not in allowed:
         raise ValueError(f"Invalid type for {path}")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"Non-finite number for {path}")
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(f"Non-finite number for {path}")
+        elif "number" in names:
+            try:
+                fval = float(value)
+            except OverflowError as exc:
+                raise ValueError(f"Number out of range for {path}") from exc
+            if not math.isfinite(fval):
+                raise ValueError(f"Non-finite number for {path}")
         if "minimum" in schema and value < schema["minimum"]:
             raise ValueError(f"Value below minimum for {path}")
         if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
