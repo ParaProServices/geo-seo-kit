@@ -1,0 +1,756 @@
+"""Deep Schema.org JSON-LD audit: syntax, @type/field validation, @id graph integrity, and noindex leakage."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .common import decode_json, emit, md, read_text, report_options, require
+from .lint import Document, clean
+from .network import DEFAULT_TIMEOUT, fetch, normalized
+from .vocabulary import DOMAINS, SCHEMA_TYPES
+
+Report = dict[str, Any]
+
+# (required_fields, recommended_fields) per Schema.org @type
+TYPE_FIELD_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Organization": (("name",), ("url", "logo", "sameAs")),
+    "WebSite": (("name", "url"), ("publisher", "inLanguage")),
+    "WebPage": (("name", "url"), ("description", "isPartOf", "inLanguage")),
+    "AboutPage": (("name", "url"), ("description", "isPartOf")),
+    "ContactPage": (("name", "url"), ("description", "isPartOf")),
+    "CollectionPage": (("name", "url"), ("description", "isPartOf")),
+    "ItemPage": (("name", "url"), ("description", "isPartOf")),
+    "ProfilePage": (("name", "url"), ("mainEntity", "isPartOf")),
+    "SearchResultsPage": (("name", "url"), ("isPartOf",)),
+    "Article": (
+        ("headline", "author", "datePublished"),
+        ("publisher", "image", "dateModified", "mainEntityOfPage", "description"),
+    ),
+    "NewsArticle": (
+        ("headline", "author", "datePublished"),
+        ("publisher", "image", "dateModified", "mainEntityOfPage", "description"),
+    ),
+    "BlogPosting": (
+        ("headline", "author", "datePublished"),
+        ("publisher", "image", "dateModified", "mainEntityOfPage", "description"),
+    ),
+    "ScholarlyArticle": (
+        ("headline", "author", "datePublished"),
+        ("publisher", "dateModified", "mainEntityOfPage", "description"),
+    ),
+    "TechArticle": (
+        ("headline", "author", "datePublished"),
+        ("publisher", "dateModified", "mainEntityOfPage", "description"),
+    ),
+    "FAQPage": (("mainEntity",), ("name", "url")),
+    "Question": (("name", "acceptedAnswer"), ()),
+    "Answer": (("text",), ()),
+    "Dataset": (("name", "description"), ("url", "creator", "license", "distribution", "dateModified")),
+    "SoftwareApplication": (("name", "applicationCategory"), ("operatingSystem", "offers", "url", "description")),
+    "WebApplication": (("name", "applicationCategory"), ("operatingSystem", "offers", "url", "description")),
+    "MobileApplication": (("name", "applicationCategory"), ("operatingSystem", "offers", "url", "description")),
+    "BreadcrumbList": (("itemListElement",), ()),
+    "HowTo": (("name", "step"), ("description", "totalTime")),
+    "Person": (("name",), ("url", "sameAs", "jobTitle")),
+    "LegalService": (("name",), ("url", "areaServed", "description")),
+}
+
+_LEAKAGE_FIELDS = ("url", "@id", "sameAs", "mainEntityOfPage")
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _is_nonempty(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return True
+
+
+def _is_schema_context(ctx: Any) -> bool:
+    for item in _as_list(ctx):
+        if isinstance(item, str) and item.strip().rstrip("/") in (
+            "https://schema.org",
+            "http://schema.org",
+        ):
+            return True
+        if isinstance(item, dict):
+            vocab = str(item.get("@vocab", "")).strip().rstrip("/")
+            if vocab in ("https://schema.org", "http://schema.org"):
+                return True
+    return False
+
+
+def _norm_url_pair(url: str) -> tuple[str, str]:
+    """Return (normalized_with_fragment, normalized_without_fragment) for reliable noindex matching."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ("", "")
+    sp = urlsplit(raw)
+    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        return (raw.casefold(), raw.split("#", 1)[0].casefold())
+    try:
+        base = normalized(raw)
+    except ValueError:
+        path = sp.path or "/"
+        base = f"{sp.scheme.lower()}://{sp.hostname.lower()}{path}" + (f"?{sp.query}" if sp.query else "")
+    bs = urlsplit(base)
+    path = bs.path or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    no_frag = f"{bs.scheme.lower()}://{(bs.hostname or '').lower()}{path}" + (
+        f"?{bs.query}" if bs.query else ""
+    )
+    with_frag = f"{no_frag}#{sp.fragment}" if sp.fragment else no_frag
+    return (with_frag, no_frag)
+
+
+def _extract_noindex_signals(html: str | None, x_robots_tags: list[str]) -> tuple[bool, list[str]]:
+    sources: list[str] = []
+    if html:
+        doc = Document(html)
+        for node in doc.tags["meta"]:
+            name = node.attrs.get("name", "").lower()
+            if name in ("robots", "googlebot") or name.endswith("bot"):
+                content = node.attrs.get("content", "").lower()
+                if re.search(r"(?:^|[,\s])(?:noindex|none)\b", content):
+                    sources.append(f"meta:{name}={clean(content)}")
+    for hdr in x_robots_tags:
+        low = str(hdr or "").lower()
+        if re.search(r"(?:^|[,\s:])(?:noindex|none)\b", low):
+            sources.append(f"x-robots-tag:{clean(low)}")
+    return (bool(sources), sources)
+
+
+def _extract_jsonld_scripts(html: str) -> list[str]:
+    doc = Document(html)
+    raw_blocks: list[str] = []
+    for node in doc.tags["script"]:
+        kind = node.attrs.get("type", "").split(";", 1)[0].strip().lower()
+        if kind == "application/ld+json":
+            raw_blocks.append(node.raw())
+    return raw_blocks
+
+
+def _is_id_only_ref(obj: dict[str, Any]) -> bool:
+    keys = set(obj.keys())
+    return keys == {"@id"} and isinstance(obj.get("@id"), str) and bool(obj["@id"].strip())
+
+
+def _extract_urls_from_value(value: Any) -> list[str]:
+    urls: list[str] = []
+    if isinstance(value, str):
+        s = value.strip()
+        if s:
+            urls.append(s)
+    elif isinstance(value, dict):
+        for k in ("@id", "url"):
+            v = value.get(k)
+            if isinstance(v, str) and v.strip():
+                urls.append(v.strip())
+    elif isinstance(value, list):
+        for item in value:
+            urls.extend(_extract_urls_from_value(item))
+    return urls
+
+
+def _find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Deterministic 3-color DFS cycle detector returning unique normalized cycles."""
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color: dict[str, int] = defaultdict(int)
+    path: list[str] = []
+    seen_canonical: set[tuple[str, ...]] = set()
+    cycles: list[list[str]] = []
+
+    nodes = sorted(set(edges.keys()) | {t for targets in edges.values() for t in targets})
+
+    def dfs(u: str) -> None:
+        color[u] = GRAY
+        path.append(u)
+        for v in sorted(edges.get(u, ())):
+            if color[v] == GRAY:
+                idx = path.index(v)
+                cyc = path[idx:]
+                # Canonicalize rotation by lexicographically smallest node
+                min_i = min(range(len(cyc)), key=lambda i: cyc[i])
+                canon = tuple(cyc[min_i:] + cyc[:min_i])
+                if canon not in seen_canonical:
+                    seen_canonical.add(canon)
+                    cycles.append([*canon, canon[0]])
+            elif color[v] == WHITE:
+                dfs(v)
+        path.pop()
+        color[u] = BLACK
+
+    for node in nodes:
+        if color[node] == WHITE:
+            dfs(node)
+    return cycles
+
+
+def audit_schema(
+    *,
+    html: str | None = None,
+    jsonld_blocks: list[Any] | None = None,
+    raw_jsonld_texts: list[str] | None = None,
+    url: str = "",
+    x_robots_tags: list[str] | None = None,
+    noindex_urls: list[str] | None = None,
+    mode: str = "offline",
+) -> Report:
+    """Audit Schema.org JSON-LD syntax, types, required/recommended fields, @id graph integrity, and noindex leakage."""
+    require(
+        html is not None or jsonld_blocks is not None or raw_jsonld_texts is not None,
+        "Provide HTML or JSON-LD content to audit",
+    )
+    target_url = url or "offline://page"
+    findings: list[dict[str, Any]] = []
+
+    def add_finding(code: str, severity: str, message: str, fix: str) -> None:
+        findings.append(
+            {
+                "code": code,
+                "severity": severity,
+                "url": target_url,
+                "message": message,
+                "fix": fix,
+            }
+        )
+
+    # 1. Extract raw JSON-LD blocks & parse
+    parsed_docs: list[tuple[int, Any]] = []
+    syntax_errors = 0
+    raw_texts: list[str] = []
+    if html is not None:
+        raw_texts.extend(_extract_jsonld_scripts(html))
+    if raw_jsonld_texts is not None:
+        raw_texts.extend(raw_jsonld_texts)
+
+    for idx, raw in enumerate(raw_texts):
+        if not raw.strip():
+            syntax_errors += 1
+            add_finding(
+                "schema_jsonld_syntax_error",
+                "high",
+                f"JSON-LD block #{idx + 1} is empty.",
+                "Remove empty <script type=\"application/ld+json\"> blocks or populate valid Schema.org JSON-LD.",
+            )
+            continue
+        try:
+            doc_obj = decode_json(raw, f"jsonld[{idx + 1}]")
+            parsed_docs.append((idx + 1, doc_obj))
+        except (ValueError, RecursionError) as exc:
+            syntax_errors += 1
+            add_finding(
+                "schema_jsonld_syntax_error",
+                "high",
+                f"JSON-LD block #{idx + 1} failed JSON parsing: {exc}",
+                "Fix invalid JSON syntax, duplicate keys, or trailing commas in the JSON-LD script block.",
+            )
+
+    if jsonld_blocks is not None:
+        offset = len(raw_texts)
+        for idx, obj in enumerate(jsonld_blocks):
+            parsed_docs.append((offset + idx + 1, obj))
+
+    total_blocks = len(raw_texts) + (len(jsonld_blocks) if jsonld_blocks is not None else 0)
+
+    # 2. Detect page noindex status
+    page_is_noindex, page_noindex_sources = _extract_noindex_signals(html, x_robots_tags or [])
+    noindex_index: dict[str, str] = {}
+    noindex_urls_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
+    for nu in noindex_urls_clean:
+        wf, nf = _norm_url_pair(nu)
+        if wf:
+            noindex_index[wf] = nu
+        if nf:
+            noindex_index[nf] = nu
+    if url:
+        u_wf, u_nf = _norm_url_pair(url)
+        if u_wf in noindex_index or u_nf in noindex_index:
+            page_is_noindex = True
+            page_noindex_sources.append("noindex_urls_list")
+
+    if total_blocks == 0 and not page_is_noindex:
+        add_finding(
+            "schema_missing_jsonld",
+            "medium",
+            "No JSON-LD structured data blocks found on indexable page.",
+            "Add Schema.org JSON-LD (e.g., Organization, WebSite, WebPage, Article, FAQPage) matching visible SSR content.",
+        )
+
+    # 3. Walk JSON-LD graph: collect nodes, @id definitions, @id references, edges, and noindex leaks
+    nodes_report: list[dict[str, Any]] = []
+    defined_ids: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    referenced_ids: set[str] = set()
+    ref_sources: dict[str, list[str]] = defaultdict(list)
+    edges: dict[str, set[str]] = defaultdict(set)
+    leaked_refs: list[dict[str, Any]] = []
+    seen_leaks: set[tuple[str, str, str]] = set()
+    unique_types: set[str] = set()
+
+    def _check_leakage(node: dict[str, Any], node_id: str, node_types: list[str]) -> None:
+        if not noindex_index:
+            return
+        for field_name in _LEAKAGE_FIELDS:
+            if field_name not in node:
+                continue
+            for val in _extract_urls_from_value(node[field_name]):
+                wf, nf = _norm_url_pair(val)
+                matched = noindex_index.get(wf) or noindex_index.get(nf)
+                if matched:
+                    sig = (field_name, val, matched)
+                    if sig not in seen_leaks:
+                        seen_leaks.add(sig)
+                        leaked_refs.append(
+                            {
+                                "field": field_name,
+                                "value": val,
+                                "matched_noindex_url": matched,
+                                "node_id": node_id or None,
+                                "node_types": node_types,
+                            }
+                        )
+                        add_finding(
+                            "schema_references_noindex_url",
+                            "high",
+                            f"JSON-LD `{field_name}` references noindex URL `{val}` (matches `{matched}`).",
+                            "Remove noindex URLs from structured data (`url`, `@id`, `sameAs`, `mainEntityOfPage`) or make the target page indexable.",
+                        )
+
+    def _audit_node(
+        node: dict[str, Any],
+        block_num: int,
+        parent_id: str | None = None,
+        is_top_level: bool = False,
+        depth: int = 0,
+    ) -> None:
+        if depth > 40:
+            add_finding(
+                "schema_excessive_nesting",
+                "high",
+                f"JSON-LD block #{block_num} exceeds maximum nesting depth (40).",
+                "Flatten deeply nested JSON-LD using top-level `@graph` nodes linked by `@id`.",
+            )
+            return
+
+        if _is_id_only_ref(node):
+            ref_id = node["@id"].strip()
+            referenced_ids.add(ref_id)
+            if parent_id:
+                edges[parent_id].add(ref_id)
+                ref_sources[ref_id].append(parent_id)
+            else:
+                ref_sources[ref_id].append(f"block#{block_num}")
+            _check_leakage(node, ref_id, [])
+            return
+
+        node_id = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
+        raw_types = node.get("@type")
+        types = [t.strip() for t in _as_list(raw_types) if isinstance(t, str) and t.strip()]
+
+        if parent_id and node_id:
+            edges[parent_id].add(node_id)
+
+        # Record @id definition if node defines a type or properties beyond @id/@context
+        extra_keys = set(node.keys()) - {"@id", "@context"}
+        if node_id and (types or extra_keys):
+            defined_ids[node_id].append({"block": block_num, "types": types})
+
+        if not types:
+            # Top-level or nested node without @type and not an @id-only ref
+            if is_top_level or extra_keys:
+                add_finding(
+                    "schema_missing_type",
+                    "high",
+                    f"JSON-LD node in block #{block_num}"
+                    + (f" (`@id`: {node_id})" if node_id else "")
+                    + " is missing `@type`.",
+                    "Declare a valid Schema.org `@type` on every structured-data entity definition.",
+                )
+        else:
+            missing_req: list[str] = []
+            missing_rec: list[str] = []
+            unknown_types: list[str] = []
+            for t in types:
+                unique_types.add(t)
+                if t not in SCHEMA_TYPES:
+                    unknown_types.append(t)
+                    add_finding(
+                        "schema_unknown_type",
+                        "medium",
+                        f"Unknown Schema.org `@type`: `{t}` in block #{block_num}.",
+                        "Use a standard Schema.org class name (case-sensitive).",
+                    )
+                if t in TYPE_FIELD_RULES:
+                    req_fields, rec_fields = TYPE_FIELD_RULES[t]
+                    for rf in req_fields:
+                        if not _is_nonempty(node.get(rf)):
+                            missing_req.append(rf)
+                            add_finding(
+                                "schema_missing_required_field",
+                                "high",
+                                f"`{t}` node"
+                                + (f" (`@id`: {node_id})" if node_id else "")
+                                + f" is missing required field `{rf}`.",
+                                f"Add a non-empty `{rf}` property to the `{t}` JSON-LD node.",
+                            )
+                    for recf in rec_fields:
+                        if not _is_nonempty(node.get(recf)):
+                            missing_rec.append(recf)
+                            add_finding(
+                                "schema_missing_recommended_field",
+                                "low",
+                                f"`{t}` node"
+                                + (f" (`@id`: {node_id})" if node_id else "")
+                                + f" is missing recommended field `{recf}`.",
+                                f"Consider adding `{recf}` to strengthen entity richness for `{t}`.",
+                            )
+
+            # Vocabulary property domain check
+            valid_known = [t for t in types if t in SCHEMA_TYPES]
+            if valid_known:
+                for prop, allowed_types in DOMAINS.items():
+                    if prop in node and not any(t in allowed_types for t in valid_known):
+                        add_finding(
+                            "schema_property_domain",
+                            "medium",
+                            f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
+                            f"Move `{prop}` onto an appropriate entity type or remove it.",
+                        )
+
+            # Specialized nested validation: FAQPage & BreadcrumbList
+            if "FAQPage" in types and _is_nonempty(node.get("mainEntity")):
+                questions = _as_list(node.get("mainEntity"))
+                for q in questions:
+                    if isinstance(q, dict) and not _is_id_only_ref(q):
+                        q_types = _as_list(q.get("@type"))
+                        if "Question" not in q_types:
+                            add_finding(
+                                "schema_faq_invalid_item",
+                                "high",
+                                "FAQPage `mainEntity` entry must have `@type: Question`.",
+                                "Wrap each FAQ item as `@type: Question` with `name` and `acceptedAnswer`.",
+                            )
+            if "BreadcrumbList" in types and _is_nonempty(node.get("itemListElement")):
+                items = _as_list(node.get("itemListElement"))
+                for pos_idx, item in enumerate(items, 1):
+                    if isinstance(item, dict) and not _is_id_only_ref(item):
+                        if not _is_nonempty(item.get("position")) or not _is_nonempty(item.get("name")):
+                            add_finding(
+                                "schema_breadcrumb_invalid_item",
+                                "medium",
+                                f"BreadcrumbList item #{pos_idx} is missing `position` or `name`.",
+                                "Ensure each `ListItem` in `BreadcrumbList.itemListElement` has `position`, `name`, and `item` URL.",
+                            )
+
+            nodes_report.append(
+                {
+                    "block": block_num,
+                    "id": node_id or None,
+                    "types": types,
+                    "unknown_types": unknown_types,
+                    "missing_required": sorted(set(missing_req)),
+                    "missing_recommended": sorted(set(missing_rec)),
+                }
+            )
+
+        _check_leakage(node, node_id, types)
+
+        # Recurse into nested dicts/lists
+        current_id = node_id or parent_id
+        for key, val in node.items():
+            if key in ("@context", "@type", "@id"):
+                continue
+            if isinstance(val, dict):
+                _audit_node(val, block_num, parent_id=current_id, is_top_level=False, depth=depth + 1)
+            elif isinstance(val, list):
+                for elem in val:
+                    if isinstance(elem, dict):
+                        _audit_node(elem, block_num, parent_id=current_id, is_top_level=False, depth=depth + 1)
+
+    for block_num, doc_obj in parsed_docs:
+        if not doc_obj:
+            add_finding(
+                "schema_empty_block",
+                "high",
+                f"JSON-LD block #{block_num} is empty (`{{}}` or `[]`).",
+                "Remove empty JSON-LD blocks or populate valid Schema.org entities.",
+            )
+            continue
+        roots = _as_list(doc_obj)
+        for root in roots:
+            if not isinstance(root, dict):
+                add_finding(
+                    "schema_invalid_root",
+                    "high",
+                    f"JSON-LD block #{block_num} root entry must be a JSON object.",
+                    "Ensure every top-level JSON-LD document is an object with `@context`.",
+                )
+                continue
+            if not _is_schema_context(root.get("@context")):
+                add_finding(
+                    "schema_invalid_context",
+                    "medium",
+                    f"JSON-LD block #{block_num} is missing or has non-Schema.org `@context`.",
+                    "Set `\"@context\": \"https://schema.org\"` on the root JSON-LD object.",
+                )
+            if "@graph" in root:
+                graph = root["@graph"]
+                if not isinstance(graph, list) or not graph:
+                    add_finding(
+                        "schema_invalid_graph",
+                        "high",
+                        f"JSON-LD block #{block_num} `@graph` must be a non-empty array.",
+                        "Provide one or more typed Schema.org objects inside `@graph`.",
+                    )
+                    continue
+                for gnode in graph:
+                    if isinstance(gnode, dict):
+                        _audit_node(gnode, block_num, parent_id=None, is_top_level=True, depth=0)
+                    else:
+                        add_finding(
+                            "schema_invalid_graph_node",
+                            "high",
+                            f"JSON-LD block #{block_num} `@graph` contains a non-object entry.",
+                            "Ensure every item inside `@graph` is a JSON object.",
+                        )
+            else:
+                _audit_node(root, block_num, parent_id=None, is_top_level=True, depth=0)
+
+    # 4. @id graph integrity checks
+    duplicate_ids = sorted(id_val for id_val, defs in defined_ids.items() if len(defs) > 1)
+    for dup in duplicate_ids:
+        blocks = [d["block"] for d in defined_ids[dup]]
+        add_finding(
+            "schema_duplicate_id",
+            "high",
+            f"Duplicate `@id` definition `{dup}` appears {len(defined_ids[dup])} times (blocks {blocks}).",
+            "Define each `@id` entity once and reference it elsewhere with `{\"@id\": \"...\"}`.",
+        )
+
+    dangling_refs = sorted(ref_id for ref_id in referenced_ids if ref_id not in defined_ids)
+    page_base_nf = _norm_url_pair(url)[1] if url else ""
+    for dref in dangling_refs:
+        is_local_frag = dref.startswith("#") or (
+            page_base_nf and "#" in dref and _norm_url_pair(dref)[1] == page_base_nf
+        )
+        sev = "high" if is_local_frag else "medium"
+        add_finding(
+            "schema_dangling_id_ref",
+            sev,
+            f"Dangling `@id` reference `{dref}` is referenced (from {', '.join(sorted(set(ref_sources[dref]))[:3])}) but never defined in page JSON-LD.",
+            f"Add the `{dref}` entity definition to `@graph` or fix the typo in the `@id` URI.",
+        )
+
+    cycles = _find_cycles(edges)
+    for cyc in cycles:
+        add_finding(
+            "schema_id_cycle",
+            "high",
+            f"Cycle detected in JSON-LD `@id` graph: {' -> '.join(cyc)}.",
+            "Break circular `@id` references so entities form a clean acyclic hierarchy (e.g., WebPage -> WebSite -> Organization).",
+        )
+
+    # 5. Noindex page emitting rich JSON-LD
+    emits_jsonld_on_noindex = page_is_noindex and len(nodes_report) > 0
+    if emits_jsonld_on_noindex:
+        add_finding(
+            "schema_jsonld_on_noindex_page",
+            "medium",
+            f"Page is marked noindex ({', '.join(page_noindex_sources)}) yet emits {len(nodes_report)} JSON-LD node(s) ({', '.join(sorted(unique_types))}).",
+            "Suppress rich entity JSON-LD on noindex pages or remove the unintended noindex directive.",
+        )
+
+    counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
+    for f in findings:
+        sev = f["severity"]
+        counts[sev if sev in counts else "info"] += 1
+
+    ok = counts["high"] == 0 and counts["medium"] == 0
+
+    return {
+        "ok": ok,
+        "mode": mode,
+        "url": url or None,
+        "summary": {
+            **counts,
+            "total_findings": len(findings),
+            "blocks_found": total_blocks,
+            "syntax_errors": syntax_errors,
+            "nodes_audited": len(nodes_report),
+            "unique_types": sorted(unique_types),
+            "defined_ids": len(defined_ids),
+            "duplicate_ids": len(duplicate_ids),
+            "dangling_refs": len(dangling_refs),
+            "cycles": len(cycles),
+            "noindex_leakage_count": len(leaked_refs) + (1 if emits_jsonld_on_noindex else 0),
+        },
+        "nodes": nodes_report,
+        "id_graph": {
+            "defined_ids": sorted(defined_ids.keys()),
+            "duplicate_ids": duplicate_ids,
+            "referenced_ids": sorted(referenced_ids),
+            "dangling_refs": dangling_refs,
+            "cycles": cycles,
+        },
+        "noindex_leakage": {
+            "page_is_noindex": page_is_noindex,
+            "page_noindex_sources": page_noindex_sources,
+            "emits_jsonld_on_noindex_page": emits_jsonld_on_noindex,
+            "noindex_urls_checked": noindex_urls_clean,
+            "referenced_noindex_urls": leaked_refs,
+        },
+        "findings": findings,
+    }
+
+
+def audit_schema_online(
+    url: str,
+    *,
+    noindex_urls: list[str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> Report:
+    """Fetch a public HTTPS page over SSRF-safe transport and run full Schema.org JSON-LD audit."""
+    resp = fetch(
+        url,
+        timeout=timeout,
+        extra_headers={"Accept": "text/html, application/xhtml+xml;q=0.9, */*;q=0.8"},
+    )
+    if resp.error or resp.status != 200:
+        err = resp.error or f"HTTP {resp.status}"
+        return {
+            "ok": False,
+            "mode": "online",
+            "url": resp.url,
+            "summary": {"high": 1, "medium": 0, "low": 0, "info": 0, "total_findings": 1},
+            "nodes": [],
+            "id_graph": {
+                "defined_ids": [],
+                "duplicate_ids": [],
+                "referenced_ids": [],
+                "dangling_refs": [],
+                "cycles": [],
+            },
+            "noindex_leakage": {
+                "page_is_noindex": False,
+                "page_noindex_sources": [],
+                "emits_jsonld_on_noindex_page": False,
+                "noindex_urls_checked": list(noindex_urls or []),
+                "referenced_noindex_urls": [],
+            },
+            "findings": [
+                {
+                    "code": "schema_fetch_failed",
+                    "severity": "high",
+                    "url": resp.url,
+                    "message": f"Failed to fetch {url}: {err}",
+                    "fix": "Ensure the URL is publicly reachable and returns HTTP 200 text/html.",
+                }
+            ],
+        }
+    hop = resp.hops[-1] if resp.hops else {}
+    x_robots = hop.get("x_robots_tag") or []
+    return audit_schema(
+        html=resp.body,
+        url=resp.url,
+        x_robots_tags=x_robots,
+        noindex_urls=noindex_urls,
+        mode="online",
+    )
+
+
+def _render_md(report: Report) -> str:
+    s = report.get("summary") or {}
+    status = "PASS" if report.get("ok") else "FAIL"
+    lines = [
+        f"# Schema.org JSON-LD Audit: {status}",
+        "",
+        f"- Mode: `{report.get('mode')}`",
+        f"- URL: {md(report.get('url') or 'offline')}",
+        f"- Blocks: {s.get('blocks_found', 0)} (syntax errors: {s.get('syntax_errors', 0)})",
+        f"- Nodes audited: {s.get('nodes_audited', 0)} | Types: {', '.join(s.get('unique_types') or []) or 'none'}",
+        f"- `@id` graph: defined={s.get('defined_ids', 0)}, duplicates={s.get('duplicate_ids', 0)}, dangling={s.get('dangling_refs', 0)}, cycles={s.get('cycles', 0)}",
+        f"- Noindex leakage: {s.get('noindex_leakage_count', 0)}",
+        f"- Findings: high={s.get('high', 0)}, medium={s.get('medium', 0)}, low={s.get('low', 0)}, info={s.get('info', 0)}",
+    ]
+    findings = report.get("findings") or []
+    if findings:
+        lines.extend(["", "## Findings", ""])
+        for f in findings:
+            lines.append(
+                f"- `[{f['severity'].upper()}] {f['code']}`: {md(f['message'])} — _{md(f.get('fix', ''))}_"
+            )
+    else:
+        lines.extend(["", "No Schema.org JSON-LD issues detected."])
+    return "\n".join(lines) + "\n"
+
+
+def configure(parser) -> None:
+    parser.add_argument("--url", help="Public HTTPS URL (online mode) or reference page URL (offline mode)")
+    parser.add_argument("--html-file", type=Path, help="Offline HTML file containing JSON-LD script blocks")
+    parser.add_argument("--jsonld-file", type=Path, help="Offline raw JSON-LD file")
+    parser.add_argument(
+        "--x-robots-tag",
+        action="append",
+        default=[],
+        help="Offline mode: X-Robots-Tag header value to evaluate for noindex leakage (repeatable)",
+    )
+    parser.add_argument(
+        "--noindex-url",
+        action="append",
+        default=[],
+        help="Known noindex URL to flag if referenced in JSON-LD url/@id/sameAs/mainEntityOfPage (repeatable)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        help=f"Network timeout in seconds for online mode (default: {DEFAULT_TIMEOUT})",
+    )
+    parser.add_argument(
+        "--fail-on-error",
+        action="store_true",
+        help="Exit 1 when any high-severity finding is detected",
+    )
+    report_options(parser)
+
+
+def run(args) -> int:
+    offline = args.html_file is not None or args.jsonld_file is not None
+    if offline:
+        html = read_text(args.html_file) if args.html_file else None
+        raw_texts = [read_text(args.jsonld_file)] if args.jsonld_file else None
+        report = audit_schema(
+            html=html,
+            raw_jsonld_texts=raw_texts,
+            url=args.url or "",
+            x_robots_tags=list(args.x_robots_tag or []),
+            noindex_urls=list(args.noindex_url or []),
+            mode="offline",
+        )
+        inputs = (args.html_file, args.jsonld_file)
+    else:
+        require(bool(args.url), "Provide --url (online) or --html-file / --jsonld-file (offline)")
+        report = audit_schema_online(
+            args.url,
+            noindex_urls=list(args.noindex_url or []),
+            timeout=args.timeout,
+        )
+        inputs = ()
+
+    emit(args, report, _render_md(report), inputs=inputs)
+    if args.fail_on_error and report.get("summary", {}).get("high", 0) > 0:
+        return 1
+    return 0

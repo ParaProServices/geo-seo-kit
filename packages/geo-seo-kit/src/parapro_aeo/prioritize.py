@@ -40,6 +40,17 @@ CODE_EFFORT_AND_BOOST: dict[str, tuple[str, float, str]] = {
     "missing_h1": ("low", 8.0, "Add one clear visible <h1> heading matching page intent."),
     "duplicate_title": ("low", 7.0, "Differentiate duplicate <title> values across indexable routes."),
     "duplicate_description": ("low", 5.0, "Write distinct 120-160 character meta descriptions per route."),
+    "md_cookie_bypass_failed": ("low", 18.0, "Fail closed to text/html with Cache-Control: private, no-store whenever a Cookie header is present."),
+    "md_missing_vary_accept": ("low", 14.0, "Emit Vary: Accept on all content-negotiated HTML and Markdown responses to prevent cache poisoning."),
+    "md_word_parity_drift": ("medium", 10.0, "Synchronize the Markdown mirror serializer with the primary SSR HTML content."),
+    "md_heading_drift": ("medium", 8.0, "Keep H1-H3 section headings aligned between HTML and Markdown mirrors."),
+    "md_missing_x_robots_noindex": ("low", 10.0, "Emit X-Robots-Tag: noindex on Markdown mirror responses to avoid duplicate indexing."),
+    "schema_jsonld_syntax_error": ("low", 14.0, "Fix malformed JSON-LD syntax so search and AI parsers can extract entities."),
+    "schema_duplicate_id": ("low", 12.0, "Define each JSON-LD @id entity once and reference it with {\"@id\": \"...\"}."),
+    "schema_dangling_id_ref": ("low", 10.0, "Add the missing entity definition for the dangling @id reference or fix the URI."),
+    "schema_id_cycle": ("low", 12.0, "Break circular @id references in the JSON-LD graph."),
+    "schema_references_noindex_url": ("low", 14.0, "Remove noindex URLs from JSON-LD url/@id/sameAs/mainEntityOfPage properties."),
+    "schema_jsonld_on_noindex_page": ("low", 8.0, "Suppress rich JSON-LD on noindex pages or remove unintended noindex directives."),
 }
 
 EFFORT_MULTIPLIER = {

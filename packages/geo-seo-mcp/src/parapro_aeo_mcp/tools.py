@@ -15,6 +15,7 @@ from .audits import (
     prioritize_findings,
     score_brand_audit,
 )
+from .parity_schema import audit_schema, check_md_parity
 
 
 def lint_url(url):
@@ -424,6 +425,49 @@ TOOLS = {
             "minProperties": 1,
         },
         prioritize_findings,
+    ),
+    "aeo_check_md_parity": (
+        "Audit HTML <-> Markdown heading/word parity, Vary: Accept, RFC 8288 Link, X-Robots-Tag, x-markdown-tokens, Content-Signal/Usage, and cookie bypass offline.",
+        {
+            **obj(
+                {
+                    "html": string(),
+                    "markdown": string(),
+                    "canonical_url": URL,
+                    "html_headers": {"type": "object"},
+                    "md_headers": {"type": "object"},
+                    "cookie_probe_headers": {"type": "object"},
+                    "max_word_drift_pct": {"type": "number"},
+                    "token_tolerance_pct": {"type": "number"},
+                },
+                "html",
+                "markdown",
+            ),
+            "minProperties": 1,
+        },
+        check_md_parity,
+    ),
+    "aeo_audit_schema": (
+        "Audit Schema.org JSON-LD syntax, required/recommended fields, @id graph integrity (duplicates, dangling refs, cycles), and noindex leakage offline.",
+        {
+            **obj(
+                {
+                    "html": string(),
+                    "jsonld": {
+                        "anyOf": [
+                            string(),
+                            {"type": "object", "minProperties": 1},
+                            {**array({"type": "object"}), "minItems": 1},
+                        ]
+                    },
+                    "canonical_url": URL,
+                    "x_robots_tag": string(1000),
+                    "noindex_urls": array(URL, max_items=500),
+                }
+            ),
+            "minProperties": 1,
+        },
+        audit_schema,
     ),
 }
 

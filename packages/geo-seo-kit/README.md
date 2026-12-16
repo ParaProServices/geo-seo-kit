@@ -1,6 +1,8 @@
-# parapro-aeo-kit
+# geo-seo-kit
 
-Check what a reader can extract from a page, compare published claims with an approved profile, and track how often saved answers cite your work. The CLI runs on Python 3.12+ with **zero runtime dependencies**.
+Check what a reader or AI agent can extract from a page, audit HTML <-> Markdown mirror parity and Schema.org JSON-LD `@id` graphs, compare published claims with an approved profile, and track how often saved answers cite your work. The CLI runs on Python 3.12+ with **zero runtime dependencies**.
+
+**Live Docs & Interactive Portal:** [https://geoseokit.ai.studio](https://geoseokit.ai.studio)
 
 The examples use fictional sites under `.invalid`. They run offline and make no claims about a real business. The kit works with answers you supply. It never queries an answer engine or sends outreach.
 
@@ -78,6 +80,8 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 | `accuracy` | `--rules` plus `--input` JSON/JSONL or `--state` with `--config` | Configured contradictions, missing citations, omissions and reviewed URL matches |
 | `freshness` | `--sources` and optionally `--offline-dir` | Changes in scoped content, headers, source configuration or registry membership |
 | `cwv` | Local mobile Lighthouse JSON and `--template home\|research\|faq\|es`, optionally `--baseline`, `--interaction` or `--budgets` | Lab budgets for LCP, INP, CLS, TTFB and decoded HTML bytes. Exit 1 when a budget fails or INP is unknown |
+| `md-parity` | Offline `--html-file` + `--md-file` (plus optional header JSONs) or online `--url` (optional `--md-url`, `--cookie-probe`) | HTML <-> Markdown heading/word drift, `Accept: text/markdown` + `Vary: Accept`, RFC 8288 `Link`, `X-Robots-Tag: noindex`, `x-markdown-tokens`, `Content-Signal`/`Content-Usage`, and fail-closed cookie bypass |
+| `schema-audit` | Offline `--html-file` / `--jsonld-file` (optional `--x-robots-tag`, `--noindex-url`) or online `--url` | JSON-LD syntax, Schema.org `@type` & required/recommended fields, `@id` graph integrity (duplicates, dangling refs, cycles), and `noindex` leakage |
 | `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
 
 Direct aliases are `aeo-lint`, `aeo-claims`, `aeo-tracker` and `aeo-freshness`. Each command accepts `--help`.

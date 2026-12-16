@@ -20,8 +20,10 @@ from . import (
     join_gsc,
     link_graph,
     lint,
+    md_parity,
     nextjs_scaffold,
     prioritize,
+    schema_audit,
     sov,
     tracker,
 )
@@ -109,6 +111,14 @@ COMMANDS = {
     "prioritize": (
         prioritize,
         "Rank audit findings, link-graph orphans, GSC blindspots, and brand drift into a Top-N action queue",
+    ),
+    "md-parity": (
+        md_parity,
+        "Audit HTML <-> Markdown parity, Accept: text/markdown negotiation, RFC 8288 Link, tokens, signals, and cookie bypass",
+    ),
+    "schema-audit": (
+        schema_audit,
+        "Audit Schema.org JSON-LD syntax, required/recommended fields, @id graph integrity, and noindex leakage",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

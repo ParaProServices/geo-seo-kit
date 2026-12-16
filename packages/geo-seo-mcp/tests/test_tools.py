@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 15)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -347,6 +347,150 @@ class Offline(unittest.TestCase):
         self.assertTrue(prio_res["ok"])
         self.assertEqual(len(prio_res["top_actions"]), 3)
         self.assertEqual(prio_res["top_actions"][0]["code"], "robots_blocks_ai_crawler")
+
+    def test_md_parity_and_schema_audit_tools(self):
+        html = (
+            '<html><head><link rel="alternate" type="text/markdown" href="https://example.invalid/guide.md"></head>'
+            "<body><main><h1>Parity Guide</h1>"
+            "<p>" + "word " * 35 + "</p>"
+            "<h2>Details</h2><p>" + "detail " * 25 + "</p>"
+            "</main></body></html>"
+        )
+        md_good = "# Parity Guide\n\n" + "word " * 35 + "\n\n## Details\n\n" + "detail " * 25 + "\n"
+        est = round(len(md_good) / 4)
+        ok_parity = call(
+            "aeo_check_md_parity",
+            {
+                "html": html,
+                "markdown": md_good,
+                "canonical_url": "https://example.invalid/guide",
+                "html_headers": {
+                    "Content-Type": "text/html",
+                    "Vary": "Accept",
+                    "Link": '<https://example.invalid/guide.md>; rel="alternate"; type="text/markdown"',
+                    "Content-Signal": "search=yes, ai-input=yes",
+                },
+                "md_headers": {
+                    "Content-Type": "text/markdown; charset=utf-8",
+                    "Vary": "Accept",
+                    "Link": '<https://example.invalid/guide>; rel="canonical"',
+                    "X-Robots-Tag": "noindex",
+                    "x-markdown-tokens": str(est),
+                    "Content-Signal": "search=yes, ai-input=yes",
+                },
+                "cookie_probe_headers": {
+                    "Content-Type": "text/html",
+                    "Cache-Control": "private, no-store",
+                },
+            },
+        )
+        self.assertTrue(ok_parity["ok"], ok_parity["findings"])
+        self.assertEqual(ok_parity["findings"], [])
+        self.assertTrue(ok_parity["summary"]["cookie_bypass_ok"])
+
+        bad_parity = call(
+            "aeo_check_md_parity",
+            {
+                "html": html,
+                "markdown": "## Unrelated\n\nShort stub.",
+                "canonical_url": "https://example.invalid/guide",
+                "md_headers": {
+                    "Content-Type": "text/plain",
+                    "x-markdown-tokens": "99999",
+                },
+                "cookie_probe_headers": {
+                    "Content-Type": "text/markdown",
+                    "Cache-Control": "public, max-age=300",
+                },
+            },
+        )
+        self.assertFalse(bad_parity["ok"])
+        bad_codes = {f["code"] for f in bad_parity["findings"]}
+        self.assertTrue(
+            {
+                "md_word_parity_drift",
+                "md_h1_missing",
+                "md_content_type_not_markdown",
+                "md_missing_vary_accept",
+                "md_missing_x_robots_noindex",
+                "md_tokens_header_inaccurate",
+                "md_cookie_bypass_failed",
+                "md_cookie_bypass_cacheable",
+            }.issubset(bad_codes),
+            bad_codes,
+        )
+
+        clean_graph = {
+            "@context": "https://schema.org",
+            "@graph": [
+                {"@type": "Organization", "@id": "https://example.invalid/#org", "name": "Example Org"},
+                {
+                    "@type": "WebSite",
+                    "@id": "https://example.invalid/#site",
+                    "name": "Example",
+                    "url": "https://example.invalid/",
+                    "publisher": {"@id": "https://example.invalid/#org"},
+                },
+            ],
+        }
+        schema_ok = call(
+            "aeo_audit_schema",
+            {"jsonld": clean_graph, "canonical_url": "https://example.invalid/"},
+        )
+        self.assertTrue(schema_ok["ok"], schema_ok["findings"])
+        self.assertEqual(schema_ok["summary"]["duplicate_ids"], 0)
+        self.assertEqual(schema_ok["summary"]["dangling_refs"], 0)
+        self.assertEqual(schema_ok["summary"]["cycles"], 0)
+
+        broken_graph = {
+            "@context": "https://schema.org",
+            "@graph": [
+                {
+                    "@type": "Organization",
+                    "@id": "https://example.invalid/#a",
+                    "name": "A",
+                    "parentOrganization": {"@id": "https://example.invalid/#b"},
+                },
+                {
+                    "@type": "Organization",
+                    "@id": "https://example.invalid/#a",
+                    "name": "A dup",
+                },
+                {
+                    "@type": "Organization",
+                    "@id": "https://example.invalid/#b",
+                    "name": "B",
+                    "subOrganization": {"@id": "https://example.invalid/#a"},
+                },
+                {
+                    "@type": "Article",
+                    "publisher": {"@id": "https://example.invalid/#missing"},
+                    "url": "https://example.invalid/secret",
+                },
+            ],
+        }
+        schema_bad = call(
+            "aeo_audit_schema",
+            {
+                "jsonld": broken_graph,
+                "canonical_url": "https://example.invalid/post",
+                "x_robots_tag": "noindex",
+                "noindex_urls": ["https://example.invalid/secret"],
+            },
+        )
+        self.assertFalse(schema_bad["ok"])
+        s_codes = {f["code"] for f in schema_bad["findings"]}
+        self.assertTrue(
+            {
+                "schema_duplicate_id",
+                "schema_dangling_id_ref",
+                "schema_id_cycle",
+                "schema_missing_required_field",
+                "schema_jsonld_on_noindex_page",
+                "schema_references_noindex_url",
+            }.issubset(s_codes),
+            s_codes,
+        )
 
 
 class Online(unittest.TestCase):

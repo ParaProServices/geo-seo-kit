@@ -181,7 +181,7 @@ def connection(url, timeout, *, deadline=None, sockets=None):
 
 
 @contextmanager
-def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None):
+def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None, extra_headers=None):
     url = normalized(url)
     parsed = urlsplit(url)
     if deadline is None:
@@ -206,14 +206,24 @@ def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None):
         conn = connection(url, min(timeout, left), deadline=deadline, sockets=active_sockets)
         path = parsed.path + ("?" + parsed.query if parsed.query else "")
         remaining_time(deadline)
-        conn.request(
-            "GET",
-            path,
-            headers={
-                "User-Agent": f"parapro-aeo-kit/{__version__}",
-                "Accept-Encoding": "identity",
-            },
-        )
+        req_headers = {
+            "User-Agent": f"parapro-aeo-kit/{__version__}",
+            "Accept-Encoding": "identity",
+        }
+        if extra_headers is not None:
+            for k, v in extra_headers.items():
+                k_str = str(k).strip()
+                v_str = str(v).strip()
+                require(
+                    bool(k_str)
+                    and "\r" not in k_str
+                    and "\n" not in k_str
+                    and "\r" not in v_str
+                    and "\n" not in v_str,
+                    f"Invalid HTTP header: {k!r}",
+                )
+                req_headers[k_str] = v_str
+        conn.request("GET", path, headers=req_headers)
         remaining_time(deadline)
         with conn.getresponse() as response:
             remaining_time(deadline)
@@ -288,7 +298,13 @@ class Response:
         )
 
 
-def fetch(url: str, terms=(), *, timeout: float = DEFAULT_TIMEOUT) -> Response:
+def fetch(
+    url: str,
+    terms=(),
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    extra_headers: dict[str, str] | None = None,
+) -> Response:
     result = Response(url)
     visited: set[str] = set()
     deadline = time.monotonic() + timeout
@@ -302,7 +318,10 @@ def fetch(url: str, terms=(), *, timeout: float = DEFAULT_TIMEOUT) -> Response:
             if url in visited:
                 raise ValueError("Redirect cycle")
             visited.add(url)
-            with get(url, timeout=timeout, deadline=deadline) as response:
+            get_kwargs: dict[str, Any] = dict(timeout=timeout, deadline=deadline)
+            if extra_headers is not None:
+                get_kwargs["extra_headers"] = extra_headers
+            with get(url, **get_kwargs) as response:
                 headers = response.headers
                 status = response.getcode()
                 location = headers.get("Location")
@@ -313,6 +332,12 @@ def fetch(url: str, terms=(), *, timeout: float = DEFAULT_TIMEOUT) -> Response:
                         location=location,
                         content_type=headers.get("Content-Type"),
                         x_robots_tag=headers.get_all("X-Robots-Tag", []),
+                        link=headers.get_all("Link", []),
+                        vary=headers.get_all("Vary", []),
+                        x_markdown_tokens=headers.get("x-markdown-tokens"),
+                        content_signal=headers.get("Content-Signal"),
+                        content_usage=headers.get("Content-Usage"),
+                        cache_control=headers.get("Cache-Control"),
                     )
                 )
                 if status in (301, 302, 303, 307, 308) and location:

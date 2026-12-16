@@ -1,6 +1,8 @@
-# parapro-aeo-mcp
+# geo-seo-mcp
 
-Eight read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, and server-log AI crawler blocks. Six tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Fifteen read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, server-log AI crawler blocks, HTML <-> Markdown mirror parity, and Schema.org JSON-LD graph integrity/noindex leakage. Thirteen tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+
+Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
 ## Install from this checkout
 
@@ -8,20 +10,20 @@ Use Python 3.11 or later. Run this from the directory containing `pyproject.toml
 
 ```sh
 python -m pip install .
-parapro-aeo-mcp --self-test
+geo-seo-mcp --self-test
 ```
 
-`parapro-aeo-mcp --self-test` verifies the installation in-process and prints `OK 8 tools`. Running `parapro-aeo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `parapro-aeo-mcp --version`, `parapro-aeo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 15 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
 ```sh
-python -c "import shutil; print(shutil.which('parapro-aeo-mcp'))"
+python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 ```
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that five tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that fifteen tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -272,6 +274,65 @@ Compares baseline and post-fix multi-run brand-audit consensus offline to separa
 ```
 
 Ranks site-verifier findings, link-graph orphans, GSC×AI blindspots, and zero-mention buyer prompts into an impact-weighted Top-N action queue.
+
+### `aeo_check_md_parity` · offline
+
+```json
+{
+  "html": "<html><head><link rel=\"alternate\" type=\"text/markdown\" href=\"https://example.invalid/guide.md\"></head><body><main><h1>Guide</h1><p>This guide explains how HTML and Markdown mirrors stay synchronized for AI search agents and automated retrieval pipelines across public documentation routes.</p><h2>Verification</h2><p>Compare headings, words, content negotiation headers, and cookie bypass behavior.</p></main></body></html>",
+  "markdown": "# Guide\n\nThis guide explains how HTML and Markdown mirrors stay synchronized for AI search agents and automated retrieval pipelines across public documentation routes.\n\n## Verification\n\nCompare headings, words, content negotiation headers, and cookie bypass behavior.\n",
+  "canonical_url": "https://example.invalid/guide",
+  "html_headers": {
+    "Content-Type": "text/html; charset=utf-8",
+    "Vary": "Accept",
+    "Link": "<https://example.invalid/guide.md>; rel=\"alternate\"; type=\"text/markdown\"",
+    "Content-Signal": "ai-train=yes, search=yes, ai-input=yes"
+  },
+  "md_headers": {
+    "Content-Type": "text/markdown; charset=utf-8",
+    "Vary": "Accept",
+    "Link": "<https://example.invalid/guide>; rel=\"canonical\"",
+    "X-Robots-Tag": "noindex, follow",
+    "x-markdown-tokens": "65",
+    "Content-Signal": "ai-train=yes, search=yes, ai-input=yes"
+  },
+  "cookie_probe_headers": {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "private, no-store"
+  }
+}
+```
+
+Audits HTML <-> Markdown heading and word parity drift, `Content-Type: text/markdown`, `Vary: Accept`, RFC 8288 `Link` (`rel="alternate"` and `rel="canonical"`), `X-Robots-Tag: noindex`, `x-markdown-tokens` presence and accuracy against `len(md)/4`, `Content-Signal`/`Content-Usage`, and fail-closed cookie bypass headers offline.
+
+### `aeo_audit_schema` · offline
+
+```json
+{
+  "jsonld": {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://example.invalid/#org",
+        "name": "Example Org",
+        "url": "https://example.invalid/"
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://example.invalid/#website",
+        "name": "Example",
+        "url": "https://example.invalid/",
+        "publisher": {"@id": "https://example.invalid/#org"}
+      }
+    ]
+  },
+  "canonical_url": "https://example.invalid/",
+  "noindex_urls": ["https://example.invalid/internal-draft"]
+}
+```
+
+Audits Schema.org JSON-LD syntax, `@type` validity, required and recommended fields per entity type, `@id` graph integrity (duplicate definitions, dangling `@id`-only references, cycles), and `noindex` vs JSON-LD leakage offline.
 
 ## Protocol and tests
 
