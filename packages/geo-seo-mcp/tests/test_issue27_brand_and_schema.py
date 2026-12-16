@@ -118,6 +118,35 @@ class Issue27BrandAndSchemaTests(unittest.TestCase):
         self.assertEqual(path_only["orphans"], [])
         self.assertIn("/blog/post", {row["url"] for row in path_only["pages"]})
 
+        # Slashless root_url matching a trailing-slash root page still resolves relative pages under /blog/
+        slashless = call(
+            "aeo_analyze_link_graph",
+            {
+                "root_url": "https://a.invalid/blog",
+                "pages": [
+                    {"url": "https://a.invalid/blog/", "links": ["post"]},
+                    {"url": "post", "links": []},
+                ],
+            },
+        )
+        self.assertEqual(slashless["orphans"], [])
+        self.assertIn("https://a.invalid/blog/post", {row["url"] for row in slashless["pages"]})
+
+        # Scheme-relative root_url must never rebase relative pages onto a foreign origin
+        scheme_rel = call(
+            "aeo_analyze_link_graph",
+            {
+                "root_url": "//evil.invalid/blog/",
+                "pages": [
+                    {"url": "https://a.invalid/", "links": ["/post"]},
+                    {"url": "post", "links": []},
+                ],
+            },
+        )
+        urls = {row["url"] for row in scheme_rel["pages"]}
+        self.assertIn("https://a.invalid/post", urls)
+        self.assertFalse(any("evil.invalid" in u for u in urls))
+
 
 if __name__ == "__main__":
     unittest.main()

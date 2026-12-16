@@ -967,12 +967,32 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
     if not internal_origins and explicit_root_origin:
         internal_origins.add(explicit_root_origin)
     base_origin_url = _origin_to_base_url(primary_origin) if primary_origin else None
-    if explicit_root_raw and explicit_root_origin == primary_origin:
-        relative_base_url = explicit_root_raw
-    elif explicit_root_raw and explicit_root_origin is None and base_origin_url:
-        relative_base_url = _resolve_raw_url(explicit_root_raw, base_url=base_origin_url) or base_origin_url
-    else:
-        relative_base_url = base_origin_url
+    relative_base_url = base_origin_url
+    if explicit_root_raw and not explicit_root_raw.startswith("//"):
+        if explicit_root_origin == primary_origin and _norm_graph_url(explicit_root_raw):
+            relative_base_url = explicit_root_raw
+        elif explicit_root_origin is None and base_origin_url:
+            cand_base = _resolve_raw_url(explicit_root_raw, base_url=base_origin_url)
+            if cand_base and _url_origin(cand_base) == primary_origin and _norm_graph_url(cand_base):
+                relative_base_url = cand_base
+    if relative_base_url:
+        norm_base = _norm_graph_url(relative_base_url)
+        for p in pages:
+            cand_raw = str(p.get("url") or "").strip()
+            if not cand_raw or cand_raw.startswith("//"):
+                continue
+            cand_resolved = (
+                _resolve_raw_url(cand_raw, base_url=base_origin_url)
+                if (base_origin_url and not cand_raw.lower().startswith(("http://", "https://")))
+                else cand_raw
+            )
+            if (
+                cand_resolved
+                and _norm_graph_url(cand_resolved) == norm_base
+                and urlsplit(cand_resolved).path.endswith("/")
+            ):
+                relative_base_url = cand_resolved
+                break
 
     page_records = []
     for p in pages:
