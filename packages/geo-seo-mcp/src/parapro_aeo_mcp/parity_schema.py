@@ -373,10 +373,14 @@ def _norm_url(url, base_url=""):
     raw = str(url or "").strip()
     if not raw:
         return ("", "")
-    _validate_raw_http_ref(raw)
-    if base_url:
+    raw_sp = _validate_raw_http_ref(raw)
+    if raw_sp.scheme:
+        resolved = raw
+    elif base_url:
         _validate_raw_http_ref(str(base_url).strip())
-    resolved = urljoin(base_url, raw) if base_url else raw
+        resolved = urljoin(base_url, raw)
+    else:
+        resolved = raw
     sp = urlsplit(resolved)
     scheme = sp.scheme.lower()
     if scheme in ("http", "https"):
@@ -413,7 +417,13 @@ def _norm_id(raw_id, base_url=""):
         raw_sp = _validate_raw_http_ref(cleaned)
         if raw_sp.scheme and raw_sp.scheme.lower() not in ("http", "https"):
             return cleaned
-        resolved = urljoin(base_url, cleaned) if base_url else cleaned
+        if raw_sp.scheme:
+            resolved = cleaned
+        elif base_url:
+            _validate_raw_http_ref(str(base_url).strip())
+            resolved = urljoin(base_url, cleaned)
+        else:
+            resolved = cleaned
         sp = urlsplit(resolved)
         scheme = sp.scheme.lower()
         if scheme not in ("http", "https") or not sp.hostname:
@@ -807,10 +817,20 @@ def audit_schema(
     if jsonld is not None and not isinstance(jsonld, str):
         parsed_docs.append((len(raw_texts) + 1, jsonld))
 
+    page_norm = _try_norm_url(url) if url else None
+    if url and page_norm is None:
+        add(
+            "schema_invalid_canonical_url",
+            "medium",
+            f"Malformed canonical_url `{url}`.",
+            "Provide a valid absolute HTTP(S) canonical_url.",
+        )
+    valid_base = url if page_norm is not None else ""
+
     noindex_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
     noindex_index = {}
     for nu in noindex_clean:
-        normed_nu = _try_norm_url(nu, base_url=url)
+        normed_nu = _try_norm_url(nu, base_url=valid_base)
         if normed_nu is None:
             continue
         wf, nf = normed_nu
@@ -819,7 +839,6 @@ def audit_schema(
         if nf:
             noindex_index[nf] = nu
     page_is_noindex = bool(robots_sources)
-    page_norm = _try_norm_url(url) if url else None
     if page_norm is not None:
         uwf, unf = page_norm
         if uwf in noindex_index or unf in noindex_index:
@@ -847,7 +866,7 @@ def audit_schema(
             if fld not in node:
                 continue
             for val in _extract_urls(node[fld]):
-                normed = _try_norm_url(val, base_url=url)
+                normed = _try_norm_url(val, base_url=valid_base)
                 if normed is None:
                     if (fld, val) not in seen_bad_urls:
                         seen_bad_urls.add((fld, val))
@@ -868,7 +887,7 @@ def audit_schema(
             return
         if _is_id_ref(node):
             ref_raw = node["@id"].strip()
-            ref = _norm_id(ref_raw, base_url=url)
+            ref = _norm_id(ref_raw, base_url=valid_base)
             referenced_ids.add(ref)
             if parent_id:
                 edges[parent_id].add(ref)
@@ -876,7 +895,7 @@ def audit_schema(
             return
 
         nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
-        nid = _norm_id(nid_raw, base_url=url) if nid_raw else ""
+        nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
         types = [t.strip() for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
         if parent_id and nid:
             edges[parent_id].add(nid)
@@ -908,13 +927,13 @@ def audit_schema(
             if "FAQPage" in types and _nonempty(node.get("mainEntity")):
                 for q in _as_list(node.get("mainEntity")):
                     if isinstance(q, dict) and _is_id_ref(q):
-                        faq_id_refs.append(_norm_id(q["@id"], base_url=url))
+                        faq_id_refs.append(_norm_id(q["@id"], base_url=valid_base))
                     elif not isinstance(q, dict) or "Question" not in _as_list(q.get("@type")):
                         add("schema_faq_invalid_item", "high", "FAQPage `mainEntity` item must be `@type: Question`.", "Use Question/Answer items.")
             if "BreadcrumbList" in types and _nonempty(node.get("itemListElement")):
                 for item in _as_list(node.get("itemListElement")):
                     if isinstance(item, dict) and _is_id_ref(item):
-                        breadcrumb_id_refs.append(_norm_id(item["@id"], base_url=url))
+                        breadcrumb_id_refs.append(_norm_id(item["@id"], base_url=valid_base))
                     elif not isinstance(item, dict) or (
                         not _nonempty(item.get("position")) or not _nonempty(item.get("name"))
                     ):

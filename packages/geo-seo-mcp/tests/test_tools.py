@@ -815,6 +815,36 @@ class Offline(unittest.TestCase):
         )
         self.assertNotIn("robots_restricted", mip_hdr_lint["issues"])
 
+        # 9. Malformed canonical_url emits finding without breaking absolute URLs/noindex_urls
+        bad_base_schema = call(
+            "aeo_audit_schema",
+            {
+                "canonical_url": "https://example.invalid:bad/",
+                "noindex_urls": ["https://example.invalid/secret"],
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@type": "WebPage",
+                    "url": "https://example.invalid/secret",
+                },
+            },
+        )
+        bad_base_codes = {f["code"] for f in bad_base_schema["findings"]}
+        self.assertIn("schema_invalid_canonical_url", bad_base_codes)
+        self.assertIn("schema_references_noindex_url", bad_base_codes)
+        self.assertNotIn("schema_invalid_url", bad_base_codes)
+
+        bad_base_parity = call(
+            "aeo_check_md_parity",
+            {
+                "canonical_url": "https://example.invalid:bad/",
+                "html": '<head><link rel="alternate" type="text/markdown" href="https://example.invalid/guide.md"></head><p>hello</p>',
+                "markdown": "hello",
+            },
+        )
+        bad_base_p_codes = {f["code"] for f in bad_base_parity["findings"]}
+        self.assertIn("md_invalid_canonical_url", bad_base_p_codes)
+        self.assertNotIn("md_invalid_link_url", bad_base_p_codes)
+
 
 class Online(unittest.TestCase):
     def run_tool(self, body, name="aeo_check_source_freshness", media="text/html", **kwargs):
