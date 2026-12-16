@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from .common import decode_json, emit, read_text, report_options
 
@@ -69,7 +69,8 @@ def analyze_link_graph(
     for p in pages:
         if not isinstance(p, dict):
             continue
-        u = _norm_url(str(p.get("url") or ""))
+        page_url = str(p.get("url") or "").strip()
+        u = _norm_url(page_url)
         if not u:
             continue
         if u not in nodes:
@@ -77,10 +78,16 @@ def analyze_link_graph(
         nodes.add(u)
         raw_links = p.get("outbound_links") or p.get("links") or []
         for raw_t in raw_links:
-            t = _norm_url(str(raw_t))
+            target = str(raw_t or "").strip()
+            if u.startswith(("http://", "https://")):
+                target = urljoin(page_url, target)
+            t = _norm_url(target)
             if not t or t == u:
                 continue
             outbound[u].add(t)
+
+    if not ordered_urls:
+        raise ValueError("No valid page URLs found in input")
 
     for sm_u in sitemap_urls or []:
         t = _norm_url(str(sm_u))
@@ -101,9 +108,6 @@ def analyze_link_graph(
                 cleaned_targets.add(t)
                 inbound[t].add(src)
         outbound[src] = cleaned_targets
-
-    if not nodes:
-        raise ValueError("No valid page URLs found in input")
 
     seed = _norm_url(root_url) if root_url else ""
     if not seed or seed not in nodes:
