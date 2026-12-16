@@ -131,6 +131,7 @@ class Change:
         keep_rtmp = False
         bak_created = False
         bak_overwritten = False
+        primary_replaced = False
         try:
             require(existing(self.path) == self.before,
                     f"{self.path}: file changed during setup")
@@ -151,9 +152,10 @@ class Change:
                     finally:
                         Path(btmp).unlink(missing_ok=True)
             os.replace(temporary, self.path)
+            primary_replaced = True
             return bak_path if bak_created else None
         except BaseException as exc:
-            if bak_path is not None:
+            if not primary_replaced and bak_path is not None:
                 try:
                     current_bak = existing(bak_path)
                 except (Problem, OSError):
