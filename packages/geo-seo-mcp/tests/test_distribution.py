@@ -49,10 +49,13 @@ class Distribution(unittest.TestCase):
                 if fmt == "json"
                 else tomllib.loads(data)["mcp_servers"]
             )
-            config = servers["geo-seo"]
+            config = servers["geo_seo"]
             self.assertEqual(config["command"], "geo-seo-mcp")
             self.assertEqual(config["args"], [])
             self.assertEqual(config.get("type", "stdio"), "stdio")
+        security_text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn("Thirteen tools analyze input in memory.", security_text)
+        self.assertNotIn("Three tools analyze input in memory.", security_text)
 
     def test_tool_examples(self):
         examples = re.findall(r"### `(aeo_\w+)`.*?```json\n(.*?)\n```", README, re.S)

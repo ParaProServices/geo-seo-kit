@@ -244,7 +244,7 @@ def main(argv=None):
             raise SystemExit(1)
         return
     if args:
-        print("Usage: parapro-aeo-mcp [--help | --version | --self-test]", file=sys.stderr)
+        print("Usage: geo-seo-mcp [--help | --version | --self-test]", file=sys.stderr)
         raise SystemExit(2)
     try:
         serve(sys.stdin.buffer, sys.stdout.buffer)

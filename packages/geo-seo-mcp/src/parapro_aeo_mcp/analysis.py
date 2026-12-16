@@ -11,6 +11,40 @@ def normalize(text):
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
+_SENTENCE_END = re.compile(r"[.!?;:\u2026][\"')\]\u201d\u2019]*\Z")
+_LINE_START_BREAK = re.compile(r"^(?:[0-9]|[-*+\u2022\u2013\u2014]|\s*#)")
+_HTML_NEWLINE = re.compile(r"[\r\n\u2028\u2029]+")
+
+
+def _is_hard_line_break(prev, nxt):
+    if _SENTENCE_END.search(prev):
+        return True
+    lead = nxt.lstrip("\"'([\u201c\u2018")
+    if (lead and lead[0].isupper()) or _LINE_START_BREAK.match(nxt):
+        return True
+    return False
+
+
+def normalize_lines(text):
+    raw_lines = unicodedata.normalize("NFC", text).splitlines()
+    out = []
+    saw_blank = False
+    for raw in raw_lines:
+        collapsed = " ".join(raw.split())
+        if not collapsed:
+            if out:
+                saw_blank = True
+            continue
+        if not out:
+            out.append(collapsed)
+        elif saw_blank or _is_hard_line_break(out[-1], collapsed):
+            out.append(collapsed)
+        else:
+            out[-1] = f"{out[-1]} {collapsed}"
+        saw_blank = False
+    return "\n".join(out)
+
+
 def reject_constant(_):
     raise ValueError("Invalid JSON number")
 
@@ -32,6 +66,7 @@ class Page(HTMLParser):
     BLOCK = set(
         "article aside div footer header section nav main h1 h2 h3 h4 h5 h6 li p blockquote td tr ul ol br".split()
     )
+    CLAIM_BLOCK = BLOCK | set("dt dd th dl table caption figcaption summary address pre".split())
     P_CLOSERS = frozenset(
         "address article aside blockquote details div dl dt dd fieldset figcaption figure footer form "
         "h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section table ul".split()
@@ -42,6 +77,9 @@ class Page(HTMLParser):
         self.stack = []
         self.blocks = []
         self.buffer = []
+        self.claim_blocks = []
+        self._claim_buf = []
+        self.has_markup = False
         self.tag = ""
         self.metadata = []
         self.meta_tags = {}
@@ -58,25 +96,40 @@ class Page(HTMLParser):
         self.flush()
         self.visible = normalize(" ".join(s for _, s in self.blocks))
 
-    def flush(self):
+    def flush_claims(self):
+        raw = "".join(self._claim_buf)
+        text = normalize_lines(raw)
+        if text:
+            self.claim_blocks.append(text)
+        self._claim_buf.clear()
+
+    def _flush_blocks_only(self):
         text = normalize("".join(self.buffer))
         if text:
             self.blocks.append((self.tag, text))
         self.buffer.clear()
 
+    def flush(self):
+        self._flush_blocks_only()
+        self.flush_claims()
+
     def _close_open(self, targets, boundaries):
         for i in range(len(self.stack) - 1, -1, -1):
             open_tag, was_hidden, _ = self.stack[i]
             if open_tag in targets:
-                if open_tag in self.BLOCK and not was_hidden:
-                    self.flush()
-                    self.tag = ""
+                if not was_hidden:
+                    if open_tag in self.BLOCK:
+                        self.flush()
+                        self.tag = ""
+                    elif open_tag in self.CLAIM_BLOCK:
+                        self.flush_claims()
                 del self.stack[i:]
                 return
             if open_tag in boundaries:
                 return
 
     def handle_starttag(self, tag, attrs):
+        self.has_markup = True
         if tag == "li":
             self._close_open({"li"}, {"ul", "ol", "menu"})
         elif tag in {"dt", "dd"}:
@@ -117,20 +170,34 @@ class Page(HTMLParser):
                 re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I)
             )
         )
-        if not hidden and tag in self.BLOCK:
-            self.flush()
-            self.tag = tag
+        if not hidden:
+            if tag == "br":
+                if any(t in {"h1", "h2", "h3", "h4", "h5", "h6"} for t, _, _ in self.stack):
+                    self.buffer.append(" ")
+                else:
+                    self._flush_blocks_only()
+                    self.tag = tag
+                self._claim_buf.append("\n")
+            elif tag in self.BLOCK:
+                self.flush()
+                self.tag = tag
+            elif tag in self.CLAIM_BLOCK:
+                self.flush_claims()
         if tag not in self.VOID:
             if len(self.stack) >= 256:
                 raise ValueError("Excessive nesting")
             self.stack.append((tag, hidden, a.get("type", "").lower().split(";")[0]))
 
     def handle_endtag(self, tag):
+        self.has_markup = True
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                if tag in self.BLOCK and not self.stack[i][1]:
-                    self.flush()
-                    self.tag = ""
+                if not self.stack[i][1]:
+                    if tag in self.BLOCK:
+                        self.flush()
+                        self.tag = ""
+                    elif tag in self.CLAIM_BLOCK:
+                        self.flush_claims()
                 del self.stack[i:]
                 break
 
@@ -148,9 +215,13 @@ class Page(HTMLParser):
             if hidden:
                 return
         self.buffer.append(data)
+        if self.has_markup and not any(t == "pre" for t, _, _ in self.stack):
+            self._claim_buf.append(_HTML_NEWLINE.sub(" ", data))
+        else:
+            self._claim_buf.append(data)
 
     def surfaces(self):
-        yield "html", self.visible
+        yield "html", "\n\n".join(self.claim_blocks)
         yield "metadata", ". ".join(self.metadata)
         for obj in self.jsonld:
             yield "json_ld", ". ".join(strings(obj))
@@ -230,15 +301,45 @@ BREAK = re.compile(
 )
 
 
+def _ws_pattern(pattern):
+    out = []
+    in_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == " " and not in_class:
+                out.append(r"\s+")
+            else:
+                out.append(ch + nxt)
+            i += 2
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+        elif ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+        elif ch == " ":
+            out.append(r"\s" if in_class else r"\s+")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def affirmative(text, pattern, *, allow_referral=False):
     text = text.lower().replace("’", "'")
-    for m in re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", text):
+    compiled = r"(?<!\w)(?:" + _ws_pattern(pattern) + r")(?!\w)"
+    for m in re.finditer(compiled, text):
         prefix = BREAK.split(text[max(0, m.start() - 120) : m.start()])[-1]
         if NEGATION.search(prefix):
             continue
         if allow_referral and DISCLAIMER_REFERRAL.search(prefix):
             continue
-        if re.match(r" (?:is|are|was|were) (?:not|never)\b", text[m.end() : m.end() + 16]):
+        if re.match(r"[ \t]+(?:is|are|was|were)\s+(?:not|never)\b", text[m.end() : m.end() + 20]):
             continue
         return True
     return False
@@ -345,7 +446,7 @@ def lint_html(html, canonical_url=None, headers=None):
     if page.nosnippet:
         issues.append("data_nosnippet")
     schema = schema_issues(page)
-    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize(text))})
+    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize_lines(text))})
     issues.extend(schema + claims)
     return {
         "ok": not issues,
@@ -388,7 +489,7 @@ def check_brand_claims(content, facts):
         raise ValueError("Unknown launch_status. Use prelaunch or live")
     findings = []
     for surface, text in surfaces:
-        text = normalize(text)
+        text = normalize_lines(text)
         if (pending and affirmative(text, LAUNCH)) or (
             live
             and affirmative(
@@ -402,11 +503,54 @@ def check_brand_claims(content, facts):
     return {"brand": facts["canonical_name"], "ok": not findings, "findings": findings}
 
 
+_URL_START = re.compile(r"(?<![\w/])https://")
+
+
 def cited_urls(answer):
-    for match in re.finditer(r"""(?<![\w/])https://[^\s<>"'\])]+""", answer):
-        url = match[0].rstrip(".,;:")
+    pos = 0
+    n = len(answer)
+    while pos < n:
+        match = _URL_START.search(answer, pos)
+        if not match:
+            break
+        start = match.start()
+        end = match.end()
+        paren = 0
+        bracket = 0
+        brace = 0
+        while end < n:
+            ch = answer[end]
+            if ch.isspace() or ch in '<>"\'':
+                break
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                if paren == 0:
+                    break
+                paren -= 1
+            elif ch == "[":
+                if end == match.end():
+                    bracket += 1
+                else:
+                    break
+            elif ch == "]":
+                if bracket == 0:
+                    break
+                bracket -= 1
+            elif ch == "{":
+                brace += 1
+            elif ch == "}":
+                if brace == 0:
+                    break
+                brace -= 1
+            end += 1
+        pos = max(end, match.end())
+        url = answer[start:end].rstrip(".,;:")
+        if not url:
+            continue
         try:
             parts = urlsplit(url)
+            _ = parts.port
             if parts.hostname and parts.username is None:
                 yield url
         except ValueError:
@@ -414,7 +558,7 @@ def cited_urls(answer):
 
 
 def audit_llm_accuracy(answer, rules):
-    text = normalize(answer)
+    text = normalize_lines(answer)
     hallucinations = [
         s
         for s in rules.get("forbidden_claims", [])
@@ -427,7 +571,7 @@ def audit_llm_accuracy(answer, rules):
     ]
     legal = risks(text)
     for s in rules.get("legal_risks", []):
-        if affirmative(text, re.escape(normalize(s).lower())):
+        if s not in legal and affirmative(text, re.escape(normalize(s).lower())):
             legal.append(s)
     citations = set(cited_urls(answer))
     sources = set(rules.get("sources", []))

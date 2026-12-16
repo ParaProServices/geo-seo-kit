@@ -206,9 +206,9 @@ TOOLS = {
                         obj(
                             {
                                 "query": string(500),
-                                "clicks": {"type": "integer"},
-                                "impressions": {"type": "integer"},
-                                "position": {"type": "number"},
+                                "clicks": {"type": "integer", "minimum": 0},
+                                "impressions": {"type": "integer", "minimum": 0},
+                                "position": {"type": "number", "minimum": 0},
                             },
                             "query",
                         ),
@@ -241,9 +241,9 @@ TOOLS = {
                         obj(
                             {
                                 "engine": string(100),
-                                "visits": {"type": "integer"},
-                                "leads": {"type": "integer"},
-                                "conversions": {"type": "integer"},
+                                "visits": {"type": "integer", "minimum": 0},
+                                "leads": {"type": "integer", "minimum": 0},
+                                "conversions": {"type": "integer", "minimum": 0},
                                 "revenue_usd": {"type": "number"},
                             },
                             "engine",
@@ -256,8 +256,8 @@ TOOLS = {
                     obj(
                         {
                             "bot": string(100),
-                            "hits": {"type": "integer"},
-                            "blocked_hits": {"type": "integer"},
+                            "hits": {"type": "integer", "minimum": 0},
+                            "blocked_hits": {"type": "integer", "minimum": 0},
                         },
                         "bot",
                     ),
@@ -267,8 +267,8 @@ TOOLS = {
                     obj(
                         {
                             "engine": string(100),
-                            "mention_rate_pct": {"type": "number"},
-                            "link_rate_pct": {"type": "number"},
+                            "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+                            "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
                         },
                         "engine",
                     ),
@@ -312,9 +312,9 @@ TOOLS = {
                         obj(
                             {
                                 "query": string(500),
-                                "clicks": {"type": "integer"},
-                                "impressions": {"type": "integer"},
-                                "position": {"type": "number"},
+                                "clicks": {"type": "integer", "minimum": 0},
+                                "impressions": {"type": "integer", "minimum": 0},
+                                "position": {"type": "number", "minimum": 0},
                             },
                             "query",
                         ),
@@ -328,8 +328,8 @@ TOOLS = {
                             {
                                 "prompt": string(1000),
                                 "engine": string(100),
-                                "mention_rate_pct": {"type": "number"},
-                                "link_rate_pct": {"type": "number"},
+                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
                             },
                             "prompt",
                         ),
@@ -337,7 +337,7 @@ TOOLS = {
                     ),
                     "minItems": 1,
                 },
-                "min_similarity": {"type": "number"},
+                "min_similarity": {"type": "number", "minimum": 0, "maximum": 1},
             },
             "gsc_rows",
             "ai_prompts",
@@ -355,9 +355,9 @@ TOOLS = {
                             {
                                 "prompt": string(1000),
                                 "engine": string(100),
-                                "runs": {"type": "integer"},
-                                "mention_rate_pct": {"type": "number"},
-                                "link_rate_pct": {"type": "number"},
+                                "runs": {"type": "integer", "minimum": 1},
+                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
                                 "consistent_across_runs": {"type": "boolean"},
                             },
                             "prompt",
@@ -372,9 +372,9 @@ TOOLS = {
                             {
                                 "prompt": string(1000),
                                 "engine": string(100),
-                                "runs": {"type": "integer"},
-                                "mention_rate_pct": {"type": "number"},
-                                "link_rate_pct": {"type": "number"},
+                                "runs": {"type": "integer", "minimum": 1},
+                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
                                 "consistent_across_runs": {"type": "boolean"},
                             },
                             "prompt",
@@ -383,7 +383,7 @@ TOOLS = {
                     ),
                     "minItems": 1,
                 },
-                "min_delta_pct": {"type": "number", "exclusiveMinimum": 0},
+                "min_delta_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
             },
             "baseline_prompts",
             "current_prompts",
@@ -412,8 +412,8 @@ TOOLS = {
                         obj(
                             {
                                 "query": string(500),
-                                "impressions": {"type": "integer"},
-                                "clicks": {"type": "integer"},
+                                "impressions": {"type": "integer", "minimum": 0},
+                                "clicks": {"type": "integer", "minimum": 0},
                             },
                             "query",
                         ),
@@ -438,8 +438,8 @@ TOOLS = {
                     "html_headers": {"type": "object"},
                     "md_headers": {"type": "object"},
                     "cookie_probe_headers": {"type": "object"},
-                    "max_word_drift_pct": {"type": "number"},
-                    "token_tolerance_pct": {"type": "number"},
+                    "max_word_drift_pct": {"type": "number", "minimum": 0},
+                    "token_tolerance_pct": {"type": "number", "minimum": 0},
                 },
                 "html",
                 "markdown",
@@ -490,6 +490,17 @@ def catalogue():
     ]
 
 
+def _reject_nonfinite_nested(value, path):
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Non-finite number for {path}")
+    if isinstance(value, dict):
+        for k, child in value.items():
+            _reject_nonfinite_nested(child, f"{path}.{k}")
+    elif isinstance(value, list):
+        for child in value:
+            _reject_nonfinite_nested(child, path)
+
+
 def validate(value, schema, path="arguments"):
     """Validate only the JSON Schema keywords used in the catalogue."""
     if "anyOf" in schema:
@@ -519,12 +530,24 @@ def validate(value, schema, path="arguments"):
     if type(value) not in allowed:
         raise ValueError(f"Invalid type for {path}")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"Non-finite number for {path}")
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(f"Non-finite number for {path}")
+        elif "number" in names:
+            try:
+                fval = float(value)
+            except OverflowError as exc:
+                raise ValueError(f"Number out of range for {path}") from exc
+            if not math.isfinite(fval):
+                raise ValueError(f"Non-finite number for {path}")
         if "minimum" in schema and value < schema["minimum"]:
             raise ValueError(f"Value below minimum for {path}")
         if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
-            raise ValueError(f"Value must exceed exclusiveMinimum for {path}")
+            raise ValueError(f"Value not above exclusiveMinimum for {path}")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise ValueError(f"Value above maximum for {path}")
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+            raise ValueError(f"Value not below exclusiveMaximum for {path}")
     if isinstance(value, dict):
         if len(value) < schema.get("minProperties", 0):
             raise ValueError(f"Empty {path}")
@@ -536,6 +559,8 @@ def validate(value, schema, path="arguments"):
                 if key not in schema["properties"]:
                     raise ValueError(f"Unexpected field in {path}")
                 validate(child, schema["properties"][key], f"{path}.{key}")
+        else:
+            _reject_nonfinite_nested(value, path)
     if isinstance(value, list):
         if not schema.get("minItems", 0) <= len(value) <= schema["maxItems"]:
             raise ValueError(f"Invalid list size for {path}")

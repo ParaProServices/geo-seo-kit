@@ -127,6 +127,39 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(handle({"jsonrpc": "2.0", "id": 9, "result": {}}))
         self.assertEqual(exchange(b'{"jsonrpc":"2.0","method":"notifications/unknown"}\n'), b"")
 
+    def test_nonfinite_float_overflow_and_cli_usage(self):
+        # 1e400 is valid JSON; tools/call must reply with the request id and tool isError=True
+        # rather than dropping the id with -32700 Parse error, and subsequent requests must work.
+        stream = b"".join(
+            [
+                b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}\n',
+                b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
+                b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"aeo_diff_brand_audits","arguments":{"baseline_prompts":[{"prompt":"p","engine":"e","mention_rate_pct":10}],"current_prompts":[{"prompt":"p","engine":"e","mention_rate_pct":20}],"min_delta_pct":1e400}}}\n',
+                b'{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"aeo_audit_schema","arguments":{"jsonld":{"@context":"https://schema.org","@type":"Thing","x":1e400}}}}\n',
+                b'{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}\n',
+            ]
+        )
+        replies = [json.loads(line) for line in exchange(stream).splitlines()]
+        by_id = {r.get("id"): r for r in replies}
+        self.assertIn(7, by_id)
+        self.assertTrue(by_id[7]["result"]["isError"])
+        self.assertIn("Non-finite number", by_id[7]["result"]["content"][0]["text"])
+        self.assertIn(8, by_id)
+        self.assertTrue(by_id[8]["result"]["isError"])
+        self.assertIn("arguments.jsonld", by_id[8]["result"]["content"][0]["text"])
+        self.assertIn(9, by_id)
+        self.assertIn("tools", by_id[9]["result"])
+
+        from contextlib import redirect_stderr
+        from parapro_aeo_mcp.__main__ import main as cli_main
+
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            cli_main(["--unknown"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("Usage: geo-seo-mcp", err.getvalue())
+        self.assertNotIn("parapro-aeo-mcp", err.getvalue())
+
 
 class LivePipes(unittest.TestCase):
     def exercise(self, framed):
