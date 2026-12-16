@@ -218,8 +218,12 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     _reject_network_path(path)
     if path.is_symlink():
         raise ValueError(f"refusing to overwrite symlink {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    if len(raw) > MAX_BYTES:
+        raise ValueError(
+            f"{path.name}: serialized config exceeds maximum size ({MAX_BYTES} bytes)"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         staging = Path(temp.name)
         try:

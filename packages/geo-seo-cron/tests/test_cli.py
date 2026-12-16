@@ -462,3 +462,52 @@ class CliTests(unittest.TestCase):
             )
         self.assertEqual(rc_unc, 2)
         self.assertIn("geo-seo-cron-collect:", err.getvalue())
+
+    def test_publish_and_collect_refuse_serialized_output_over_max_bytes(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+        from parapro_aeo_langgraph import collect
+
+        # Compute digest size on a normal run, then run into a fresh directory with a cap
+        # larger than the input config but smaller than the serialized digest.
+        self.invoke(0)
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+        cfg_size = len(self.path.read_bytes())
+        self.assertGreater(len(orig_json), cfg_size)
+        small_cap = len(orig_json) - 10
+        fresh_out = self.path.parent / "reports_cap"
+        with (
+            patch.object(cli_mod, "MAX_BYTES", small_cap),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err_buf,
+        ):
+            rc_cap = main(["--config", str(self.path), "--out-dir", str(fresh_out)])
+        self.assertEqual(rc_cap, 2)
+        self.assertIn("serialized snapshot exceeds maximum size", err_buf.getvalue())
+        self.assertFalse((fresh_out / "2026-W50.json").exists())
+        self.assertFalse((fresh_out / "2026-W50.md").exists())
+
+        # collect.main refuses to write a run_config.json exceeding collect.MAX_BYTES
+        lint_p = self.path.parent / "lint_cap.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        out_p = self.path.parent / "too_large_config.json"
+        with patch.object(collect, "MAX_BYTES", 150), redirect_stderr(io.StringIO()) as cerr:
+            rc = collect.main(
+                [
+                    "--monitor-id",
+                    "m",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_p),
+                    "--out",
+                    str(out_p),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("exceeds maximum size", cerr.getvalue())
+        self.assertFalse(out_p.exists())

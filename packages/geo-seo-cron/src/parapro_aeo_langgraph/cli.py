@@ -187,6 +187,10 @@ def _stage(directory: Path, contents: str) -> Path:
 
 
 def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_contents: str) -> None:
+    if len(json_contents.encode("utf-8")) > MAX_BYTES:
+        raise ValueError(
+            f"{json_path.name}: serialized snapshot exceeds maximum size ({MAX_BYTES} bytes)"
+        )
     for target in (md_path, json_path):
         if target.is_symlink():
             raise ValueError(f"refusing to overwrite symlink {target}")
