@@ -78,7 +78,7 @@ class CopyTests(unittest.TestCase):
                 self.assert_invalid(self.text.replace("## " + title, "### Removed"), "section")
         self.assert_invalid(self.text + "\n## Output\n", "section")
         self.assert_invalid(self.text.split("## Output")[0] + "## Output\n", "empty section")
-        for term in ("aeo-kit sov", "tools/list", "- [ ] ", "Oklahoma"):
+        for term in ("geo-seo sov", "tools/list", "- [ ] ", "primary sources"):
             with self.subTest(term=term):
                 self.assert_invalid(self.text.replace(term, ""), "missing " + term)
 
@@ -160,8 +160,8 @@ class CopyTests(unittest.TestCase):
 
     def test_install_all_clients_and_repeat(self):
         for client, location in (("claude", ".claude"), ("grok", ".grok"),
-                                 ("codex", ".agents"), ("cursor", ".cursor"),
-                                 ("antigravity", ".agents")):
+                                 ("codex", ".agents"), ("cursor", ".agents"),
+                                 ("antigravity", ".agents"), ("kimi", ".kimi-code")):
             with self.subTest(client=client):
                 result = self.run_script("install.py", client, str(self.project))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -238,7 +238,7 @@ class CopyTests(unittest.TestCase):
     def test_invalid_release_cannot_install(self):
         self.path.write_text("invalid", encoding="utf-8")
         self.assertNotEqual(self.run_script("install.py", "cursor", str(self.project)).returncode, 0)
-        self.assertFalse((self.project / ".cursor").exists())
+        self.assertFalse((self.project / ".agents").exists())
 
     def test_is_linked_compatible_without_is_junction(self):
         # S5: Python <3.12 Path objects without is_junction must not raise AttributeError
@@ -260,6 +260,157 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(v.validate(self.pack), [])
         # A heading inside a fenced code block must not be accepted as a valid anchor
         self.assert_invalid(injected + "\n[bad](#fake-anchor)\n", "broken heading reference")
+
+    def test_installer_preflights_non_dir_parent_and_dir_target_and_source_links(self):
+        # Regular file occupying .claude must fail preflight with ValueError
+        (self.project / ".claude").write_text("file", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            installer.install("claude", self.project, root=self.pack)
+        (self.project / ".claude").unlink()
+
+        # Directory occupying SKILL.md under --upgrade must fail preflight cleanly
+        dir_target = self.project / ".claude" / "skills" / v.SKILLS[-1] / "SKILL.md"
+        dir_target.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            installer.install("claude", self.project, upgrade=True, root=self.pack)
+        self.assertFalse((self.project / ".claude" / "skills" / v.SUITE).exists())
+        dir_target.rmdir()
+
+        # Directory occupying SKILL.md.bak under --upgrade must fail preflight cleanly
+        bak_dir = self.project / ".claude" / "skills" / v.SKILLS[-1] / "SKILL.md.bak"
+        bak_dir.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            installer.install("claude", self.project, upgrade=True, root=self.pack)
+        self.assertFalse((self.project / ".claude" / "skills" / v.SUITE).exists())
+
+        # Direct install() must refuse linked source files even without CLI main()
+        src_suite = (self.pack / "skills" / v.SUITE / "SKILL.md").resolve()
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p).resolve() == src_suite):
+            with self.assertRaises(ValueError):
+                installer.install("grok", self.project, root=self.pack)
+
+    def test_installer_cleans_created_dirs_on_pre_publish_error_and_continues_rollback(self):
+        # Failure during backup read before _publish_all must not orphan newly created skill dirs
+        folder = self.project / ".grok" / "skills"
+        last_target = folder / v.SKILLS[-1] / "SKILL.md"
+        last_target.parent.mkdir(parents=True)
+        last_target.write_text("old", encoding="utf-8")
+        last_resolved = last_target.resolve()
+
+        orig_read_bytes = Path.read_bytes
+        seen_last = [0]
+
+        def fail_second_read(self_path):
+            if self_path.resolve() == last_resolved:
+                seen_last[0] += 1
+                if seen_last[0] >= 2:
+                    raise OSError("unreadable during staging")
+            return orig_read_bytes(self_path)
+
+        with patch.object(Path, "read_bytes", fail_second_read), self.assertRaises(OSError):
+            installer.install("grok", self.project, upgrade=True, root=self.pack)
+        self.assertFalse((folder / v.SUITE).exists())
+
+        # Partial rollback failure on one file must still restore remaining committed files
+        installer.install("claude", self.project, root=self.pack)
+        c_folder = self.project / ".claude" / "skills"
+        for name in v.SKILLS:
+            (c_folder / name / "SKILL.md").write_text(f"ORIG_{name}", encoding="utf-8")
+        orig_replace = os.replace
+        calls = [0]
+        rollback_failed = [False]
+
+        def fail_commit_and_one_restore(src, dst):
+            calls[0] += 1
+            if calls[0] == 5:
+                raise OSError("disk full")
+            if calls[0] == 6 and not rollback_failed[0]:
+                rollback_failed[0] = True
+                raise OSError("locked file during rollback")
+            return orig_replace(src, dst)
+
+        with patch.object(os, "replace", side_effect=fail_commit_and_one_restore), self.assertRaises(OSError):
+            installer.install("claude", self.project, upgrade=True, root=self.pack)
+        # First committed file (earlier than the failed rollback entry) must still be restored
+        first_skill = c_folder / v.SKILLS[0] / "SKILL.md"
+        self.assertEqual(first_skill.read_text(encoding="utf-8"), f"ORIG_{v.SKILLS[0]}")
+
+    def test_validator_rejects_bad_mcp_examples_empty_fragments_autolinks_and_live_geo_seo(self):
+        # check_example rejects whitespace-only strings, unknown keys, non-string answer, extra keys,
+        # duplicate JSON keys, and NaN constants
+        bad_claims = '```json\n{"name":"aeo_check_brand_claims","arguments":{"content":"   ","facts":{"canonical_name":"   ","launch_status":"live","bogus":1}}}\n```'
+        self.assertFalse(v.check_example("aeo_check_brand_claims", bad_claims))
+        bad_acc = '```json\n{"name":"aeo_audit_llm_accuracy","arguments":{"answer":123,"rules":{"not_real":true}}}\n```'
+        self.assertFalse(v.check_example("aeo_audit_llm_accuracy", bad_acc))
+        bad_extra = '```json\n{"name":"aeo_lint_html","arguments":{"html":"<p>ok</p>"},"extra":1}\n```'
+        self.assertFalse(v.check_example("aeo_lint_html", bad_extra))
+        bad_dup = '```json\n{"name":"aeo_lint_html","name":"aeo_lint_html","arguments":{"html":"<p>ok</p>"}}\n```'
+        self.assertFalse(v.check_example("aeo_lint_html", bad_dup))
+        bad_nan = '```json\n{"name":"aeo_audit_llm_accuracy","arguments":{"answer":"ok","rules":{"require_citation":NaN}}}\n```'
+        self.assertFalse(v.check_example("aeo_audit_llm_accuracy", bad_nan))
+
+        # check_links rejects empty fragments and external autolinks
+        for bad_link in ("[x](#)", "[x](README.md#)", "<https://example.invalid>"):
+            with self.subTest(bad_link=bad_link):
+                self.assert_invalid(self.text + "\n" + bad_link + "\n", "reference")
+        mail_autolink = "<" + "mailto" + ":user" + "@example.invalid>"
+        self.assertIn("reference", "\n".join(v.check_links("README.md", mail_autolink, {"README.md": ""})))
+
+        # UTF-8 BOM and CRLF are accepted without false frontmatter errors
+        self.assertEqual(v.check_skill(v.SUITE, self.text.replace("\n", "\r\n")), [])
+        self.path.write_bytes(b"\xef\xbb\xbf" + self.text.encode("utf-8"))
+        self.assertEqual(v.validate(self.pack), [])
+        self.path.write_text(self.text, encoding="utf-8")
+
+        # Inline triple backticks and tilde fences work without false errors
+        inline_text = self.text.replace("## Output\n", "## Output\n\nUse `` ``` `` to fence code.\n\n~~~sh\n## fake-heading\n~~~\n")
+        self.assertEqual(v.check_skill(v.SUITE, inline_text), [])
+        self.assert_invalid(inline_text + "\n[bad](#fake-heading)\n", "broken heading reference")
+
+        # LIVE: freshness guard catches canonical `geo-seo freshness` and legacy `aeo-kit freshness`
+        fresh_path = self.pack / "skills" / "aeo-source-freshness-watch" / "SKILL.md"
+        fresh_text = fresh_path.read_text(encoding="utf-8")
+        geo_live = fresh_text.replace("LIVE:", "Note:")
+        self.assertIn("LIVE:", "\n".join(v.check_skill("aeo-source-freshness-watch", geo_live)))
+        legacy_live = fresh_text.replace("geo-seo freshness", "aeo-kit freshness").replace("LIVE:", "Note:")
+        self.assertIn("LIVE:", "\n".join(v.check_skill("aeo-source-freshness-watch", legacy_live)))
+
+        # Missing root returns a clean error instead of crashing
+        self.assertTrue(v.validate(self.base / "does-not-exist"))
+
+    def test_is_linked_windows_reparse_fallback(self):
+        class Py311Path(os.PathLike):
+            def __init__(self, target):
+                self._target = str(target)
+
+            def __fspath__(self):
+                return self._target
+
+            def is_symlink(self):
+                return False
+
+        class FakeStat:
+            st_file_attributes = 0x400
+            st_reparse_tag = 0xA0000003
+
+        with patch.object(v.os, "name", "nt"), patch.object(v.os, "lstat", return_value=FakeStat()):
+            self.assertTrue(v.is_linked(Py311Path(self.project)))
+
+    def test_validate_preserves_prior_errors_when_later_file_has_invalid_utf8(self):
+        (self.pack / "README.md").write_text("ghp_" + "z" * 36 + "\n", encoding="utf-8")
+        (self.pack / "skills" / v.SKILLS[-1] / "SKILL.md").write_bytes(b"\xff")
+        errors = "\n".join(v.validate(self.pack))
+        self.assertIn("restricted content", errors)
+        self.assertIn("UTF-8", errors)
+
+    def test_install_supports_kimi_and_exits_1_on_runtime_error(self):
+        res_kimi = self.run_script("install.py", "kimi", str(self.project))
+        self.assertEqual(res_kimi.returncode, 0, res_kimi.stderr)
+        self.assertTrue((self.project / ".kimi-code" / "skills" / v.SUITE / "SKILL.md").is_file())
+        non_project = self.base / "not_a_proj"
+        non_project.mkdir()
+        res_err = self.run_script("install.py", "claude", str(non_project))
+        self.assertEqual(res_err.returncode, 1)
 
 
 if __name__ == "__main__":
