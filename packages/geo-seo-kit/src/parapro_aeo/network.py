@@ -1,5 +1,6 @@
 """Bounded HTTP GETs, with a fresh public address check for each hop."""
 
+import codecs
 import gzip
 import hashlib
 import http.client
@@ -21,6 +22,41 @@ from .common import MAX_BYTES, require, restricted
 MAX_REDIRECTS = 8
 DEFAULT_TIMEOUT = 15.0
 BODY_CHUNK_BYTES = 65536
+# Decode only these charsets; any other server-named codec (e.g. punycode, whose decoder is
+# super-linear) is refused before decoding (#25 item 7). Every listed decoder is linear: each
+# decoded 8 MiB of hostile bytes in well under a second when the list was chosen.
+ALLOWED_CHARSETS = frozenset(
+    codecs.lookup(name).name
+    for name in (
+        "utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "ascii",
+        "iso-8859-1", "iso-8859-2", "iso-8859-5", "iso-8859-7", "iso-8859-9", "iso-8859-15",
+        "windows-1250", "windows-1251", "windows-1252", "windows-1253", "windows-1254",
+        "windows-1255", "windows-1256", "windows-1257", "windows-1258", "koi8-r", "koi8-u",
+        "shift_jis", "euc-jp", "iso-2022-jp", "gb18030", "gbk", "gb2312", "big5", "euc-kr",
+    )
+)
+# Ranges denied whatever the running Python's ipaddress flags say: platform services such as
+# the Azure WireServer, and transition ranges. Mirrors geo-seo-mcp's DENIED table (#25 item 8).
+DENIED_NETWORKS = tuple(
+    map(
+        ipaddress.ip_network,
+        (
+            "0.0.0.0/8",
+            "100.64.0.0/10",
+            "169.254.0.0/16",
+            "168.63.129.16/32",
+            "192.0.0.0/24",
+            "192.88.99.0/24",
+            "198.18.0.0/15",
+            "224.0.0.0/4",
+            "240.0.0.0/4",
+            "2001::/23",
+            "2001:db8::/32",
+            "2002::/16",
+            "3fff::/20",
+        ),
+    )
+)
 OFFLINE_HINT = (
     " Save the page (e.g. `curl -o page.html URL`) and run "
     "`aeo-kit lint --html-file page.html --url <intended public URL>`."
@@ -111,6 +147,7 @@ def public_address(address):
         and not getattr(ip, "ipv4_mapped", None)
         and not getattr(ip, "sixtofour", None)
         and not getattr(ip, "teredo", None)
+        and not any(ip in block for block in DENIED_NETWORKS)
     )
 
 
@@ -121,6 +158,46 @@ def remaining_time(deadline):
     if left <= 0:
         raise TimeoutError("HTTP request deadline exceeded")
     return left
+
+
+class _DeadlineReader(io.RawIOBase):
+    """Raw response reader that bounds every socket read by the shared deadline.
+
+    Closing the socket from a watchdog does not wake a read blocked inside a makefile()
+    reader, and a peer that drips one byte per read never trips a fixed per-read timeout.
+    Setting the socket timeout to the time left before each read bounds header and body
+    reads on both plain and TLS sockets (#25 item 6).
+    """
+
+    def __init__(self, sock, deadline):
+        super().__init__()
+        self._sock = sock
+        self._deadline = deadline
+        self._raw = sock.makefile("rb", buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self._sock.settimeout(remaining_time(self._deadline))
+        return self._raw.readinto(buffer)
+
+    def close(self):
+        if not self.closed:
+            self._raw.close()
+        super().close()
+
+
+class _DeadlineSocketView:
+    """The only socket surface http.client.HTTPResponse uses: makefile("rb")."""
+
+    def __init__(self, sock, deadline):
+        self._sock = sock
+        self._deadline = deadline
+
+    def makefile(self, mode="r", *args, **kwargs):
+        require(mode == "rb", "Unsupported response stream mode")
+        return io.BufferedReader(_DeadlineReader(self._sock, self._deadline))
 
 
 def connection(url, timeout, *, deadline=None, sockets=None):
@@ -177,6 +254,12 @@ def connection(url, timeout, *, deadline=None, sockets=None):
     conn = cls(host, port, timeout=effective)
     require(hasattr(conn, "_create_connection"), "Unsupported HTTP transport")
     conn._create_connection = connect_checked  # type: ignore[attr-defined]
+    if deadline is not None:
+
+        def bounded_response(sock, *args, **kwargs):
+            return http.client.HTTPResponse(_DeadlineSocketView(sock, deadline), *args, **kwargs)
+
+        conn.response_class = bounded_response  # type: ignore[assignment]
     return conn
 
 
@@ -309,6 +392,7 @@ def fetch(
     visited: set[str] = set()
     deadline = time.monotonic() + timeout
     try:
+        origin_host = urlsplit(normalized(url)).hostname
         for _ in range(MAX_REDIRECTS + 1):
             remaining_time(deadline)
             url = normalized(result.url)
@@ -320,7 +404,17 @@ def fetch(
             visited.add(url)
             get_kwargs: dict[str, Any] = dict(timeout=timeout, deadline=deadline)
             if extra_headers is not None:
-                get_kwargs["extra_headers"] = extra_headers
+                # Caller headers (cookies, tokens) belong to the requested host. After a
+                # redirect to another host, forward only content-negotiation headers (#25 item 9).
+                get_kwargs["extra_headers"] = (
+                    extra_headers
+                    if urlsplit(url).hostname == origin_host
+                    else {
+                        k: v
+                        for k, v in extra_headers.items()
+                        if str(k).strip().lower().startswith("accept")
+                    }
+                )
             with get(url, **get_kwargs) as response:
                 headers = response.headers
                 status = response.getcode()
@@ -361,6 +455,8 @@ def fetch(
                     raise ValueError("Unsupported content encoding")
                 result.sha256 = hashlib.sha256(raw).hexdigest()
                 charset = headers.get_content_charset() or "utf-8-sig"
+                if codecs.lookup(charset).name not in ALLOWED_CHARSETS:
+                    raise ValueError(f"Unsupported response charset: {charset}")
                 result.body = raw.decode(charset, errors="replace").removeprefix(
                     "\ufeff"
                 )

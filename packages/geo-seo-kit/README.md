@@ -8,10 +8,10 @@ The examples use fictional sites under `.invalid`. They run offline and make no 
 
 ## Quickstart
 
-Install from PyPI (or from a local checkout with `python -m pip install --no-deps .`). On machines whose default Python is older than 3.12, install with `uv tool install --python 3.12 parapro-aeo-kit`. Do not install an unrelated package named `aeo-kit`.
+The distribution name is `geo-seo-kit` (see `pyproject.toml`). Install it from a local checkout of this directory with `python -m pip install --no-deps .`. On machines whose default Python is older than 3.12, install with `uv tool install --python 3.12 .` from the same directory. Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-pip install parapro-aeo-kit
+python -m pip install --no-deps .
 aeo-kit --version
 aeo-kit examples demo && cd demo
 aeo-kit lint --html-file offline/guide.html --url https://atlas.invalid/guide --config brand_profile.json --fail-on-error
