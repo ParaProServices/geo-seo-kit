@@ -24,6 +24,11 @@ BOT_PATTERNS = (
     ("Claude-User", "anthropic_live_fetch", re.compile(r"Claude-User", re.I)),
     ("Claude-Code", "anthropic_coding_agent", re.compile(r"Claude-Code|ClaudeCode", re.I)),
     ("ClaudeBot", "anthropic_crawler", re.compile(r"ClaudeBot|anthropic-ai", re.I)),
+    # Google renamed the NotebookLM fetcher. Its user-triggered fetchers list (checked
+    # 2026-12-16) names Google-GeminiNotebook and shows Google-NotebookLM as the "Former
+    # agent (supported until August 2026)"; the old token stays so historical logs match.
+    # https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
+    ("Google-GeminiNotebook", "google_gemini_notebook", re.compile(r"Google-GeminiNotebook", re.I)),
     ("Google-NotebookLM", "google_notebooklm", re.compile(r"Google-NotebookLM", re.I)),
     ("Google-Extended", "google_ai", re.compile(r"Google-Extended", re.I)),
     ("Googlebot", "google_search", re.compile(r"Googlebot", re.I)),
@@ -50,6 +55,7 @@ DISCOVERY_CRITICAL_BOTS = {
     "Claude-User",
     "Claude-Code",
     "ClaudeBot",
+    "Google-GeminiNotebook",
     "Google-NotebookLM",
     "Googlebot",
     "Bingbot",
@@ -747,7 +753,7 @@ _ENGINE_ALIASES = (
     ("chatgpt", ("chatgpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
     ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
     ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user")),
-    ("gemini", ("gemini", "google-extended", "googlebot", "ai_overview", "google_ai")),
+    ("gemini", ("gemini", "notebooklm", "google-extended", "googlebot", "ai_overview", "google_ai")),
     ("grok", ("grok", "xai", "grokagent", "xai-bot", "x.ai")),
     ("copilot", ("copilot", "bing", "bingbot")),
 )
