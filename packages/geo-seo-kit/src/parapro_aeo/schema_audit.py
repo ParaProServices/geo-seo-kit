@@ -551,7 +551,16 @@ def audit_schema(
 
     def _id_key(value: str) -> str:
         # A local fragment such as `#org` names `<document url>#org`; compare resolved forms.
-        return urljoin(url, value) if url and value.startswith("#") else value
+        key = urljoin(url, value) if url and value.startswith("#") else value
+        # An http(s) origin with an empty path is the same resource as its `/` root, so
+        # `https://site#org` and `https://site/#org` name one node.
+        try:
+            parts = urlsplit(key)
+        except ValueError:
+            return key
+        if parts.scheme.lower() in ("http", "https") and parts.netloc and not parts.path:
+            return parts._replace(path="/").geturl()
+        return key
 
     defined_keys = {_id_key(id_val) for id_val in defined_ids}
     dangling_refs = sorted(ref_id for ref_id in referenced_ids if _id_key(ref_id) not in defined_keys)

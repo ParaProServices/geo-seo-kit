@@ -714,7 +714,7 @@ def policy(page: Report, response: Response) -> None:
             issue(
                 page,
                 "V12.user_block",
-                "ChatGPT-User is disallowed. User-initiated retrieval may differ.",
+                f"{name} is disallowed. User-initiated retrieval may differ.",
                 "info",
             )
     for role in ("search", "training"):

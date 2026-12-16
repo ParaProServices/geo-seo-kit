@@ -205,6 +205,42 @@ class FragmentIdTests(unittest.TestCase):
         codes = {(f["code"], f["severity"]) for f in report["findings"]}
         self.assertIn(("schema_dangling_id_ref", "high"), codes)
 
+    def test_slashless_origin_matches_root_path_ids(self):
+        # PR #35 Bugbot: `#org` against `https://demo.invalid` resolves to
+        # `https://demo.invalid#org`, which names the same node as `/#org`.
+        for defined, ref in (
+            ("https://demo.invalid/#org", "#org"),
+            ("#org", "https://demo.invalid/#org"),
+            ("https://demo.invalid#org", "https://demo.invalid/#org"),
+        ):
+            with self.subTest(defined=defined, ref=ref):
+                report = schema_audit.audit_schema(
+                    jsonld_blocks=[
+                        {
+                            "@graph": [
+                                {"@type": "Thing", "@id": defined},
+                                {"@type": "Thing", "publisher": {"@id": ref}},
+                            ]
+                        }
+                    ],
+                    url="https://demo.invalid",
+                )
+                self.assertEqual(report["id_graph"]["dangling_refs"], [])
+
+    def test_slashless_origin_still_reports_a_missing_fragment(self):
+        report = schema_audit.audit_schema(
+            jsonld_blocks=[
+                {
+                    "@graph": [
+                        {"@type": "Thing", "@id": "https://demo.invalid/#org"},
+                        {"@type": "Thing", "publisher": {"@id": "#missing"}},
+                    ]
+                }
+            ],
+            url="https://demo.invalid",
+        )
+        self.assertEqual(report["id_graph"]["dangling_refs"], ["#missing"])
+
 
 # --- #25 items 3 and 4: scaffold sitemap dates and htmlLimitedBots literal -----------
 
@@ -537,6 +573,30 @@ class LintRolesTests(unittest.TestCase):
                 self.assertEqual(
                     page["policy"]["agents"]["Googlebot"]["decision"], "allow"
                 )
+
+    def test_user_block_message_names_the_blocked_agent(self):
+        # PR #35 Bugbot: V12.user_block said "ChatGPT-User" for every user-request agent.
+        for token in ("ChatGPT-User", "Claude-User", "Perplexity-User"):
+            with self.subTest(token=token):
+                page = {"final_url": URL, "findings": []}
+                lint.policy(
+                    page,
+                    Response(
+                        URL,
+                        f"User-agent: {token}\nDisallow: /\n",
+                        [{"url": URL, "status": 200}],
+                    ),
+                )
+                messages = [
+                    f["message"] if isinstance(f, dict) else str(f)
+                    for f in page["findings"]
+                    if "V12.user_block" in str(f)
+                ]
+                self.assertEqual(len(messages), 1, page["findings"])
+                self.assertIn(token, messages[0])
+                others = {"ChatGPT-User", "Claude-User", "Perplexity-User"} - {token}
+                for other in others:
+                    self.assertNotIn(other, messages[0])
 
     def test_every_scaffold_crawler_has_a_lint_role(self):
         missing = [b for b in nextjs_scaffold.AI_CRAWLERS if b not in lint.ROLES]
