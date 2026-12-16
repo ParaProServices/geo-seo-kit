@@ -110,6 +110,11 @@ def _norm_price(value):
     return digits
 
 
+def _mention_pattern(brand):
+    """Match the brand as a whole word: no letter, digit or underscore may touch either end."""
+    return re.compile(r"(?<!\w)" + re.escape(brand.casefold()) + r"(?!\w)")
+
+
 def score_brand_audit(
     *,
     brand,
@@ -129,6 +134,7 @@ def score_brand_audit(
     ):
         require(isinstance(values, (list, tuple)), f"{name} must be an array")
     hosts = [string(h, "brand_host").strip().casefold() for h in brand_hosts]
+    brand_re = _mention_pattern(brand_clean)
     exp_prices_norm = {_norm_price(p) for p in expected_prices if _norm_price(p)}
     forbidden = [string(c, "forbidden_claim").strip() for c in forbidden_claims]
 
@@ -145,7 +151,7 @@ def score_brand_audit(
         cited_urls = row.get("cited_urls", [])
         require(isinstance(cited_urls, list), f"answers[{idx}].cited_urls must be a list")
 
-        mentioned = brand_clean.casefold() in text.casefold()
+        mentioned = bool(brand_re.search(text.casefold()))
         linked = any(_host_matches(u, hosts) for u in cited_urls) if hosts else False
         overlap = _boilerplate_overlap(text, canonical_boilerplate)
 

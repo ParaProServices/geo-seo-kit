@@ -589,6 +589,12 @@ ROLES = {
     "ChatGPT-User": "user request",
     "PerplexityBot": "search",
     "ClaudeBot": "training",
+    "Claude-SearchBot": "search",
+    "Claude-User": "user request",
+    "Perplexity-User": "user request",
+    # The scaffold serves these two; no vendor page documenting their purpose was found (#26).
+    "GrokAgent": "unverified",
+    "xAI-Bot": "unverified",
     "Bingbot": "search",
 }
 
