@@ -972,9 +972,16 @@ class Page(HTMLParser):
         if tag == "div" and "hidden" in a and a.get("id", "").startswith("S:"):
             self.streams += 1
         style = a.get("style", "")
-        is_css_hidden = bool(
+        is_layout_hidden = bool(
             re.search(
-                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|em|rem)?\s*(?:;|$))",
+                r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:;|$)",
+                style,
+                re.I,
+            )
+        )
+        is_css_hidden = is_layout_hidden or bool(
+            re.search(
+                r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|em|rem)?\s*(?:;|$))",
                 style,
                 re.I,
             )
@@ -995,15 +1002,15 @@ class Page(HTMLParser):
             self.hidden_text_depth.append(tag)
         if tag == "title" and not self.title and self.svg_depth == 0:
             self.title_chunks = []
-        if tag == "h1" and not self.hidden and "hidden" not in raw_keys and not is_css_hidden:
+        if tag == "h1" and not self.hidden and "hidden" not in raw_keys and not is_layout_hidden:
             self.h1_count += 1
-        if tag == "img" and not self.hidden and "hidden" not in raw_keys and not is_css_hidden:
+        if tag == "img" and not self.hidden and "hidden" not in raw_keys and not is_layout_hidden:
             if "alt" not in raw_keys:
                 self.missing_alt += 1
                 if len(self.missing_alt_srcs) < 20:
                     self.missing_alt_srcs.append(a.get("src", "")[:200])
         if tag not in self.VOID and (
-            self.hidden or tag in self.HIDDEN or "hidden" in raw_keys or is_css_hidden
+            self.hidden or tag in self.HIDDEN or "hidden" in raw_keys or is_layout_hidden
         ):
             self.hidden.append(tag)
         if (
