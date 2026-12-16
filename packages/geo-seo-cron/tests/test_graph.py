@@ -176,11 +176,27 @@ class PipelineTests(unittest.TestCase):
             dict(budget_exhausted=True),
             dict(fingerprints={}),
             dict(sov_summary={}),
+            dict(sov_summary={"mentions": 4, "total_mentions": 10, "basis_points": 4000.0}),
             dict(accuracy_findings="bad"),
         ]
         for bad in invalid_fields:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 read_baseline(baseline | bad, "catalog", "2026-W50")
+
+    def test_invalid_url_port_rejected(self):
+        for bad_url in (
+            "https://example.invalid:99999/page",
+            "https://example.invalid:abc/page",
+            "https://example.invalid:0/page",
+        ):
+            with self.subTest(url=bad_url), self.assertRaises(ValueError):
+                initial_state(self.config | {"pages": [dict(self.page, url=bad_url)]})
+
+    def test_local_runner_accepts_optional_config_arg(self):
+        state = initial_state(self.config)
+        cfg = {"configurable": {"thread_id": state["run_id"]}}
+        runner = graph.LocalStateRunner()
+        self.assertEqual(runner.invoke(state, cfg), runner.invoke(state))
 
     def test_fallback_builder(self):
         with patch.object(graph, "HAS_LANGGRAPH", False):

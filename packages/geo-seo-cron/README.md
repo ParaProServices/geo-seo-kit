@@ -24,31 +24,36 @@ To install the console command in your environment, choose one package variant.
 | Optional graph | `python -m pip install ".[langgraph]"` | Uses a compiled LangGraph state graph with checkpointed interrupts. |
 
 ```text
-aeo-cron-run --config examples/run_config.json --out-dir digests
+geo-seo-cron-run --config examples/run_config.json --out-dir digests
+# Optional fail-closed invocation controls:
+geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run
 ```
+
+(`aeo-cron-run` and `aeo-cron-collect` remain supported as legacy command aliases.)
 
 The [example](examples/run_config.json) is synthetic. Expect `2026-W50 COMPLETED regressions=0`, a 40.00% share of voice, and two files, `digests/2026-W50.md` and `digests/2026-W50.json`. Its URL is a label and is never fetched.
 
-## Where the input comes from (`aeo-cron-collect`)
+## Where the input comes from (`geo-seo-cron-collect`)
 
-Use `aeo-cron-collect` to turn local `aeo-kit` outputs into a validated `run_config.json` without hand-typing page records:
+Use `geo-seo-cron-collect` to turn local `geo-seo` outputs into a validated `run_config.json` without hand-typing page records:
 
 ```sh
-# 1. Capture extractability lint JSON with aeo-kit (from saved HTML or approved URL)
-aeo-kit lint --html-file saved/home.html --url https://example.com/ --json-out lint-home.json
+# 1. Capture extractability lint JSON with geo-seo (from saved HTML or approved URL)
+geo-seo lint --html-file saved/home.html --url https://example.com/ --json-out lint-home.json
 
-# 2. Build run_config.json (optionally reading mentions/total_mentions from aeo-kit tracker state.json)
-aeo-cron-collect \
+# 2. Build run_config.json (optionally reading mentions/total_mentions from geo-seo tracker state.json)
+geo-seo-cron-collect \
   --monitor-id example-site \
   --week 2026-W50 \
   --lint-json lint-home.json \
   --expected-claims expected_claims.json \
   --tracker-state tracker/state.json \
   --brand example \
+  --max-budget-usd 1.00 \
   --out run_config.json
 
-# 3. Run the weekly monitor
-aeo-cron-run --config run_config.json --out-dir digests/example-site
+# 3. Run the weekly monitor (add --dry-run to evaluate without writing files)
+geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 ```
 
 ## Feed the weekly job

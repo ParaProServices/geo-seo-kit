@@ -235,8 +235,8 @@ class CliTests(unittest.TestCase):
         finally:
             lock.unlink(missing_ok=True)
 
-        # Real aeo-kit lint report envelope (pages[].metrics.title/first_200) -> collect -> run
-        kit_src = ROOT.parent / "open-aeo-kit/src"
+        # Real geo-seo-kit lint report envelope (pages[].metrics.title/first_200) -> collect -> run
+        kit_src = ROOT.parent / "geo-seo-kit/src"
         lint_file = self.path.parent / "lint.json"
         if kit_src.is_dir():
             html_file = self.path.parent / "sample.html"
@@ -328,3 +328,137 @@ class CliTests(unittest.TestCase):
         # Public architecture doc describes neutral checkpointer injection
         arch = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         self.assertIn("synchronous LangGraph checkpointer interface", arch)
+
+    def test_lock_released_on_write_error_and_held_during_audit(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        self.out.mkdir()
+        with patch("os.write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                with cli_mod._dir_lock(self.out):
+                    pass
+        self.assertFalse((self.out / ".aeo-cron.lock").exists())
+
+        lock_seen_during_audit = False
+        real_run_audit = cli_mod.run_audit
+
+        def _spy_run_audit(state):
+            nonlocal lock_seen_during_audit
+            lock_seen_during_audit = (self.out / ".aeo-cron.lock").exists()
+            return real_run_audit(state)
+
+        with patch.object(cli_mod, "run_audit", side_effect=_spy_run_audit):
+            self.invoke(0)
+        self.assertTrue(lock_seen_during_audit)
+        self.assertFalse((self.out / ".aeo-cron.lock").exists())
+
+    def test_atomic_pair_publish_rolls_back_md_if_json_fails(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        self.invoke(0)
+        orig_md = (self.out / "2026-W50.md").read_bytes()
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+
+        real_replace = Path.replace
+        calls = 0
+
+        def _fail_second_replace(self_path, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated json replace failure")
+            return real_replace(self_path, target)
+
+        with patch.object(Path, "replace", _fail_second_replace):
+            self.invoke(1, run_id="changed-run")
+        self.assertEqual((self.out / "2026-W50.md").read_bytes(), orig_md)
+        self.assertEqual((self.out / "2026-W50.json").read_bytes(), orig_json)
+
+    def test_collect_rejects_malformed_tracker_claims_and_unc_paths(self):
+        from parapro_aeo_langgraph import collect
+
+        lint_p = self.path.parent / "lint_strict.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        out_p = self.path.parent / "collected_strict.json"
+
+        # Missing prompt id must not match missing run prompt_id as None in brand_prompts
+        bad_trackers = [
+            {"prompts": [{"brand": "demo"}], "weekly_runs": [{"run_date_utc": "2026-12-08", "brand_mentioned": True}]},
+            {"prompts": [{"id": ["bad"], "brand": "demo"}], "weekly_runs": []},
+            {"prompts": [{"id": "p1", "brand": "other"}], "weekly_runs": []},
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08T00:00:00Z", "brand_mentioned": True}],
+            },
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": "true"}],
+            },
+        ]
+        for idx, bad_tracker in enumerate(bad_trackers):
+            tp = self.path.parent / f"bad_tracker_{idx}.json"
+            tp.write_text(json.dumps(bad_tracker), encoding="utf-8")
+            with self.subTest(bad_tracker=idx), redirect_stderr(io.StringIO()):
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "m",
+                        "--week",
+                        "2026-W50",
+                        "--lint-json",
+                        str(lint_p),
+                        "--tracker-state",
+                        str(tp),
+                        "--brand",
+                        "demo",
+                        "--out",
+                        str(out_p),
+                    ]
+                )
+                self.assertEqual(rc, 2)
+
+        # Non-dict or non-string claims must be rejected, not silently coerced
+        for idx, bad_claims in enumerate((["not-a-dict"], {"pickup": False}, {"pickup": None})):
+            lp = self.path.parent / f"bad_claims_{idx}.json"
+            lp.write_text(
+                json.dumps([{"url": "https://example.invalid/", "claims": bad_claims}]),
+                encoding="utf-8",
+            )
+            with self.subTest(bad_claims=idx), redirect_stderr(io.StringIO()):
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "m",
+                        "--week",
+                        "2026-W50",
+                        "--lint-json",
+                        str(lp),
+                        "--out",
+                        str(out_p),
+                    ]
+                )
+                self.assertEqual(rc, 2)
+
+        # UNC path rejected in collect.main
+        with redirect_stderr(io.StringIO()) as err:
+            rc_unc = collect.main(
+                [
+                    "--monitor-id",
+                    "m",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_p),
+                    "--out",
+                    "//legacy-retired-example.invalid/share/out.json",
+                ]
+            )
+        self.assertEqual(rc_unc, 2)
+        self.assertIn("geo-seo-cron-collect:", err.getvalue())

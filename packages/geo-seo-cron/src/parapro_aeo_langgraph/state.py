@@ -91,10 +91,15 @@ def _page(raw: Any, index: int = 0) -> Page:
         raise ValueError(f"{prefix}: invalid page fields ({', '.join(unknown)})")
     url = _label(raw.get("url"), f"{prefix}.url")
     parts = urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"{prefix}.url: invalid port") from exc
     if (
         parts.scheme not in {"http", "https"}
         or not parts.hostname
         or parts.username is not None
+        or port == 0
         or any(c.isspace() for c in url)
     ):
         raise ValueError(
@@ -169,8 +174,12 @@ def read_baseline(report: Any, monitor_id: str, week: str) -> Snapshot:
     if not hashes or not all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()):
         raise ValueError("invalid prior fingerprints")
     sov = report.get("sov_summary")
-    if not isinstance(sov, dict) or sov != share(
-        sov.get("mentions"), sov.get("total_mentions")
+    if not isinstance(sov, dict):
+        raise ValueError("invalid prior share of voice")
+    expected_sov = share(sov.get("mentions"), sov.get("total_mentions"))
+    if set(sov) != set(expected_sov) or any(
+        type(sov[k]) is not type(expected_sov[k]) or sov[k] != expected_sov[k]
+        for k in expected_sov
     ):
         raise ValueError("invalid prior share of voice")
     return Snapshot(
@@ -180,7 +189,7 @@ def read_baseline(report: Any, monitor_id: str, week: str) -> Snapshot:
         accuracy_findings=_labels(
             report.get("accuracy_findings"), "prior.accuracy_findings"
         ),
-        sov_summary=sov,
+        sov_summary=expected_sov,
     )
 
 
