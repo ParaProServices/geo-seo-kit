@@ -43,6 +43,10 @@ geo-seo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2 --ch
 | `1` | Seed page failed / blocked, or `--strict` was passed and a non-`info` finding is present |
 | `2` | Invalid CLI arguments or refused URL / host |
 
+### Evaluated crawlers (`robots.allowed_at_seed`)
+
+`robots.txt` access is evaluated at the seed path for `AEOSiteVerifier` plus `GPTBot`, `OAI-SearchBot`, `ChatGPT-User`, `ClaudeBot`, `Claude-SearchBot`, `Claude-User`, `PerplexityBot`, `Perplexity-User`, `Google-Extended`, `Bingbot`, `xAI-Bot`, `GrokAgent`, and `Twitterbot`. `Twitterbot` is retained intentionally for link-preview compatibility with existing `allowed_at_seed` consumers.
+
 ### MCP adapter contract (`handle_tool`)
 
 Embedding servers may register `TOOLS` and call `handle_tool(name, arguments, allowed_hosts=...)`. Always supply `allowed_hosts` from server configuration outside model input. Results are JSON data with structured `findings` (each containing `code`, `severity`, `message`, and `fix`).

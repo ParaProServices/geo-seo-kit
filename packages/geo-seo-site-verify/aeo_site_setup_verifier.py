@@ -38,6 +38,7 @@ AI_BOTS = (
     "Claude-SearchBot",
     "Claude-User",
     "PerplexityBot",
+    "Perplexity-User",
     "Google-Extended",
     "Bingbot",
     "xAI-Bot",
@@ -1233,7 +1234,7 @@ def read_page(response, *, allow_private=False):
         for d in discovery_links
     ) or any(
         a.get("type", "").lower().startswith("text/markdown")
-        or a.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt"))
+        or a.get("href", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt"))
         for a in page_data.get("alternate", [])
     )
     return {**report, **page_data, "has_markdown_alternate": has_md_alt}, page

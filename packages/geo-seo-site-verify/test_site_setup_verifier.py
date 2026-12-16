@@ -1204,6 +1204,42 @@ class HardeningAuditRegression(unittest.TestCase):
         self.assertEqual(srep["dns"]["spf"]["state"], "present")
         self.assertEqual(srep["dns"]["dmarc"]["policy"], "reject")
 
+    def test_issue_28_v1_markdown_alternate_and_issue_29_perplexity_user_and_kit_sync(self):
+        # #28 V1: extension-only <link rel="alternate" href="/page.md"> (no type attr) sets has_markdown_alternate=True
+        for href in ("/page.md", "/llms.txt", "/llms-full.txt", "/page.md?v=1"):
+            with self.subTest(href=href):
+                r = v.Response(SEED, 200, f'<head><link rel="alternate" href="{href}"></head><body>Ok</body>'.encode(), "text/html")
+                pdata, _ = v.read_page(r)
+                self.assertTrue(pdata["has_markdown_alternate"])
+
+        # #29: Perplexity-User in AI_BOTS raises robots_blocks_ai_bot when disallowed
+        self.assertIn("Perplexity-User", v.AI_BOTS)
+        routes = {
+            ROBOTS: plain("User-agent: *\nAllow: /\nUser-agent: Perplexity-User\nDisallow: /\n"),
+            SEED: html("<html><head><title>T</title></head><body><h1>T</h1><p>Body</p></body></html>"),
+        }
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=1, max_depth=0)
+        self.assertFalse(rep["robots"]["allowed_at_seed"]["Perplexity-User"])
+        blocked = [f for f in rep["findings"] if f["code"] == "robots_blocks_ai_bot"]
+        self.assertTrue(any("Perplexity-User" in f["message"] for f in blocked), blocked)
+
+        # #29 AC2: every token in sibling geo-seo-kit nextjs_scaffold.AI_CRAWLERS is in AI_BOTS
+        kit_scaffold = BASE.parent / "geo-seo-kit" / "src" / "parapro_aeo" / "nextjs_scaffold.py"
+        if kit_scaffold.is_file():
+            import ast
+
+            tree = ast.parse(kit_scaffold.read_text(encoding="utf-8"))
+            kit_bots = None
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id == "AI_CRAWLERS":
+                            kit_bots = ast.literal_eval(node.value)
+            self.assertIsNotNone(kit_bots)
+            missing = set(kit_bots) - set(v.AI_BOTS)
+            self.assertEqual(missing, set(), f"AI_BOTS missing kit nextjs_scaffold tokens: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()
