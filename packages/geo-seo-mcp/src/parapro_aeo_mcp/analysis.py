@@ -267,6 +267,9 @@ def risks(text):
 def _norm_canonical(url):
     p = urlsplit(url)
     scheme = p.scheme.lower()
+    if scheme in ("http", "https"):
+        if not p.hostname or any(ch.isspace() for ch in p.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
     host = (p.hostname or "").lower()
     port = p.port
     default_port = 443 if scheme == "https" else (80 if scheme == "http" else None)
@@ -304,8 +307,31 @@ def lint_html(html, canonical_url=None, headers=None):
         issues.append("bluf_capsule")
     if len(page.canonicals) != 1 or not page.canonicals[0]:
         issues.append("canonical_missing_or_duplicate")
-    elif canonical_url and _norm_canonical(urljoin(canonical_url, page.canonicals[0])) != _norm_canonical(canonical_url):
-        issues.append("canonical_mismatch")
+    else:
+        raw_canon = page.canonicals[0]
+        try:
+            raw_sp = urlsplit(raw_canon)
+            if raw_sp.scheme.lower() in ("http", "https") and (
+                not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)
+            ):
+                raise ValueError("Invalid HTTP(S) canonical URL")
+            if raw_canon.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+                raise ValueError("Invalid scheme-relative canonical URL")
+            _ = raw_sp.port
+            resolved_canonical = _norm_canonical(
+                urljoin(canonical_url, raw_canon) if canonical_url else raw_canon
+            )
+        except ValueError:
+            issues.append("invalid_canonical_url")
+        else:
+            if canonical_url:
+                try:
+                    expected_canonical = _norm_canonical(canonical_url)
+                except ValueError:
+                    issues.append("invalid_canonical_url")
+                else:
+                    if resolved_canonical != expected_canonical:
+                        issues.append("canonical_mismatch")
     descriptions = page.meta_tags.get(("name", "description"), [])
     description_length = len(descriptions[0]) if descriptions else 0
     if not descriptions:
@@ -320,7 +346,13 @@ def lint_html(html, canonical_url=None, headers=None):
     if missing_social:
         issues.append("social_meta_missing")
     directives = page.robots + [(headers or {}).get("x-robots-tag", "").lower()]
-    if any(re.search(r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b", d) for d in directives):
+    if any(
+        re.search(
+            r"\b(?:noindex|none|nosnippet)\b|max-snippet:\s*0\b",
+            re.sub(r"\bmax-image-preview\s*:\s*none\b", "", d),
+        )
+        for d in directives
+    ):
         issues.append("robots_restricted")
     if page.nosnippet:
         issues.append("data_nosnippet")
