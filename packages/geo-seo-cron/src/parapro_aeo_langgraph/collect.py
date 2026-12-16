@@ -72,8 +72,8 @@ def _page_from_lint(data: Any) -> list[dict[str, Any]]:
     return pages
 
 
-def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], bool]:
-    """Convert an aeo-kit lint JSON report or page list into runner page records and whether any entry supplied claims."""
+def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """Convert an aeo-kit lint JSON report or page list into runner page records and URLs missing a claims mapping."""
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
         items = data["pages"]
     elif isinstance(data, list):
@@ -85,13 +85,14 @@ def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], bool]:
     if not items:
         raise ValueError("lint-json contains no pages")
     pages: list[dict[str, Any]] = []
-    any_claims_provided = False
+    missing_claims_urls: list[str] = []
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("lint-json entries must be JSON objects")
         url = item.get("final_url") or item.get("url") or item.get("source")
         if not isinstance(url, str) or not url.strip():
             raise ValueError("lint-json entry is missing url/final_url")
+        clean_url = url.strip()
         metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else {}
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         title = _first_str(item.get("title"), metrics.get("title"), meta.get("title"))
@@ -102,11 +103,11 @@ def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], bool]:
         text = _first_str(item.get("text"), metrics.get("first_200"), item.get("first_200"))
         raw_claims = item.get("claims")
         if raw_claims is None:
+            missing_claims_urls.append(clean_url)
             claims: dict[str, str] = {}
         elif not isinstance(raw_claims, dict):
             raise ValueError("lint-json entry claims must be a JSON object mapping strings to strings")
         else:
-            any_claims_provided = True
             claims = {}
             for k, v in raw_claims.items():
                 if not isinstance(k, str) or not isinstance(v, str):
@@ -114,14 +115,14 @@ def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], bool]:
                 claims[k] = v
         pages.append(
             {
-                "url": url.strip(),
+                "url": clean_url,
                 "title": title,
                 "description": description,
                 "text": text,
                 "claims": claims,
             }
         )
-    return pages, any_claims_provided
+    return pages, missing_claims_urls
 
 
 def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
@@ -188,22 +189,23 @@ def build_config(
 ) -> dict[str, Any]:
     prior_week(week)
     pages: list[dict[str, Any]] = []
-    any_claims_provided = False
+    missing_claims_urls: list[str] = []
     for path in lint_files or []:
-        parsed_pages, has_claims = _parse_lint_pages(_read_json(path))
+        parsed_pages, missing_urls = _parse_lint_pages(_read_json(path))
         pages.extend(parsed_pages)
-        any_claims_provided = any_claims_provided or has_claims
+        missing_claims_urls.extend(missing_urls)
     expected_claims: dict[str, str] = {}
     if expected_claims_file is not None:
         raw_claims = _read_json(expected_claims_file)
         if not isinstance(raw_claims, dict):
             raise ValueError("expected-claims JSON must be an object mapping claim names to strings")
         expected_claims = raw_claims
-        if expected_claims and not any_claims_provided:
+        if expected_claims and missing_claims_urls:
+            sample = ", ".join(missing_claims_urls[:3])
             raise ValueError(
-                "--expected-claims requires page entries with a 'claims' mapping; "
-                "native geo-seo lint JSON does not extract claims "
-                "(supply page JSON objects containing a 'claims' dict or omit --expected-claims)"
+                f"--expected-claims requires every page entry to carry a 'claims' mapping "
+                f"(missing on: {sample}); native geo-seo lint JSON does not extract claims "
+                f"(supply page JSON objects containing a 'claims' dict or omit --expected-claims)"
             )
     if tracker_state_file is not None:
         if not brand:

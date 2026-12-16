@@ -74,7 +74,7 @@ Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule *
 | `step_cost_micros`, `max_cost_micros` | Nonnegative integer cost per stage and run ceiling in millionths of one budget unit. Both default to zero. These are configured accounting amounts. No provider is billed by the runner. |
 | `proposed_actions` | Optional list of nonempty action labels. Every entry requires review, including unknown labels. Supply no credentials, addresses, or draft bodies. |
 
-Unknown configuration fields and duplicate JSON keys fail validation. Keep secrets and personal data out of URLs, claims, and proposals. Raw pages and expected values are excluded from the digests. The files retain URLs, hashes, finding labels, and pending proposals.
+Unknown configuration fields, duplicate JSON keys, and inputs or serialized JSON snapshots exceeding 8 MiB fail validation (exit 2). Keep secrets and personal data out of URLs, claims, and proposals. Raw pages and expected values are excluded from the digests. The files retain URLs, hashes, finding labels, and pending proposals.
 
 ## Interpret the results
 

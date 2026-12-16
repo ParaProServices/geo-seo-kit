@@ -363,6 +363,29 @@ class CliTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        # #30: mixing a native lint file (no claims) with a page file carrying claims must ALSO fail closed
+        collected_mixed = self.path.parent / "collected_mixed_claims.json"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err_mix:
+            rc_mix = collect.main(
+                [
+                    "--monitor-id",
+                    "claims-mon",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_file),
+                    "--lint-json",
+                    str(claims_pages),
+                    "--expected-claims",
+                    str(exp_claims),
+                    "--out",
+                    str(collected_mixed),
+                ]
+            )
+        self.assertEqual(rc_mix, 2)
+        self.assertIn("https://example.invalid/guide", err_mix.getvalue())
+        self.assertFalse(collected_mixed.exists())
+
         collected_claims = self.path.parent / "collected_with_claims.json"
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             rc_ok_claims = collect.main(
