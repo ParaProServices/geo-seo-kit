@@ -19,13 +19,13 @@ Collect authorized, sanitized captures for ChatGPT, Perplexity, Google AI Overvi
 2. Run the frozen batch. Reconcile `evaluated` and `skipped_no_text` against the manifest before interpreting results.
 
 ```sh
-aeo-kit accuracy --help
-aeo-kit accuracy --rules accuracy_rules.json --input answers.json --json-out accuracy.json --md-out accuracy.md
+geo-seo accuracy --help
+geo-seo accuracy --rules accuracy_rules.json --input answers.json --json-out accuracy.json --md-out accuracy.md
 ```
 
 ## MCP
 
-1. Use `tools/list` on `parapro-aeo-mcp`. Map reviewed rules to literal phrases for `aeo_audit_llm_accuracy`. Retain unsupported patterns for separate review.
+1. Use `tools/list` on `geo-seo-mcp`. Map reviewed rules to literal phrases for `aeo_audit_llm_accuracy`. Retain unsupported patterns for separate review.
 2. Use `tools/call` once per answer. Replace the fixture and add verified HTTPS targets in `rules.sources` when available. Preserve the original capture.
 
 ```json

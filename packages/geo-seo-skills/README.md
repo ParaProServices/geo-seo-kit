@@ -20,10 +20,11 @@ Use Python 3.9+ (replace `python` with `python3` on macOS/Linux if needed). From
 | Claude Code | `python install.py claude /path/to/your/project` | `.claude/skills/` |
 | Grok CLI | `python install.py grok /path/to/your/project` | `.grok/skills/` |
 | Codex | `python install.py codex /path/to/your/project` | `.agents/skills/` |
-| Cursor | `python install.py cursor /path/to/your/project` | `.cursor/skills/` |
+| Cursor | `python install.py cursor /path/to/your/project` | `.agents/skills/` |
 | Antigravity | `python install.py antigravity /path/to/your/project` | `.agents/skills/` |
+| Kimi Code | `python install.py kimi /path/to/your/project` | `.kimi-code/skills/` |
 
-Codex and Antigravity share `.agents/skills/` (which Grok CLI also scans as a compatibility directory). The [installer](install.py) checks the shipped files first, refuses directories that do not look like a project root unless `--force` is passed, accepts identical files, and stops before overwriting differing local edits unless `--upgrade` is passed (which writes a `SKILL.md.bak` backup first). Keep all six sibling folders together so the suite can follow its links.
+Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans as a compatibility directory). The [installer](install.py) checks the shipped files first, refuses directories that do not look like a project root unless `--force` is passed, accepts identical files, and stops before overwriting differing local edits unless `--upgrade` is passed (which writes a `SKILL.md.bak` backup first). Keep all six sibling folders together so the suite can follow its links.
 
 **Manual install fallback (no Python required):** copy all six folders under `skills/` directly into `<project>/<Project directory>/` from the table above.
 
@@ -31,29 +32,30 @@ Codex and Antigravity share `.agents/skills/` (which Grok CLI also scans as a co
 
 ## Install the companions
 
-The skills install independently of the companion tools and target the local 0.1.0 interfaces of `parapro-aeo-kit` (CLI) and `parapro-aeo-mcp` (stdio MCP server). Do not install an unrelated package named `aeo-kit`.
+The skills install independently of the companion tools and target the local 0.3.1 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-# CLI companion (Python 3.12+; or use `uv tool install --python 3.12 parapro-aeo-kit==0.1.0`)
-pip install parapro-aeo-kit==0.1.0
-aeo-kit --version
-# Expected: aeo-kit 0.1.0
+# CLI companion (Python 3.12+; or use `uv tool install --python 3.12 geo-seo-kit==0.3.1`)
+pip install geo-seo-kit==0.3.1
+geo-seo --version
+# Expected: geo-seo 0.3.1
 
 # MCP companion (optional, Python 3.11+)
-pip install parapro-aeo-mcp==0.1.0
+pip install geo-seo-mcp==0.3.1
 ```
 
-### Register `parapro-aeo-mcp` per client
+### Register `geo-seo-mcp` per client
 
-Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns five `aeo_*` tools:
+Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 15 `aeo_*` tools:
 
 | Client | Config file | Snippet |
 | --- | --- | --- |
-| Claude Code | `.mcp.json` | `{"mcpServers":{"parapro-aeo":{"type":"stdio","command":"parapro-aeo-mcp","args":[]}}}` |
-| Grok CLI | `.grok/config.toml` or `~/.grok/config.toml` | `[mcp_servers.parapro-aeo]` with `command = "parapro-aeo-mcp"` and `args = []` |
-| Codex | `~/.codex/config.toml` | `[mcp_servers.parapro-aeo]` with `command = "parapro-aeo-mcp"` and `args = []` |
-| Cursor | `.cursor/mcp.json` or `~/.cursor/mcp.json` | `{"mcpServers":{"parapro-aeo":{"command":"parapro-aeo-mcp","args":[]}}}` |
-| Antigravity | `.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json` | `{"mcpServers":{"parapro-aeo":{"command":"parapro-aeo-mcp","args":[]}}}` |
+| Claude Code | `.mcp.json` | `{"mcpServers":{"geo_seo":{"type":"stdio","command":"geo-seo-mcp","args":[]}}}` |
+| Grok CLI | `.grok/config.toml` or `~/.grok/config.toml` | `[mcp_servers.geo_seo]` with `command = "geo-seo-mcp"` and `args = []` |
+| Codex | `.codex/config.toml` or `~/.codex/config.toml` | `[mcp_servers.geo_seo]` with `command = "geo-seo-mcp"` and `args = []` |
+| Cursor | `.cursor/mcp.json` or `~/.cursor/mcp.json` | `{"mcpServers":{"geo_seo":{"command":"geo-seo-mcp","args":[]}}}` |
+| Antigravity | `.agents/mcp_config.json` or `~/.gemini/config/mcp_config.json` | `{"mcpServers":{"geo_seo":{"command":"geo-seo-mcp","args":[]}}}` |
+| Kimi Code | `.kimi-code/mcp.json` or `~/.kimi-code/mcp.json` | `{"mcpServers":{"geo_seo":{"command":"geo-seo-mcp","args":[]}}}` |
 
 ## First audit
 
@@ -61,9 +63,9 @@ Merge the snippet for your client into its configuration file, restart the clien
 
 Choose one interface:
 
-- **CLI** — Confirm `aeo-kit --help` lists `lint`, `claims`, `accuracy`, `freshness`, `tracker`, `sov` and `examples`. Run `aeo-kit examples demo && cd demo` to unpack the bundled offline fixtures into a fresh working directory. Use synthetic data only for rehearsal.
-- **MCP** — Register `parapro-aeo-mcp` using the table above. Let the client initialize and inspect `tools/list`. Each specialist describes the parameters for `tools/call`. Replace sample values with approved evidence. Check transport errors, tool errors and findings separately. Keep the weekly ledger and aggregation local.
-- **Offline rehearsal** — After `aeo-kit examples demo && cd demo`, run `aeo-kit lint --html-file offline/guide.html --json-out lint.json` or use the synthetic HTML parameters in the extractability skill. Verify the response contains page findings. Live HTTP and crawler policy remain unknown unless `--robots-file` or authorized live checks are used.
+- **CLI** — Confirm `geo-seo --help` lists `lint`, `claims`, `accuracy`, `freshness`, `tracker`, `sov` and `examples`. Run `geo-seo examples demo && cd demo` to unpack the bundled offline fixtures into a fresh working directory. Use synthetic data only for rehearsal.
+- **MCP** — Register `geo-seo-mcp` using the table above. Let the client initialize and inspect `tools/list`. Each specialist describes the parameters for `tools/call`. Replace sample values with approved evidence. Check transport errors, tool errors and findings separately. Keep the weekly ledger and aggregation local.
+- **Offline rehearsal** — After `geo-seo examples demo && cd demo`, run `geo-seo lint --html-file offline/guide.html --json-out lint.json` or use the synthetic HTML parameters in the extractability skill. Verify the response contains page findings. Live HTTP and crawler policy remain unknown unless `--robots-file` or authorized live checks are used.
 
 CLI config files and MCP argument objects have different schemas. If the installed interface differs, inspect it before proceeding. Never guess a field, a command or a missing result.
 

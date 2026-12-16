@@ -18,19 +18,19 @@ Collect the authorized public canonical page and any localized counterpart confi
 1. Check flags and audit the saved response as `page.html` in a fresh working directory. Repeat for the second locale.
 
 ```sh
-aeo-kit lint --help
-aeo-kit lint --html-file page.html --json-out lint.json
+geo-seo lint --help
+geo-seo lint --html-file page.html --json-out lint.json
 ```
 
 2. For authorized live access, put the verified public URLs in `pages.txt`, one per line, and pass `--config brand_profile.json` so your profile's `language_pair` (default `["en", "es"]`) applies. Run the paired audit and inspect page findings, robots responses and any automatically paired locales. Manually match skipped pairs or note single-language sites.
 
 ```sh
-aeo-kit lint --config brand_profile.json --urls-file pages.txt --json-out live.json --md-out live.md
+geo-seo lint --config brand_profile.json --urls-file pages.txt --json-out live.json --md-out live.md
 ```
 
 ## MCP
 
-1. In the connected `parapro-aeo-mcp` session, run `tools/list` and confirm the input schemas. Use `tools/call` with these sample parameters, replacing the fixture with the full response. Optionally add `canonical_url` from verified evidence.
+1. In the connected `geo-seo-mcp` session, run `tools/list` and confirm the input schemas. Use `tools/call` with these sample parameters, replacing the fixture with the full response. Optionally add `canonical_url` from verified evidence.
 
 ```json
 {"name":"aeo_lint_html","arguments":{"html":"<main><h1>Sample</h1><p>Short answer.</p></main>"}}

@@ -15,29 +15,29 @@ Agree on the authorized public scope, entity and locale inventory, current fact 
 
 ## CLI
 
-1. Install the companion CLI (`pip install parapro-aeo-kit==0.1.0`; do not install an unrelated package named `aeo-kit`) and confirm `aeo-kit --version` and `aeo-kit --help`. Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
+1. Install the companion CLI (`pip install geo-seo-kit==0.3.1`; do not install an unrelated package named `aeo-kit`) and confirm `geo-seo --version` and `geo-seo --help` (`aeo-kit` remains available as a legacy alias). Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
 2. Run one offline command at a time in the order shown. Review the corresponding specialist checklist before advancing.
 
 ```sh
-aeo-kit lint --html-file page.html --json-out lint.json
-aeo-kit claims --config brand_profile.json --brand atlas page.html llms.txt entity.jsonld directory.txt --json-out claims.json
-aeo-kit accuracy --rules accuracy_rules.json --input answers.json --json-out accuracy.json --md-out accuracy.md
-aeo-kit freshness --sources sources.json --offline-dir snapshots --ledger replay.json --check
-aeo-kit tracker --config brand_profile.json --state state.json report --json-out tracker.json
-aeo-kit sov --config brand_profile.json --state state.json --csv-out weekly.csv
+geo-seo lint --html-file page.html --json-out lint.json
+geo-seo claims --config brand_profile.json --brand atlas page.html llms.txt entity.jsonld directory.txt --json-out claims.json
+geo-seo accuracy --rules accuracy_rules.json --input answers.json --json-out accuracy.json --md-out accuracy.md
+geo-seo freshness --sources sources.json --offline-dir snapshots --ledger replay.json --check
+geo-seo tracker --config brand_profile.json --state state.json report --json-out tracker.json
+geo-seo sov --config brand_profile.json --state state.json --csv-out weekly.csv
 ```
 
 LIVE: sends one HTTPS GET per source; `--check` only skips saving. Run this separate live command only when outbound checks are explicitly authorized:
 
 ```sh
-aeo-kit freshness --sources sources.json --ledger candidate.json --check
+geo-seo freshness --sources sources.json --ledger candidate.json --check
 ```
 
 3. Save exit codes, stdout and diagnostics by stage. Inspect the actual reports even on exit zero. The last two commands together support stage 5. Draft review and final prioritization remain local.
 
 ## MCP
 
-1. Connect to `parapro-aeo-mcp` over stdio. Let the client initialize, then use `tools/list` and verify each input schema. Use the specialists' `tools/call` parameters in this order.
+1. Connect to `geo-seo-mcp` over stdio. Let the client initialize, then use `tools/list` and verify each input schema. Use the specialists' `tools/call` parameters in this order.
 2. Call `aeo_lint_html` per captured page and `aeo_lint_url` for authorized live coverage. Call `aeo_check_brand_claims` per surface, `aeo_audit_llm_accuracy` per answer and `aeo_check_source_freshness` per approved source.
 3. For eligible outreach only, reuse `aeo_check_brand_claims` to screen draft text. Compute weekly metrics locally as directed in step 5. Check protocol errors, `isError` and the actual report separately. Keep the tool name, input revision and evidence ID with every result.
 

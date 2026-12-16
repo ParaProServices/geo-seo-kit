@@ -19,15 +19,15 @@ Obtain a dated, approved fact set for each entity. Include public name, stable i
 2. Save each surface separately under the following local input names. Add every other verified variant as another positional argument. Inspect per-source findings and errors.
 
 ```sh
-aeo-kit claims --help
-aeo-kit claims --config brand_profile.json --brand atlas page.html llms.txt entity.jsonld directory.txt --json-out claims.json
+geo-seo claims --help
+geo-seo claims --config brand_profile.json --brand atlas page.html llms.txt entity.jsonld directory.txt --json-out claims.json
 ```
 
 3. Exit 1 means findings. Exit 2 signals an input or execution problem. Preserve successful rows and rerun failed inputs.
 
 ## MCP
 
-1. On `parapro-aeo-mcp` use `tools/list` to inspect `aeo_check_brand_claims`. Supply its own fact object. Map only verified states. An ambiguous preview state needs human review.
+1. On `geo-seo-mcp` use `tools/list` to inspect `aeo_check_brand_claims`. Supply its own fact object. Map only verified states. An ambiguous preview state needs human review.
 2. Use `tools/call` once per surface with plain text, HTML or a parsed JSON-LD object as `content`. Replace this synthetic example with approved values.
 
 ```json
