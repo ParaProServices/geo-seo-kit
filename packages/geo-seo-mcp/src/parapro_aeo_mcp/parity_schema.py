@@ -719,6 +719,17 @@ def _is_id_ref(obj):
     return set(obj.keys()) == {"@id"} and isinstance(obj.get("@id"), str) and bool(obj["@id"].strip())
 
 
+_SCHEMA_TYPE_PREFIX_RE = re.compile(r"^(?:https?://(?:www\.)?schema\.org/|schema:)")
+
+
+def _schema_name(value):
+    return _SCHEMA_TYPE_PREFIX_RE.sub("", value)
+
+
+def _node_types(node):
+    return [_schema_name(t.strip()) for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
+
+
 def _extract_urls(val):
     out = []
     if isinstance(val, str) and val.strip():
@@ -894,7 +905,7 @@ def audit_schema(
 
         nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
         nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
-        types = [t.strip() for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
+        types = _node_types(node)
         if parent_id and nid:
             edges[parent_id].add(nid)
         extra = set(node.keys()) - {"@id", "@context"}
@@ -926,7 +937,7 @@ def audit_schema(
                 for q in _as_list(node.get("mainEntity")):
                     if isinstance(q, dict) and _is_id_ref(q):
                         faq_id_refs.append(_norm_id(q["@id"], base_url=valid_base))
-                    elif not isinstance(q, dict) or "Question" not in _as_list(q.get("@type")):
+                    elif not isinstance(q, dict) or "Question" not in _node_types(q):
                         add("schema_faq_invalid_item", "high", "FAQPage `mainEntity` item must be `@type: Question`.", "Use Question/Answer items.")
             if "BreadcrumbList" in types and _nonempty(node.get("itemListElement")):
                 for item in _as_list(node.get("itemListElement")):
@@ -988,7 +999,7 @@ def audit_schema(
 
     for ref_id in faq_id_refs:
         targets = defined_nodes.get(ref_id)
-        if targets and not any("Question" in _as_list(t.get("@type")) for t in targets):
+        if targets and not any("Question" in _node_types(t) for t in targets):
             add("schema_faq_invalid_item", "high", f"FAQPage `mainEntity` reference `{ref_id}` does not resolve to `@type: Question`.", "Use Question/Answer items.")
 
     for ref_id in breadcrumb_id_refs:
