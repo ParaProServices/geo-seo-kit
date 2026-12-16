@@ -264,9 +264,19 @@ def check_skill(name, content):
     # Any live freshness command (without --offline-dir) must be preceded by an explicit LIVE: label.
     cli_lines = sections["CLI"].splitlines()
     saw_live_label = False
+    cli_fence = None
+    live_label_re = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|>\s+)?(?:\*\*|__|\*|_)?LIVE:")
     for line in cli_lines:
-        if "LIVE:" in line:
-            saw_live_label = True
+        if cli_fence is None:
+            opened = _fence_open(line)
+            if opened is not None:
+                cli_fence = opened
+                continue
+            if live_label_re.match(line):
+                saw_live_label = True
+        elif _fence_close(line, *cli_fence):
+            cli_fence = None
+            continue
         if (
             re.search(r"\b(?:geo-seo|aeo-kit)\s+freshness\b", line)
             and "--help" not in line
