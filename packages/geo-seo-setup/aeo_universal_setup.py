@@ -39,6 +39,8 @@ SKILLS = {
 }
 SERVER = "geo_seo"
 COMMAND = "geo-seo-mcp"
+COMMAND_ALIASES = (COMMAND, "parapro-aeo-mcp")
+_COMMAND_ALIAS_BASES = frozenset(name + ext for name in COMMAND_ALIASES for ext in ("", ".exe"))
 TOOL = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -243,9 +245,11 @@ def _is_aeo_command(value, expected=COMMAND):
         return False
     if value == expected:
         return True
-    if expected == COMMAND and os.path.isabs(value):
-        base = os.path.basename(value).lower()
-        return base in (COMMAND, COMMAND + ".exe")
+    if expected == COMMAND:
+        if value in COMMAND_ALIASES:
+            return True
+        if os.path.isabs(value):
+            return os.path.basename(value).lower() in _COMMAND_ALIAS_BASES
     return False
 
 

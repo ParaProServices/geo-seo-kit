@@ -24,6 +24,11 @@ BOT_PATTERNS = (
     ("Claude-User", "anthropic_live_fetch", re.compile(r"Claude-User", re.I)),
     ("Claude-Code", "anthropic_coding_agent", re.compile(r"Claude-Code|ClaudeCode", re.I)),
     ("ClaudeBot", "anthropic_crawler", re.compile(r"ClaudeBot|anthropic-ai", re.I)),
+    # Google renamed the NotebookLM fetcher. Its user-triggered fetchers list (checked
+    # 2026-12-16) names Google-GeminiNotebook and shows Google-NotebookLM as the "Former
+    # agent (supported until August 2026)"; the old token stays so historical logs match.
+    # https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
+    ("Google-GeminiNotebook", "google_gemini_notebook", re.compile(r"Google-GeminiNotebook", re.I)),
     ("Google-NotebookLM", "google_notebooklm", re.compile(r"Google-NotebookLM", re.I)),
     ("Google-Extended", "google_ai", re.compile(r"Google-Extended", re.I)),
     ("Googlebot", "google_search", re.compile(r"Googlebot", re.I)),
@@ -50,6 +55,7 @@ DISCOVERY_CRITICAL_BOTS = {
     "Claude-User",
     "Claude-Code",
     "ClaudeBot",
+    "Google-GeminiNotebook",
     "Google-NotebookLM",
     "Googlebot",
     "Bingbot",
@@ -754,7 +760,7 @@ _ENGINE_ALIASES = (
     ("chatgpt", ("chatgpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
     ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
     ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user")),
-    ("gemini", ("gemini", "google-extended", "googlebot", "ai_overview", "google_ai")),
+    ("gemini", ("gemini", "notebooklm", "google-extended", "googlebot", "ai_overview", "google_ai")),
     ("grok", ("grok", "xai", "grokagent", "xai-bot", "x.ai")),
     ("copilot", ("copilot", "bing", "bingbot")),
 )
@@ -812,6 +818,13 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None):
         tot_c += b["conversions"]
         tot_h += b["crawler_hits"]
         tot_r += b["revenue_usd"]
+        if b["visits"]:
+            try:
+                lead_rate_pct = round((100 * b["leads"]) / b["visits"], 2)
+            except OverflowError as exc:
+                raise ValueError("lead_rate_pct out of range") from exc
+        else:
+            lead_rate_pct = None
         engines.append(
             {
                 "engine": eng,
@@ -823,7 +836,7 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None):
                 "leads": b["leads"],
                 "conversions": b["conversions"],
                 "revenue_usd": round(b["revenue_usd"], 2),
-                "lead_rate_pct": round(100.0 * b["leads"] / b["visits"], 2) if b["visits"] else None,
+                "lead_rate_pct": lead_rate_pct,
             }
         )
     return {
@@ -1240,9 +1253,14 @@ def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
 
 def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delta_pct=10.0):
     """Compare baseline vs current multi-run prompt consensus offline to verify lift vs noise."""
-    if isinstance(min_delta_pct, bool) or not math.isfinite(float(min_delta_pct)) or float(min_delta_pct) <= 0.0:
+    if isinstance(min_delta_pct, bool):
         raise ValueError("min_delta_pct must be a positive finite number")
-    min_delta = float(min_delta_pct)
+    try:
+        min_delta = float(min_delta_pct)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("min_delta_pct must be a positive finite number") from exc
+    if not math.isfinite(min_delta) or min_delta <= 0.0:
+        raise ValueError("min_delta_pct must be a positive finite number")
     base_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in baseline_prompts}
     curr_map = {(r.get("engine", "unknown"), r["prompt"].strip()): r for r in current_prompts}
     prompt_diffs = []
@@ -1256,7 +1274,7 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
         b_stable = bool(b.get("consistent_across_runs", True))
         c_stable = bool(c.get("consistent_across_runs", True))
         smallest = min(max(1, int(b.get("runs", 1))), max(1, int(c.get("runs", 1))))
-        noise_floor = max(min_delta, round(100.0 / smallest, 1) + 0.2)
+        noise_floor = max(min_delta, round(100 / smallest, 1) + 0.2)
         if m_delta is None and l_delta is None:
             status = "INSUFFICIENT_DATA"
         else:
