@@ -753,7 +753,7 @@ _ENGINE_ALIASES = (
     ("chatgpt", ("chatgpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
     ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
     ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user")),
-    ("gemini", ("gemini", "google-extended", "googlebot", "ai_overview", "google_ai")),
+    ("gemini", ("gemini", "notebooklm", "google-extended", "googlebot", "ai_overview", "google_ai")),
     ("grok", ("grok", "xai", "grokagent", "xai-bot", "x.ai")),
     ("copilot", ("copilot", "bing", "bingbot")),
 )

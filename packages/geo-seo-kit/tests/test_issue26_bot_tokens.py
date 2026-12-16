@@ -64,6 +64,25 @@ class GeminiNotebookTests(unittest.TestCase):
         self.assertEqual(report["ai_search_bot_hits"], 2)
 
 
+class NotebookEngineTests(unittest.TestCase):
+    # PR #39 Bugbot: the renamed fetcher must not split across engines in mixed logs.
+    TOKENS = ("Google-GeminiNotebook", "Google-NotebookLM", GEMINI_NOTEBOOK_UAS[1])
+
+    def test_kit_attribution_maps_both_notebook_tokens_to_gemini(self):
+        from parapro_aeo import attribution
+
+        for token in self.TOKENS:
+            with self.subTest(token=token[:40]):
+                self.assertEqual(attribution.normalize_engine(token), "gemini")
+
+    @unittest.skipUnless(MONOREPO, "needs the geo-seo-mcp sibling package")
+    def test_mcp_attribution_maps_both_notebook_tokens_to_gemini(self):
+        audits = load_mcp_audits()
+        for token in self.TOKENS:
+            with self.subTest(token=token[:40]):
+                self.assertEqual(audits._norm_engine(token), "gemini")
+
+
 @unittest.skipUnless(MONOREPO, "needs the geo-seo-mcp sibling package")
 class KitMcpParityTests(unittest.TestCase):
     def test_bot_patterns_are_identical(self):
