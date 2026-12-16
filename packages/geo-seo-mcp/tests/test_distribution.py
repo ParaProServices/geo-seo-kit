@@ -32,8 +32,10 @@ class Distribution(unittest.TestCase):
         self.assertTrue(manifest["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/"))
         for name in TOOLS:
             self.assertRegex(name, r"^[a-zA-Z0-9_-]{1,64}$")
-        self.assertEqual(project["license"], "MIT")
+        self.assertEqual(project["license"], "MIT AND CC-BY-SA-3.0")
+        self.assertEqual(project["license-files"], ["LICENSE", "NOTICE"])
         self.assertTrue((ROOT / "LICENSE").is_file())
+        self.assertTrue((ROOT / "NOTICE").is_file())
         self.assertTrue((ROOT / "SECURITY.md").is_file())
 
     def test_client_snippets(self):

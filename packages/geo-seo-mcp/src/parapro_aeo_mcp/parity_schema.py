@@ -20,24 +20,7 @@ _SKIP = frozenset("head script style template noscript svg canvas iframe".split(
 _CHROME = frozenset("nav footer aside form".split())
 _HEADINGS = frozenset(f"h{i}" for i in range(1, 7))
 
-KNOWN_SCHEMA_TYPES = frozenset(
-    """
-    AboutPage AdministrativeArea AggregateOffer AggregateRating Answer Article Attorney AudioObject
-    Audience Blog BlogPosting Book Brand BreadcrumbList City ClaimReview CollectionPage Comment
-    ContactPage ContactPoint Corporation Country Course Courthouse CreativeWork DataCatalog
-    DataDownload Dataset DefinedTerm DefinedTermSet DigitalDocument DiscussionForumPosting
-    EducationalOrganization EntryPoint Event FAQPage GeoCoordinates GovernmentOrganization
-    GovernmentService Guide HowTo HowToDirection HowToSection HowToStep HowToSupply HowToTip
-    HowToTool ImageObject ItemList ItemPage JobPosting LegalService Legislation ListItem
-    LocalBusiness MediaObject MedicalWebPage MobileApplication MonetaryAmount NGO NewsArticle
-    NewsMediaOrganization Notary Offer Organization Person Place PostalAddress Product
-    ProfessionalService ProfilePage Project PropertyValue QAPage QuantitativeValue Question
-    ReadAction Recipe Report ResearchOrganization ResearchProject Review ScholarlyArticle
-    SearchAction SearchResultsPage Service SiteNavigationElement SoftwareApplication
-    SpeakableSpecification SpecialAnnouncement State TechArticle Thing VideoObject WPFooter
-    WPHeader WebAPI WebApplication WebContent WebPage WebPageElement WebSite
-    """.split()
-)
+from .vocabulary import SCHEMA_TYPES as KNOWN_SCHEMA_TYPES
 
 TYPE_FIELD_RULES = {
     "Organization": (("name",), ("url", "logo", "sameAs")),
