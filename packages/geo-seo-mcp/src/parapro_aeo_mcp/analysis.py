@@ -303,6 +303,8 @@ def lint_html(html, canonical_url=None, headers=None):
                 not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)
             ):
                 raise ValueError("Invalid HTTP(S) canonical URL")
+            if raw_canon.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+                raise ValueError("Invalid scheme-relative canonical URL")
             _ = raw_sp.port
             resolved_canonical = _norm_canonical(
                 urljoin(canonical_url, raw_canon) if canonical_url else raw_canon

@@ -709,22 +709,95 @@ class Offline(unittest.TestCase):
         self.assertFalse(scalar_bc["ok"])
         self.assertIn("schema_breadcrumb_invalid_item", {f["code"] for f in scalar_bc["findings"]})
 
-        # 7. Astra P2 edge cases: hidden <head>, hostless https://, distinct /news vs /news/,
-        #    resolved FAQ @id ref to wrong type, malformed <link> href, and deep chain cycle detection
-        hidden_head = call(
+        # 7. Edge cases: hidden/aria-hidden metadata attributes, hostless https:// & //,
+        #    distinct /news vs /news/, resolved FAQ @id ref to wrong type, malformed <link> href,
+        #    role="main" on heading, malformed noindex_urls, and deep chain cycle detection
+        hidden_meta = call(
             "aeo_audit_schema",
             {
-                "html": '<head hidden><meta name="robots" content="noindex"></head>',
+                "html": '<head hidden><meta name="robots" content="noindex" hidden></head>',
                 "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
             },
         )
-        self.assertFalse(hidden_head["noindex_leakage"]["page_is_noindex"])
+        self.assertTrue(hidden_meta["noindex_leakage"]["page_is_noindex"])
+
+        tpl_meta = call(
+            "aeo_audit_schema",
+            {
+                "html": '<template><meta name="robots" content="noindex"></template>',
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
+            },
+        )
+        self.assertFalse(tpl_meta["noindex_leakage"]["page_is_noindex"])
+
+        aria_alt = call(
+            "aeo_check_md_parity",
+            {
+                "html": '<head><link rel="alternate" type="text/markdown" href="/a.md" aria-hidden="true"></head><p>hello</p>',
+                "markdown": "hello",
+                "canonical_url": "https://example.invalid/a",
+            },
+        )
+        self.assertTrue(aria_alt["summary"]["has_alternate_link"])
+
+        hostless_http_link = call(
+            "aeo_check_md_parity",
+            {
+                "html": "<h1>Title</h1><p>hello</p>",
+                "markdown": "# Title\n\nhello",
+                "canonical_url": "https://example.invalid/guide",
+                "html_headers": {"Link": '<https://example.invalid/guide.md>; rel="alternate"; type="text/markdown"'},
+                "md_headers": {
+                    "Content-Type": "text/markdown",
+                    "Vary": "Accept",
+                    "X-Robots-Tag": "noindex",
+                    "Link": '<https://>; rel="canonical"',
+                },
+            },
+        )
+        self.assertIn("md_invalid_link_url", {f["code"] for f in hostless_http_link["findings"]})
+
+        bad_base_valid_alt = call(
+            "aeo_check_md_parity",
+            {
+                "html": '<head><link rel="alternate" type="text/markdown" href="https://example.invalid/a.md"></head><p>hello</p>',
+                "markdown": "hello",
+                "canonical_url": "https://example.invalid:abc/",
+            },
+        )
+        bad_base_alt_codes = {f["code"] for f in bad_base_valid_alt["findings"]}
+        self.assertIn("md_invalid_canonical_url", bad_base_alt_codes)
+        self.assertNotIn("md_invalid_link_url", bad_base_alt_codes)
 
         hostless = call(
             "aeo_lint_html",
             {"html": '<link rel="canonical" href="https://">', "canonical_url": "https://example.invalid/"},
         )
         self.assertIn("invalid_canonical_url", hostless["issues"])
+
+        scheme_rel_empty = call(
+            "aeo_lint_html",
+            {"html": '<link rel="canonical" href="//">', "canonical_url": "https://example.invalid/"},
+        )
+        self.assertIn("invalid_canonical_url", scheme_rel_empty["issues"])
+
+        role_main_h1 = call(
+            "aeo_check_md_parity",
+            {
+                "html": '<h1 role="main">Primary Title</h1>',
+                "markdown": "# Primary Title",
+            },
+        )
+        self.assertEqual(role_main_h1["summary"]["heading_coverage_pct"], 100.0)
+
+        bad_noindex = call(
+            "aeo_audit_schema",
+            {
+                "jsonld": {"@context": "https://schema.org", "@type": "Thing"},
+                "noindex_urls": ["https://["],
+            },
+        )
+        self.assertIn("schema_invalid_url", {f["code"] for f in bad_noindex["findings"]})
 
         distinct_slash = call(
             "aeo_audit_schema",

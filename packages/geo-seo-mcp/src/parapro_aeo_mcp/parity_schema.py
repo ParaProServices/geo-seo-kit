@@ -150,7 +150,7 @@ class _HtmlExtractor(HTMLParser):
             or a.get("aria-hidden", "").lower() == "true"
             or bool(re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I))
         )
-        if not self._is_meta_hidden() and not explicit_hidden:
+        if not self._is_meta_hidden():
             if tag == "link":
                 rels = set(a.get("rel", "").lower().split())
                 ltype = a.get("type", "").split(";", 1)[0].strip().lower()
@@ -168,7 +168,7 @@ class _HtmlExtractor(HTMLParser):
             self._jsonld_buf = []
 
         hidden = self._is_hidden() or tag in _SKIP or explicit_hidden
-        meta_hidden = self._is_meta_hidden() or (tag in _SKIP and tag != "head") or explicit_hidden
+        meta_hidden = self._is_meta_hidden() or (tag in _SKIP and tag != "head")
         is_main = tag == "main" or a.get("role", "").lower() == "main"
         if is_main and not hidden:
             self.has_main = True
@@ -177,7 +177,7 @@ class _HtmlExtractor(HTMLParser):
         if not hidden and tag in _HEADINGS and self._heading_buf is None:
             self._heading_buf = []
             self._heading_level = int(tag[1])
-            self._heading_in_main = self._in_main()
+            self._heading_in_main = self._in_main() or is_main
             self._heading_in_chrome = self._in_chrome()
 
         if tag not in _VOID:
@@ -336,10 +336,18 @@ def _parse_links(values, base_url=""):
                 pname = pm.group(1).strip().lower()
                 pval = (pm.group(2) if pm.group(2) is not None else pm.group(3) or "").strip()
                 params[pname] = pval
-            resolved = _safe_urljoin(base_url, href) if base_url else href
+            if base_url:
+                try:
+                    raw_sp = _validate_raw_http_ref(href)
+                    resolved = href if raw_sp.scheme else _safe_urljoin(base_url, href)
+                except ValueError:
+                    resolved = href
+            else:
+                resolved = href
             out.append(
                 {
                     "href": resolved,
+                    "raw_href": href,
                     "rel": params.get("rel", "").lower(),
                     "type": params.get("type", "").split(";", 1)[0].strip().lower(),
                 }
@@ -366,6 +374,8 @@ def _validate_raw_http_ref(raw):
         if not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc):
             raise ValueError("Invalid HTTP(S) URL")
         _ = raw_sp.port
+    elif raw.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+        raise ValueError("Invalid scheme-relative URL")
     return raw_sp
 
 
@@ -568,34 +578,38 @@ def check_md_parity(
         if not vary_accept:
             add("md_missing_vary_accept", "high", "Markdown response missing `Vary: Accept`.", "Emit `Vary: Accept` to prevent CDN cache poisoning.")
 
-    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=url)
-    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=url)
+    url_norm = _try_norm_url(url) if url else None
+    if url and url_norm is None:
+        add("md_invalid_canonical_url", "high", f"Supplied canonical_url `{url}` is malformed.", "Provide a valid http(s) canonical_url.")
+    valid_base = url if url_norm is not None else ""
+
+    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=valid_base)
+    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=valid_base)
     http_alt_md = [lk["href"] for lk in html_http_links if "alternate" in lk["rel"].split() and lk["type"] == "text/markdown"]
-    html_alt_md = [_safe_urljoin(url, h) if url else h for h in ext.alt_md_links]
+    html_alt_md = [_safe_urljoin(valid_base, h) if valid_base else h for h in ext.alt_md_links]
     for raw_alt in ext.alt_md_links:
-        if _try_norm_url(raw_alt, base_url=url) is None:
+        if _try_norm_url(raw_alt, base_url=valid_base) is None:
             add("md_invalid_link_url", "medium", f"Malformed Markdown alternate link `{raw_alt}`.", "Fix malformed href syntax on alternate link.")
     for lk in html_http_links + md_http_links:
-        if _try_norm_url(lk["href"], base_url=url) is None:
-            add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{lk['href']}`.", "Fix malformed URL syntax in Link header.")
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_url(raw_lk, base_url=valid_base) is None:
+            add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{raw_lk}`.", "Fix malformed URL syntax in Link header.")
     has_alt = bool(http_alt_md or html_alt_md) if (h_hdrs or html_alt_md) else None
     if h_hdrs and not http_alt_md and not html_alt_md:
         add("md_missing_alternate_link", "medium", "Missing RFC 8288 Link or HTML <link> rel=\"alternate\" type=\"text/markdown\".", "Advertise Markdown alternate via Link header.")
     elif h_hdrs and not http_alt_md and html_alt_md:
         add("md_missing_http_alternate_link", "low", "HTML <link rel=\"alternate\" type=\"text/markdown\"> present, but HTTP Link header missing.", "Add HTTP RFC 8288 Link header.")
 
-    md_canonicals = [lk["href"] for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canon_links = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canonicals = [lk["href"] for lk in md_canon_links]
     has_canonical = None
-    url_norm = _try_norm_url(url) if url else None
-    if url and url_norm is None:
-        add("md_invalid_canonical_url", "high", f"Supplied canonical_url `{url}` is malformed.", "Provide a valid http(s) canonical_url.")
     if m_hdrs:
         has_canonical = bool(md_canonicals)
         if not md_canonicals:
             add("md_missing_canonical_link", "medium", "Markdown response missing RFC 8288 Link rel=\"canonical\".", "Emit `Link: <canonical-url>; rel=\"canonical\"`.")
         elif url_norm is not None and not any(
-            (cn := _try_norm_url(c, base_url=url)) is not None and cn[1] == url_norm[1]
-            for c in md_canonicals
+            (cn := _try_norm_url(lk.get("raw_href", lk["href"]), base_url=valid_base)) is not None and cn[1] == url_norm[1]
+            for lk in md_canon_links
         ):
             add("md_canonical_link_mismatch", "high", f"Markdown canonical Link ({md_canonicals[0]}) mismatches {url}.", "Match Link rel=\"canonical\" to the canonical URL.")
 
@@ -832,6 +846,7 @@ def audit_schema(
     for nu in noindex_clean:
         normed_nu = _try_norm_url(nu, base_url=valid_base)
         if normed_nu is None:
+            add("schema_invalid_url", "medium", f"Malformed noindex_urls entry `{nu}`.", "Provide valid absolute HTTP(S) URLs in noindex_urls.")
             continue
         wf, nf = normed_nu
         if wf:
