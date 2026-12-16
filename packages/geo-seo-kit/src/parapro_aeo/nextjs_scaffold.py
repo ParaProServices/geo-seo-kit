@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +24,9 @@ AI_CRAWLERS = (
     "GrokAgent",
     "xAI-Bot",
 )
+# Tokens are emitted unescaped inside JS regex literals (htmlLimitedBots), so keep them to the
+# character set that needs no escaping there and that the site verifier's literal check accepts.
+assert all(re.fullmatch(r"[A-Za-z0-9-]+", b) for b in AI_CRAWLERS)
 
 
 def _validate_site_url(raw: str) -> str:
@@ -48,6 +52,29 @@ def _clean_routes(routes: list[str] | None) -> list[str]:
     return cleaned
 
 
+def _clean_route_dates(route_dates: dict[str, str] | None, pub_routes: list[str]) -> dict[str, str]:
+    """Validate caller-supplied per-route modification dates (YYYY-MM-DD)."""
+    cleaned: dict[str, str] = {}
+    for route, value in (route_dates or {}).items():
+        path = _clean_routes([str(route)])[-1] if str(route).strip() else ""
+        if path not in pub_routes:
+            raise ValueError(f"route_dates names a route that is not published: {route!r}")
+        text = str(value).strip()
+        try:
+            valid = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text)) and date.fromisoformat(text)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError(f"route_dates[{route!r}] must be a YYYY-MM-DD date, got {value!r}")
+        cleaned[path] = text
+    return cleaned
+
+
+def _sitemap_entry(route: str, dates: dict[str, str]) -> str:
+    modified = f", lastModified: {_js_str(dates[route])}" if route in dates else ""
+    return f"  {{ path: {_js_str(route)}{modified}, priority: {1.0 if route == '/' else 0.8} }},"
+
+
 def _js_str(value: str) -> str:
     return json.dumps(value)
 
@@ -60,18 +87,25 @@ def generate_nextjs_files(
     routes: list[str] | None = None,
     disallow: list[str] | None = None,
     ai_train: bool = True,
+    route_dates: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return relative-path -> file-content map of production Next.js App Router SEO/AEO files."""
+    """Return relative-path -> file-content map of production Next.js App Router SEO/AEO files.
+
+    ``route_dates`` maps a published route to its real last-modified date (YYYY-MM-DD).
+    Routes without a supplied date get no ``lastModified`` field in the sitemap.
+    """
     if not site_name.strip():
         raise ValueError("site_name must be non-empty")
     if not description.strip():
         raise ValueError("description must be non-empty")
     origin = _validate_site_url(site_url)
     pub_routes = _clean_routes(routes)
+    dates = _clean_route_dates(route_dates, pub_routes)
     disallowed = [
         ("/" + d.strip().lstrip("/")) for d in (disallow or ["/api/", "/dashboard/", "/login"]) if d.strip()
     ]
-    bot_regex = "/(" + "|".join(re.escape(b) for b in AI_CRAWLERS) + ")/i"
+    # `/A|B/i` (no group) is equivalent for `.test()` and is the shape site-verify can evaluate.
+    bot_regex = "/" + "|".join(AI_CRAWLERS) + "/i"
 
     robots_ts = f"""import type {{ MetadataRoute }} from "next";
 
@@ -93,14 +127,14 @@ export default function robots(): MetadataRoute.Robots {{
     sitemap_ts = f"""import type {{ MetadataRoute }} from "next";
 
 const SITE_URL = {_js_str(origin)};
-const PUBLIC_ROUTES: Array<{{ path: string; lastModified: string; priority: number }}> = [
-{chr(10).join(f'  {{ path: {_js_str(r)}, lastModified: "2026-01-01", priority: {1.0 if r == "/" else 0.8} }},' for r in pub_routes)}
+const PUBLIC_ROUTES: Array<{{ path: string; lastModified?: string; priority: number }}> = [
+{chr(10).join(_sitemap_entry(r, dates) for r in pub_routes)}
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {{
   return PUBLIC_ROUTES.map((entry) => ({{
     url: entry.path === "/" ? `${{SITE_URL}}/` : `${{SITE_URL}}${{entry.path}}`,
-    lastModified: new Date(entry.lastModified),
+    ...(entry.lastModified ? {{ lastModified: new Date(entry.lastModified) }} : {{}}),
     changeFrequency: entry.path === "/" ? "weekly" : "monthly",
     priority: entry.priority,
   }}));
@@ -370,6 +404,7 @@ def write_scaffold(
     ai_train: bool = True,
     force: bool = False,
     report_paths: tuple[Path | None, ...] = (),
+    route_dates: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     require(not is_linked(out_dir), f"Refusing linked output directory: {out_dir}")
     if out_dir.exists():
@@ -381,6 +416,7 @@ def write_scaffold(
         routes=routes,
         disallow=disallow,
         ai_train=ai_train,
+        route_dates=route_dates,
     )
     targets: dict[Path, str] = {}
     for rel, content in files_map.items():
@@ -409,6 +445,13 @@ def configure(parser) -> None:
     parser.add_argument("--description", required=True, help="One-sentence site summary for llms.txt & metadata")
     parser.add_argument("--route", action="append", default=[], help="Additional public route (repeatable, e.g. /pricing)")
     parser.add_argument("--disallow", action="append", default=[], help="Disallowed robots.txt prefix (repeatable)")
+    parser.add_argument(
+        "--lastmod",
+        action="append",
+        default=[],
+        metavar="ROUTE=YYYY-MM-DD",
+        help="Real last-modified date for a published route (repeatable). Routes without one get no sitemap lastModified",
+    )
     parser.add_argument("--out-dir", required=True, type=Path, help="Destination directory for generated Next.js files")
     parser.add_argument(
         "--ai-train",
@@ -418,6 +461,15 @@ def configure(parser) -> None:
     )
     parser.add_argument("--force", action="store_true", help="Overwrite existing files in --out-dir")
     report_options(parser)
+
+
+def _parse_lastmod(values: list[str]) -> dict[str, str]:
+    dates: dict[str, str] = {}
+    for item in values:
+        route, sep, value = item.partition("=")
+        require(bool(sep) and route.strip() and value.strip(), f"--lastmod expects ROUTE=YYYY-MM-DD, got {item!r}")
+        dates[route.strip()] = value.strip()
+    return dates
 
 
 def run(args) -> int:
@@ -431,6 +483,7 @@ def run(args) -> int:
         ai_train=(args.ai_train == "yes"),
         force=args.force,
         report_paths=(args.json_out, args.md_out),
+        route_dates=_parse_lastmod(args.lastmod) or None,
     )
     md_lines = [
         f"# Next.js App Router GEO/SEO Scaffold ({res['site_name']})",

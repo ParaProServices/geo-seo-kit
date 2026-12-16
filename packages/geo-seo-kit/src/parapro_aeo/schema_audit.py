@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from .common import decode_json, emit, md, read_text, report_options, require
 from .lint import Document, clean, has_noindex, schema_name
@@ -549,7 +549,21 @@ def audit_schema(
             "Define each `@id` entity once and reference it elsewhere with `{\"@id\": \"...\"}`.",
         )
 
-    dangling_refs = sorted(ref_id for ref_id in referenced_ids if ref_id not in defined_ids)
+    def _id_key(value: str) -> str:
+        # A local fragment such as `#org` names `<document url>#org`; compare resolved forms.
+        key = urljoin(url, value) if url and value.startswith("#") else value
+        # An http(s) origin with an empty path is the same resource as its `/` root, so
+        # `https://site#org` and `https://site/#org` name one node.
+        try:
+            parts = urlsplit(key)
+        except ValueError:
+            return key
+        if parts.scheme.lower() in ("http", "https") and parts.netloc and not parts.path:
+            return parts._replace(path="/").geturl()
+        return key
+
+    defined_keys = {_id_key(id_val) for id_val in defined_ids}
+    dangling_refs = sorted(ref_id for ref_id in referenced_ids if _id_key(ref_id) not in defined_keys)
     page_base_nf = _norm_url_pair(url)[1] if url else ""
     for dref in dangling_refs:
         is_local_frag = dref.startswith("#") or (
