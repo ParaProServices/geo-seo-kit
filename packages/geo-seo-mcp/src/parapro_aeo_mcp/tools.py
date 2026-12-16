@@ -16,6 +16,7 @@ from .audits import (
     prioritize_findings,
     score_brand_audit,
 )
+from .fanout import analyze_fanout
 from .parity_schema import audit_schema, check_md_parity
 
 
@@ -469,6 +470,24 @@ TOOLS = {
             "minProperties": 1,
         },
         audit_schema,
+    ),
+    "aeo_analyze_fanout": (
+        "Analyze exported AI search query fan-out traces (ChatGPT SSE, OpenAI Responses, Gemini Grounding, Claude Web Search, or normalized JSON) offline for query frequency, modifiers, pulled-vs-cited funnel conversion, competitor queries, and Rob Hallam brand visibility buckets.",
+        obj(
+            {
+                "traces": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object", "minProperties": 1}, max_items=200), "minItems": 1},
+                    ]
+                },
+                "brand": string(200),
+                "domain": string(255),
+                "aliases": array(string(200), max_items=32),
+            },
+            "traces",
+        ),
+        analyze_fanout,
     ),
 }
 

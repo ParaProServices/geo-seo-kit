@@ -528,6 +528,119 @@ class SchemaAuditTests(unittest.TestCase):
             self.assertTrue(res["noindex_leakage"]["page_is_noindex"])
             self.assertTrue(out_md.read_text(encoding="utf-8").startswith("# Schema.org JSON-LD Audit:"))
 
+    def test_dataset_creator_type_flags_government_org_and_corporation_and_missing(self):
+        gov_doc = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "State Corrections Statistical Abstract",
+            "description": "Public statistical dataset.",
+            "url": "https://example.invalid/dataset",
+            "creator": {
+                "@type": "GovernmentOrganization",
+                "name": "State Department of Corrections",
+            },
+        }
+        report = schema_audit.audit_schema(jsonld_blocks=[gov_doc], url="https://example.invalid/dataset")
+        self.assertFalse(report["ok"])
+        creator_findings = [f for f in report["findings"] if f["code"] == "schema_dataset_creator_type"]
+        self.assertEqual(len(creator_findings), 1)
+        self.assertEqual(creator_findings[0]["severity"], "medium")
+        self.assertIn("WNC-10030322", creator_findings[0]["message"])
+        self.assertIn("http://schema.org/Person", creator_findings[0]["message"])
+        self.assertIn("http://schema.org/Organization", creator_findings[0]["message"])
+        self.assertIn("GovernmentOrganization", creator_findings[0]["message"])
+        self.assertIn("Organization", creator_findings[0]["fix"])
+        self.assertIn("Person", creator_findings[0]["fix"])
+
+        corp_doc = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "Market Dataset",
+            "description": "Public market data.",
+            "creator": {"@type": "Corporation", "name": "Example Corp"},
+        }
+        corp_report = schema_audit.audit_schema(jsonld_blocks=[corp_doc])
+        self.assertFalse(corp_report["ok"])
+        self.assertEqual(
+            [f["code"] for f in corp_report["findings"] if f["code"] == "schema_dataset_creator_type"],
+            ["schema_dataset_creator_type"],
+        )
+
+        missing_type_doc = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "Untyped Creator Dataset",
+            "description": "Public dataset with untyped creator object.",
+            "creator": {"name": "Unnamed Org"},
+        }
+        missing_report = schema_audit.audit_schema(jsonld_blocks=[missing_type_doc])
+        self.assertFalse(missing_report["ok"])
+        self.assertIn("schema_dataset_creator_type", {f["code"] for f in missing_report["findings"]})
+
+    def test_dataset_creator_plain_string_flagged(self):
+        doc = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "Plain String Creator Dataset",
+            "description": "Dataset whose creator is a bare string.",
+            "creator": "Example Research Institute",
+        }
+        report = schema_audit.audit_schema(jsonld_blocks=[doc])
+        self.assertFalse(report["ok"])
+        creator_findings = [f for f in report["findings"] if f["code"] == "schema_dataset_creator_type"]
+        self.assertEqual(len(creator_findings), 1)
+        self.assertEqual(creator_findings[0]["severity"], "medium")
+        self.assertIn("str", creator_findings[0]["message"])
+
+    def test_dataset_creator_organization_person_and_id_ref_pass(self):
+        doc = {
+            "@context": "https://schema.org",
+            "@graph": [
+                {
+                    "@type": "Organization",
+                    "@id": "https://example.invalid/#org",
+                    "name": "Example Research Lab",
+                    "url": "https://example.invalid/",
+                },
+                {
+                    "@type": "Dataset",
+                    "@id": "https://example.invalid/data#dataset",
+                    "name": "Verified Public Dataset",
+                    "description": "Dataset with Google-valid creators.",
+                    "url": "https://example.invalid/data",
+                    "creator": [
+                        {"@type": "Organization", "name": "Example Research Lab"},
+                        {"@type": "Person", "name": "Jane Researcher"},
+                        {"@id": "https://example.invalid/#org"},
+                    ],
+                },
+            ],
+        }
+        report = schema_audit.audit_schema(jsonld_blocks=[doc], url="https://example.invalid/data")
+        self.assertTrue(report["ok"], report["findings"])
+        self.assertNotIn("schema_dataset_creator_type", {f["code"] for f in report["findings"]})
+
+    def test_dataset_creator_mixed_list_flags_only_invalid_entries(self):
+        doc = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "Mixed Creator Dataset",
+            "description": "Dataset with both valid and invalid creator entries.",
+            "creator": [
+                {"@type": "Organization", "name": "Valid Org"},
+                {"@type": "GovernmentOrganization", "name": "Invalid Gov Org"},
+                {"@type": "Person", "name": "Valid Person"},
+                "Invalid Bare String Creator",
+            ],
+        }
+        report = schema_audit.audit_schema(jsonld_blocks=[doc])
+        self.assertFalse(report["ok"])
+        creator_findings = [f for f in report["findings"] if f["code"] == "schema_dataset_creator_type"]
+        self.assertEqual(len(creator_findings), 2)
+        self.assertTrue(all(f["severity"] == "medium" for f in creator_findings))
+        self.assertIn("#2", creator_findings[0]["message"])
+        self.assertIn("#4", creator_findings[1]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

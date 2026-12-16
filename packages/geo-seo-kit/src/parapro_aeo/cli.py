@@ -16,6 +16,7 @@ from . import (
     ci_gate,
     claims,
     cwv,
+    fanout,
     freshness,
     gsc,
     join_gsc,
@@ -121,6 +122,10 @@ COMMANDS = {
     "schema-audit": (
         schema_audit,
         "Audit Schema.org JSON-LD syntax, required/recommended fields, @id graph integrity, and noindex leakage",
+    ),
+    "fanout": (
+        fanout,
+        "Analyze offline AI search query fan-out traces, pulled-vs-cited funnels, and brand visibility buckets",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

@@ -947,6 +947,33 @@ def audit_schema(
                         not _nonempty(item.get("position")) or not _nonempty(item.get("name"))
                     ):
                         add("schema_breadcrumb_invalid_item", "medium", "BreadcrumbList item missing `position` or `name`.", "Include position and name on ListItem.")
+            if "Dataset" in types and _nonempty(node.get("creator")):
+                for c_idx, creator in enumerate(_as_list(node.get("creator")), 1):
+                    if isinstance(creator, dict):
+                        if _is_id_ref(creator):
+                            continue
+                        raw_c_types = _as_list(creator.get("@type"))
+                        c_types = _node_types(creator)
+                        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
+                        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
+                            found_desc = (
+                                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
+                                if c_types and len(c_types) == len(raw_c_types)
+                                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
+                            )
+                            add(
+                                "schema_dataset_creator_type",
+                                "medium",
+                                f"Dataset `creator` entry #{c_idx} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
+                            )
+                    else:
+                        add(
+                            "schema_dataset_creator_type",
+                            "medium",
+                            f"Dataset `creator` entry #{c_idx} is a `{type(creator).__name__}` instead of a typed JSON-LD object. Google Search Console's Dataset validator only accepts `Organization` or `Person` objects for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects plain strings or subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                            'Change `Dataset.creator.@type` to `"Organization"` or `"Person"` (wrap plain strings in `{"@type": "Organization", "name": "..."}`).',
+                        )
             nodes_out.append(
                 {
                     "block": bnum,

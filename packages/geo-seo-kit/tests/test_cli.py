@@ -52,7 +52,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
         help_text = self.invoke("--help")
-        for name in ("lint", "claims", "tracker", "sov", "accuracy", "freshness", "md-parity", "schema-audit", "examples"):
+        for name in ("lint", "claims", "tracker", "sov", "accuracy", "freshness", "md-parity", "schema-audit", "fanout", "examples"):
             self.assertIn(name, help_text)
             self.assertIn("usage:", self.invoke(name, "--help"))
         for script, target in project["scripts"].items():

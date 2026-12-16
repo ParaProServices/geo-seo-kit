@@ -51,6 +51,7 @@ CODE_EFFORT_AND_BOOST: dict[str, tuple[str, float, str]] = {
     "schema_id_cycle": ("low", 12.0, "Break circular @id references in the JSON-LD graph."),
     "schema_references_noindex_url": ("low", 14.0, "Remove noindex URLs from JSON-LD url/@id/sameAs/mainEntityOfPage properties."),
     "schema_jsonld_on_noindex_page": ("low", 8.0, "Suppress rich JSON-LD on noindex pages or remove unintended noindex directives."),
+    "schema_dataset_creator_type": ("low", 10.0, 'Change Dataset.creator.@type to "Organization" or "Person" for Google Search Console Dataset eligibility.'),
 }
 
 EFFORT_MULTIPLIER = {

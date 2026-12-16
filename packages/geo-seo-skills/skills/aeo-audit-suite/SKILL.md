@@ -15,7 +15,7 @@ Agree on the authorized public scope, entity and locale inventory, current fact 
 
 ## CLI
 
-1. Install the companion CLI (`pip install geo-seo-kit==0.3.1`; do not install an unrelated package named `aeo-kit`) and confirm `geo-seo --version` and `geo-seo --help` (`aeo-kit` remains available as a legacy alias). Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
+1. Install the companion CLI (`pip install geo-seo-kit==0.3.2`; do not install an unrelated package named `aeo-kit`) and confirm `geo-seo --version` and `geo-seo --help` (`aeo-kit` remains available as a legacy alias). Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
 2. Run one offline command at a time in the order shown. Review the corresponding specialist checklist before advancing.
 
 ```sh

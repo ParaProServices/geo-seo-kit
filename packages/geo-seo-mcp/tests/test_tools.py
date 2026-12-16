@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 16)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -1398,6 +1398,192 @@ class Offline(unittest.TestCase):
         self.assertEqual(len(hard_br["claim_risks"]), 1)
         li_break = call("aeo_lint_html", {"html": "<ul><li>We do not</li><li>guarantee results</li></ul>"})
         self.assertEqual(len(li_break["claim_risks"]), 1)
+
+    def test_dataset_creator_type_validation(self):
+        # Dataset creator.@type validation (Google Search Console WNC-10030322)
+        ds_bad = call(
+            "aeo_audit_schema",
+            {
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@type": "Dataset",
+                    "name": "Public Records Dataset",
+                    "description": "Structured dataset.",
+                    "creator": [
+                        {"@type": "GovernmentOrganization", "name": "State Agency"},
+                        "Bare String Creator",
+                    ],
+                },
+                "canonical_url": "https://example.invalid/dataset",
+            },
+        )
+        self.assertFalse(ds_bad["ok"])
+        ds_creator_findings = [f for f in ds_bad["findings"] if f["code"] == "schema_dataset_creator_type"]
+        self.assertEqual(len(ds_creator_findings), 2)
+        self.assertIn("WNC-10030322", ds_creator_findings[0]["message"])
+
+        ds_ok = call(
+            "aeo_audit_schema",
+            {
+                "jsonld": {
+                    "@context": "https://schema.org",
+                    "@type": "Dataset",
+                    "name": "Public Records Dataset",
+                    "description": "Structured dataset.",
+                    "creator": [
+                        {"@type": "Organization", "name": "State Agency"},
+                        {"@type": "Person", "name": "Jane Researcher"},
+                    ],
+                },
+                "canonical_url": "https://example.invalid/dataset",
+            },
+        )
+        self.assertTrue(ds_ok["ok"], ds_ok["findings"])
+
+    def test_analyze_fanout_tool_all_formats_and_buckets(self):
+        # 1. ChatGPT SSE -> PULLED_NOT_CITED
+        chatgpt_res = call(
+            "aeo_analyze_fanout",
+            {
+                "brand": "AcmeCite",
+                "domain": "acmecite.invalid",
+                "traces": {
+                    "prompt": "Best citation checker",
+                    "search_model_queries": {"queries": ["AcmeCite pricing", "AcmeCite vs RivalCite"]},
+                    "search_result_groups": [
+                        {"entries": [{"url": "https://acmecite.invalid/pricing"}, {"url": "https://rivalcite.invalid/"}]}
+                    ],
+                    "content_references": [{"items": [{"url": "https://rivalcite.invalid/"}]}],
+                    "answer": "RivalCite is a common option.",
+                },
+            },
+        )
+        self.assertTrue(chatgpt_res["ok"])
+        self.assertEqual(chatgpt_res["classification"]["bucket"], "PULLED_NOT_CITED")
+        self.assertEqual(chatgpt_res["summary"]["formats_detected"], {"chatgpt_sse": 1})
+
+        # 2. OpenAI Responses -> CITED + cited_not_top_ranked warning
+        openai_res = call(
+            "aeo_analyze_fanout",
+            {
+                "brand": "AcmeCite",
+                "domain": "acmecite.invalid",
+                "traces": [
+                    {
+                        "output": [
+                            {
+                                "type": "web_search_call",
+                                "action": {
+                                    "type": "search",
+                                    "query": "AcmeCite vs RivalCite",
+                                    "sources": [
+                                        {"type": "url", "url": "https://rivalcite.invalid/"},
+                                        {"type": "url", "url": "https://acmecite.invalid/pricing"},
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "message",
+                                "content": [
+                                    {
+                                        "type": "output_text",
+                                        "text": "1. RivalCite — top pick.\n2. AcmeCite — solid alternative.",
+                                        "annotations": [
+                                            {"type": "url_citation", "url": "https://acmecite.invalid/pricing"}
+                                        ],
+                                    }
+                                ],
+                            },
+                        ]
+                    }
+                ],
+            },
+        )
+        self.assertEqual(openai_res["classification"]["bucket"], "CITED")
+        self.assertEqual(
+            [w["code"] for w in openai_res["classification"]["warnings"]],
+            ["cited_not_top_ranked"],
+        )
+
+        # 3. Gemini Grounding -> IN_FANOUT_NOT_PULLED
+        gemini_res = call(
+            "aeo_analyze_fanout",
+            {
+                "brand": "NovaLex",
+                "domain": "novalex.invalid",
+                "traces": [
+                    {
+                        "candidates": [
+                            {
+                                "content": {"parts": [{"text": "Reviews mention NovaLex."}]},
+                                "groundingMetadata": {
+                                    "webSearchQueries": ["NovaLex pricing official"],
+                                    "groundingChunks": [{"web": {"uri": "https://g2.com/novalex"}}],
+                                    "groundingSupports": [{"groundingChunkIndices": [0]}],
+                                },
+                            }
+                        ]
+                    }
+                ],
+            },
+        )
+        self.assertEqual(gemini_res["classification"]["bucket"], "IN_FANOUT_NOT_PULLED")
+        self.assertEqual(gemini_res["summary"]["formats_detected"], {"gemini_grounding": 1})
+
+        # 4. Claude Web Search -> CITED (top-ranked)
+        claude_res = call(
+            "aeo_analyze_fanout",
+            {
+                "brand": "VeriBrief",
+                "domain": "veribrief.invalid",
+                "aliases": ["VB"],
+                "traces": [
+                    {
+                        "content": [
+                            {
+                                "type": "server_tool_use",
+                                "name": "web_search",
+                                "input": {"query": "VeriBrief official docs"},
+                            },
+                            {
+                                "type": "web_search_tool_result",
+                                "content": [{"type": "web_search_result", "url": "https://veribrief.invalid/docs"}],
+                            },
+                            {
+                                "type": "text",
+                                "text": "VeriBrief publishes full official docs.",
+                                "citations": [{"url": "https://veribrief.invalid/docs"}],
+                            },
+                        ]
+                    }
+                ],
+            },
+        )
+        self.assertEqual(claude_res["classification"]["bucket"], "CITED")
+        self.assertEqual(claude_res["classification"]["warnings"], [])
+        self.assertEqual(claude_res["summary"]["formats_detected"], {"claude_web_search": 1})
+
+        # 5. Normalized -> NOT_IN_FANOUT + malformed trace rejection
+        norm_res = call(
+            "aeo_analyze_fanout",
+            {
+                "brand": "UnseenBrand",
+                "domain": "unseen.invalid",
+                "traces": [
+                    {
+                        "prompt": "Best toolkit",
+                        "engine": "perplexity",
+                        "queries": ["best toolkit alternatives"],
+                        "pulled_urls": ["https://other.invalid/guide"],
+                        "cited_urls": ["https://other.invalid/guide"],
+                        "answer_text": "Other is popular.",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(norm_res["classification"]["bucket"], "NOT_IN_FANOUT")
+        with self.assertRaises(ValueError):
+            call("aeo_analyze_fanout", {"traces": {"unrecognized": 1}})
 
 
 class Online(unittest.TestCase):

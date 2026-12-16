@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Fifteen read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, server-log AI crawler blocks, HTML <-> Markdown mirror parity, and Schema.org JSON-LD graph integrity/noindex leakage. Thirteen tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Sixteen read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, server-log AI crawler blocks, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Fourteen tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -13,7 +13,7 @@ python -m pip install .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 15 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 16 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -23,7 +23,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that fifteen tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that sixteen tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -332,7 +332,28 @@ Audits HTML <-> Markdown heading and word parity drift, `Content-Type: text/mark
 }
 ```
 
-Audits Schema.org JSON-LD syntax, `@type` validity, required and recommended fields per entity type, `@id` graph integrity (duplicate definitions, dangling `@id`-only references, cycles), and `noindex` vs JSON-LD leakage offline.
+Audits Schema.org JSON-LD syntax, `@type` validity, required and recommended fields per entity type, Google Search Console `Dataset.creator.@type` restrictions (`Organization` or `Person`), `@id` graph integrity (duplicate definitions, dangling `@id`-only references, cycles), and `noindex` vs JSON-LD leakage offline.
+
+### `aeo_analyze_fanout` · offline
+
+```json
+{
+  "brand": "Example",
+  "domain": "example.invalid",
+  "traces": [
+    {
+      "prompt": "What are the best research tools?",
+      "engine": "chatgpt",
+      "queries": ["Example pricing official", "Example vs Rival reviews"],
+      "pulled_urls": ["https://example.invalid/pricing", "https://rival.invalid/compare"],
+      "cited_urls": ["https://example.invalid/pricing"],
+      "answer_text": "Example offers transparent official pricing for public research teams."
+    }
+  ]
+}
+```
+
+Analyzes exported AI search query fan-out traces offline across five formats (ChatGPT SSE/Frontshelf JSON, OpenAI Responses API `web_search_call` + `url_citation`, Gemini Grounding `groundingMetadata`, Claude `server_tool_use` `web_search` + `citations`, and simple normalized JSON). Computes recurring fan-out query frequency, commercial/comparison modifiers (`pricing`, `official`, `vs`, `alternatives`, `reviews`), pulled-vs-cited URL/domain funnel conversion rates, competitor queries, Rob Hallam brand classification buckets (`NOT_IN_FANOUT`, `IN_FANOUT_NOT_PULLED`, `PULLED_NOT_CITED`, `CITED` with top-rank check), and exact Google/Bing verification queries.
 
 ## Protocol and tests
 
