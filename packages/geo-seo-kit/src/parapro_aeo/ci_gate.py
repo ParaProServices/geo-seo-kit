@@ -24,11 +24,16 @@ def _extract_findings(report: Any) -> list[dict[str, Any]]:
                         "message": str(f.get("message") or ""),
                     }
                 )
-    if isinstance(report.get("pages"), list):
-        for p in report["pages"]:
+    for key in ("pages", "pairs"):
+        if not isinstance(report.get(key), list):
+            continue
+        for p in report[key]:
             if not isinstance(p, dict):
                 continue
             p_url = str(p.get("url") or p.get("source") or "")
+            if key == "pairs":
+                languages = report.get("language_pair") or ["en", "es"]
+                p_url = " ".join(str(p.get(lang, "")) for lang in languages).strip()
             for f in p.get("findings") or []:
                 if isinstance(f, dict):
                     items.append(

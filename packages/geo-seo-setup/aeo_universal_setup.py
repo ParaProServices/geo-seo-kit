@@ -10,6 +10,7 @@ if sys.version_info < (3, 12):
 import argparse
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -81,6 +82,39 @@ def existing(path):
     return path.read_bytes()
 
 
+def _write_temp(parent, prefix, data, mode):
+    fd, path_str = tempfile.mkstemp(dir=parent, prefix=prefix)
+    try:
+        try:
+            stream = os.fdopen(fd, "wb")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        with stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            os.chmod(path_str, mode)
+    except BaseException:
+        Path(path_str).unlink(missing_ok=True)
+        raise
+    return path_str
+
+
+def _safe_print(text, *, file=None):
+    stream = sys.stdout if file is None else file
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    try:
+        print(text, file=stream)
+    except UnicodeEncodeError:
+        safe = text.encode(encoding, errors="backslashreplace").decode(encoding, errors="replace")
+        print(safe, file=stream)
+
+
 @dataclass
 class Change:
     path: Path
@@ -91,43 +125,58 @@ class Change:
 
     def write(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".aeo-")
+        temporary = _write_temp(self.path.parent, ".aeo-", self.after, self.mode)
         bak_path = None
+        rtmp = None
+        keep_rtmp = False
         bak_created = False
+        bak_overwritten = False
+        primary_replaced = False
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(self.after)
-                stream.flush()
-                os.fsync(stream.fileno())
             require(existing(self.path) == self.before,
                     f"{self.path}: file changed during setup")
             if self.backup and self.before is not None:
                 bak_path = self.path.with_name(self.path.name + ".aeo-bak")
-                checked(bak_path)
-                if not bak_path.exists() or bak_path.read_bytes() != self.before:
-                    existed = bak_path.exists()
-                    bfd, btmp = tempfile.mkstemp(dir=self.path.parent, prefix=".aeo-bak-")
+                prior_bak = existing(bak_path)
+                if prior_bak != self.before:
+                    if prior_bak is not None:
+                        prior_mode = bak_path.stat().st_mode & 0o777
+                        rtmp = _write_temp(self.path.parent, ".aeo-bak-restore-", prior_bak, prior_mode)
+                    btmp = _write_temp(self.path.parent, ".aeo-bak-", self.before, self.mode)
                     try:
-                        with os.fdopen(bfd, "wb") as bstream:
-                            bstream.write(self.before)
-                            bstream.flush()
-                            os.fsync(bstream.fileno())
-                        if os.name != "nt":
-                            os.chmod(btmp, self.mode)
                         os.replace(btmp, bak_path)
-                        bak_created = not existed
+                        if prior_bak is None:
+                            bak_created = True
+                        else:
+                            bak_overwritten = True
                     finally:
                         Path(btmp).unlink(missing_ok=True)
-            if os.name != "nt":
-                os.chmod(temporary, self.mode)
             os.replace(temporary, self.path)
+            primary_replaced = True
             return bak_path if bak_created else None
-        except BaseException:
-            if bak_created and bak_path is not None:
-                bak_path.unlink(missing_ok=True)
+        except BaseException as exc:
+            if not primary_replaced and bak_path is not None:
+                try:
+                    current_bak = existing(bak_path)
+                except (Problem, OSError):
+                    current_bak = None
+                if bak_created and current_bak == self.before:
+                    bak_path.unlink(missing_ok=True)
+                elif bak_overwritten and rtmp is not None and current_bak == self.before:
+                    try:
+                        os.replace(rtmp, bak_path)
+                        rtmp = None
+                    except OSError as restore_exc:
+                        keep_rtmp = True
+                        raise Problem(
+                            f"{self.path}: write failed and prior backup could not be restored "
+                            f"(prior backup preserved at {rtmp})"
+                        ) from (restore_exc if isinstance(exc, Problem) else exc)
             raise
         finally:
             Path(temporary).unlink(missing_ok=True)
+            if rtmp is not None and not keep_rtmp:
+                Path(rtmp).unlink(missing_ok=True)
 
 
 def execute(plan, apply, *, next_steps=()):
@@ -147,7 +196,7 @@ def execute(plan, apply, *, next_steps=()):
         print("Nothing written; re-run with --apply to write changes.")
     else:
         for step in next_steps:
-            print("Next:", step)
+            _safe_print(f"Next: {step}")
 
 
 def unique_object(pairs):
@@ -206,29 +255,66 @@ def compatible(entry, command=COMMAND):
             and not any(k in entry for k in ("url", "serverUrl", "httpUrl", "sseUrl")))
 
 
+def _validate_command(command):
+    if not isinstance(command, str) or not command.strip() or "\n" in command or "\r" in command:
+        raise Problem("invalid --command value")
+    try:
+        command.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Problem("invalid --command value") from None
+    return command
+
+
+def _toml_string(value):
+    # TOML basic strings allow UTF-8 directly and forbid UTF-16 surrogate pairs and bare U+007F.
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Problem("invalid Unicode surrogate in command") from None
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _equal_toml_values(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, float):
+        return (math.isnan(left) and math.isnan(right)) or left == right
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_equal_toml_values(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_equal_toml_values(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def merge_toml(text, servers, command=COMMAND):
     # Preserve all existing text, including comments, quoted keys and TOML dates.
-    nl = "\r\n" if "\r\n" in text else "\n"
-    encoded_cmd = json.dumps(command)
+    crlf = "\x0d\x0a"
+    nl = crlf if crlf in text else "\n"
+    encoded_cmd = _toml_string(command)
     addition = nl.join([f"[mcp_servers.{SERVER}]", f"command = {encoded_cmd}", "args = []", ""])
     candidate = text + (nl if text else "") + addition
     try:
-        tomllib.loads(candidate)
-        return candidate
+        parsed = tomllib.loads(candidate)
+        if _equal_toml_values(parsed.get("mcp_servers", {}).get(SERVER), entry_for("codex", command)):
+            return candidate
     except tomllib.TOMLDecodeError:
-        # An inline table is sealed. Only insert at a parsed mcp_servers boundary.
-        item = f"{SERVER} = {{ command = {encoded_cmd}, args = [] }}"
-        for match in re.finditer("}", text):
-            i = match.start()
-            try:
-                prefix = tomllib.loads(text[:i + 1])
-                if prefix.get("mcp_servers") != servers:
-                    continue
-                candidate = text[:i] + (", " if servers else "") + item + text[i:]
-                if tomllib.loads(candidate)["mcp_servers"] == {**servers, SERVER: entry_for("codex", command)}:
-                    return candidate
-            except tomllib.TOMLDecodeError:
+        pass
+    # An inline table is sealed. Only insert at a parsed mcp_servers boundary.
+    item = f"{SERVER} = {{ command = {encoded_cmd}, args = [] }}"
+    for match in re.finditer("}", text):
+        i = match.start()
+        try:
+            prefix = tomllib.loads(text[:i + 1])
+            if not _equal_toml_values(prefix.get("mcp_servers"), servers):
                 continue
+            candidate = text[:i] + (", " if servers else "") + item + text[i:]
+            if _equal_toml_values(
+                tomllib.loads(candidate)["mcp_servers"],
+                {**servers, SERVER: entry_for("codex", command)},
+            ):
+                return candidate
+        except tomllib.TOMLDecodeError:
+            continue
     raise Problem(f"cannot safely extend mcp_servers (add [mcp_servers.{SERVER}] manually; see COMPATIBILITY_MATRIX.md)")
 
 
@@ -260,8 +346,7 @@ def merge_json(text, data, entry):
 
 def config_plan(root, platforms, global_agy, command=COMMAND):
     if command != COMMAND:
-        require(isinstance(command, str) and bool(command.strip()) and "\n" not in command and "\r" not in command,
-                "invalid --command value")
+        _validate_command(command)
     for platform in platforms:
         rel = GLOBAL_AGY if global_agy and platform == "antigravity" else CONFIGS[platform]
         path = under(root, rel)
@@ -423,6 +508,11 @@ LITERAL = re.compile(
     r"|\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+"
     r"|(?:api[_-]?key|password|passwd|\bpass|token|secret|authorization|\bauth|signature)\s*[:=]\s*(?![\s$%])\S+",
     re.I)
+NONSECRET_NUMERIC_KEY = re.compile(
+    r"^(?:(?:max|min|default|target|prompt|context|output|input|response|total|cached)[_-])*"
+    r"token(?:s|[_-](?:limit|budget|count|window|size|cap|quota|max|min|ttl|timeout))$",
+    re.I,
+)
 AUTH_CLI_CONTEXT = {"-u", "--user", "--username", "--host", "-h", "mysql", "psql", "redis-cli", "mongo", "mongosh"}
 
 
@@ -453,6 +543,8 @@ def secret(value, key=""):
         return False
     if isinstance(value, (bool, type(None))) or value == "":
         return False
+    if isinstance(value, (int, float)) and NONSECRET_NUMERIC_KEY.fullmatch(key):
+        return False
     data = unquote(str(value)).strip()
     if REFERENCE.fullmatch(data):
         return False
@@ -476,7 +568,7 @@ def check_tools(value, server=None):
             "unsafe tool name or overlong qualified name")
 
 
-def check_config(data, toml, platform):
+def check_config(data, toml, platform, command=COMMAND):
     key = "mcp_servers" if toml else "mcpServers"
     require(key in data or (toml and "mcpServers" not in data), f"missing {key}")
     servers = servers_of(data, toml)
@@ -487,7 +579,7 @@ def check_config(data, toml, platform):
         if platform == "antigravity":
             require(safe_tool("x", name), "unsafe MCP server name for qualified tools")
         if name == SERVER:
-            require(compatible(spec), "unexpected aeo server definition")
+            require(compatible(spec, command), "unexpected aeo server definition")
         if "command" in spec:
             require(isinstance(spec["command"], str) and spec["command"].strip(),
                     "invalid server command")
@@ -524,10 +616,14 @@ def _toml_comment(line):
 
 
 def _command_path_warning(cmd=COMMAND):
-    resolved = shutil.which(cmd) if not os.path.isabs(cmd) else (cmd if os.path.isfile(cmd) else None)
+    if os.path.isabs(cmd):
+        resolved = cmd if (os.path.isfile(cmd) and (os.name == "nt" or os.access(cmd, os.X_OK))) else None
+    else:
+        resolved = shutil.which(cmd)
     if resolved is None:
+        display_cmd = "<redacted command>" if secret(cmd) else cmd
         return (
-            f"WARN {cmd} not found on PATH: run "
+            f"WARN {display_cmd} not found on PATH: run "
             '"python -m pip install geo-seo-mcp" in the environment your client launches, '
             "or register an absolute path with --command."
         )
@@ -554,7 +650,9 @@ def _next_steps_for(platforms, command=COMMAND):
     return steps
 
 
-def doctor(root, capture):
+def doctor(root, capture, command=COMMAND):
+    if command != COMMAND:
+        _validate_command(command)
     errors = []
     notes = []
     warnings = []
@@ -579,7 +677,7 @@ def doctor(root, capture):
         data = parse(raw, toml)
         if secret(data) or (toml and any(LITERAL.search(_toml_comment(line)) for line in raw.splitlines())):
             errors.append(f"{path}: possible literal secret (value withheld)")
-        check_config(data, toml, platform)
+        check_config(data, toml, platform, command)
         servers = servers_of(data, toml)
         if SERVER in servers and isinstance(servers[SERVER], dict):
             cmd = servers[SERVER].get("command")
@@ -641,16 +739,16 @@ def doctor(root, capture):
         errors.append("no supported config or skills found")
     if capture:
         inspect(capture, lambda: tools(capture))
-    for cmd in dict.fromkeys(aeo_commands or [COMMAND]):
+    for cmd in dict.fromkeys(aeo_commands or [command]):
         warn = _command_path_warning(cmd)
         if warn:
             warnings.append(warn)
     for note in notes:
-        print(note)
+        _safe_print(note)
     for warn in warnings:
-        print(warn, file=sys.stderr)
+        _safe_print(warn, file=sys.stderr)
     for error in errors:
-        print(f"ERROR {error}", file=sys.stderr)
+        _safe_print(f"ERROR {error}", file=sys.stderr)
     print(f"doctor: {count} files checked, {len(errors)} errors")
     print("Note: offline doctor checks file structure only; confirm server startup and client trust in your AI client.")
     return int(bool(errors))
@@ -678,6 +776,8 @@ def parser():
     check = commands.add_parser("doctor", help="Check installed files offline", allow_abbrev=False)
     check.add_argument("--project-dir", "--target-dir", dest="project_dir", required=True, type=Path)
     check.add_argument("--tools-list", type=Path, help="Saved AEO MCP tools/list JSON response")
+    check.add_argument("--command", default=COMMAND,
+                       help=f"Expected MCP executable name or absolute path (default: {COMMAND})")
     return cli
 
 
@@ -686,12 +786,14 @@ def main(argv=None):
     args = cli.parse_args(argv)
     try:
         if args.action == "doctor":
-            return doctor(root_dir(args.project_dir), args.tools_list)
+            return doctor(root_dir(args.project_dir), args.tools_list, args.command)
         platforms = list(CONFIGS) if args.platform == "all" else [args.platform]
         if args.action == "generate":
             if args.antigravity_global and "antigravity" not in platforms:
                 cli.error("--antigravity-global requires --platform antigravity or all")
-            print(f"stdio {SERVER}: {args.command} (no arguments)")
+            _validate_command(args.command)
+            display_cmd = "<redacted command>" if secret(args.command) else args.command
+            _safe_print(f"stdio {SERVER}: {display_cmd} (no arguments)")
             plan = config_plan(root_dir(args.project_dir), platforms, args.antigravity_global, args.command)
             next_steps = _next_steps_for(platforms, args.command)
         else:

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .brand_audit import weighted_rate
 from .common import decode_json, emit, read_text, report_options
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -92,7 +93,14 @@ def join_gsc_and_ai(
     if min_impressions < 0:
         raise ValueError("min_impressions must be >= 0")
 
-    matched_prompt_indices: set[int] = set()
+    if not 0 <= min_similarity <= 1:
+        raise ValueError("min_similarity must be between 0 and 1")
+
+    # Consensus is per engine. Count a matched query's impressions just once.
+    by_prompt: dict[str, list[dict[str, Any]]] = {}
+    for prompt in ai_prompts:
+        by_prompt.setdefault(str(prompt.get("prompt") or ""), []).append(prompt)
+    matched_prompts: set[str] = set()
     aligned: list[dict[str, Any]] = []
     ai_blindspots: list[dict[str, Any]] = []
 
@@ -106,26 +114,26 @@ def join_gsc_and_ai(
         clicks = int(row.get("clicks", 0))
         pos = float(row.get("position", 0.0))
 
-        best_idx = -1
+        best_prompt = ""
         best_sim = 0.0
-        for idx, p in enumerate(ai_prompts):
-            sim = _similarity(q, str(p.get("prompt") or ""))
+        for prompt_text in by_prompt:
+            sim = _similarity(q, prompt_text)
             if sim > best_sim:
                 best_sim = sim
-                best_idx = idx
+                best_prompt = prompt_text
 
-        if best_idx >= 0 and best_sim >= min_similarity:
-            matched_prompt_indices.add(best_idx)
-            p = ai_prompts[best_idx]
-            mention_rate = float(p.get("mention_rate_pct", 0.0))
-            link_rate = float(p.get("link_rate_pct", 0.0))
+        if best_prompt and best_sim >= min_similarity:
+            matched_prompts.add(best_prompt)
+            matches = by_prompt[best_prompt]
+            mention_rate = weighted_rate(matches, "mention_rate_pct") or 0.0
+            link_rate = weighted_rate(matches, "link_rate_pct") or 0.0
             entry = {
                 "query": q,
                 "impressions": imp,
                 "clicks": clicks,
                 "position": pos,
-                "matched_prompt": p.get("prompt"),
-                "engine": p.get("engine", "unknown"),
+                "matched_prompt": best_prompt,
+                "engine": ", ".join(sorted({str(p.get("engine", "unknown")) for p in matches})),
                 "similarity": best_sim,
                 "ai_mention_rate_pct": mention_rate,
                 "ai_link_rate_pct": link_rate,
@@ -156,8 +164,8 @@ def join_gsc_and_ai(
             "ai_mention_rate_pct": float(p.get("mention_rate_pct", 0.0)),
             "ai_link_rate_pct": float(p.get("link_rate_pct", 0.0)),
         }
-        for idx, p in enumerate(ai_prompts)
-        if idx not in matched_prompt_indices
+        for p in ai_prompts
+        if str(p.get("prompt") or "") not in matched_prompts
     ]
 
     sort_key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())

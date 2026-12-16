@@ -31,11 +31,13 @@ geo-seo-lint = "parapro_aeo.cli:lint_main"
 geo-seo-claims = "parapro_aeo.cli:claims_main"
 geo-seo-tracker = "parapro_aeo.cli:tracker_main"
 geo-seo-freshness = "parapro_aeo.cli:freshness_main"
+geo-seo-cwv = "parapro_aeo.cli:cwv_main"
 aeo-kit = "parapro_aeo.cli:main"
 aeo-lint = "parapro_aeo.cli:lint_main"
 aeo-claims = "parapro_aeo.cli:claims_main"
 aeo-tracker = "parapro_aeo.cli:tracker_main"
 aeo-freshness = "parapro_aeo.cli:freshness_main"
+aeo-cwv = "parapro_aeo.cli:cwv_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

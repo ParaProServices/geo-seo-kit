@@ -100,6 +100,14 @@ def is_linked(path):
     return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
 
 
+def check_output_parents(root, path):
+    """Reject linked directories below the chosen destination before creating files."""
+    current = root
+    for part in path.relative_to(root).parent.parts:
+        current /= part
+        require(not is_linked(current), f"Refusing linked output directory: {current}")
+
+
 def publish(files):
     """Stage all outputs, commit in order, restore previous files on failure."""
     staged, backups, committed = {}, {}, []

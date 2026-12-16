@@ -8,12 +8,12 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from .common import emit, md, read_json, read_text, report_options, require
-from .lint import Document, clean, extract, words
+from .lint import Document, clean, extract, has_noindex, words
 from .network import DEFAULT_TIMEOUT, Response, fetch, normalized, resolve
 
 Report = dict[str, Any]
 
-_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n(?:---|\.\.\.)(?:\r?\n|\Z)", re.S)
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?^(?:---|\.\.\.)(?:\r?\n|\Z)", re.S | re.M)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _SETEXT_H1_RE = re.compile(r"^\s{0,3}=+\s*$")
 _SETEXT_H2_RE = re.compile(r"^\s{0,3}-+\s*$")
@@ -168,8 +168,9 @@ def extract_markdown_structure(markdown: str) -> dict[str, Any]:
 
 def _normalize_headers(raw: dict[str, Any] | None) -> dict[str, list[str]]:
     """Normalize HTTP headers from JSON dict or network.Response hop dict."""
-    if not raw:
+    if raw is None:
         return {}
+    require(isinstance(raw, dict), "Expected a JSON object for HTTP headers")
     out: dict[str, list[str]] = {}
     alias = {
         "content_type": "content-type",
@@ -253,10 +254,7 @@ def _has_vary_accept(headers: dict[str, list[str]]) -> bool:
 
 
 def _has_x_robots_noindex(headers: dict[str, list[str]]) -> bool:
-    for val in headers.get("x-robots-tag", []):
-        if re.search(r"(?:^|[,\s:])(?:noindex|none)\b", val.lower()):
-            return True
-    return False
+    return any(has_noindex(val) for val in headers.get("x-robots-tag", []))
 
 
 def _norm_compare_url(url: str) -> str:
@@ -441,9 +439,10 @@ def audit_md_parity(
                 "Serve text/markdown when Accept prefers text/markdown (or verify proxy/CDN Accept handling).",
                 target_url,
             )
-    elif m_hdrs and "content-type" in m_hdrs:
-        served_markdown = md_media == "text/markdown"
-        if not served_markdown:
+    if "content-type" in m_hdrs:
+        if negotiated_markdown is None:
+            served_markdown = md_media == "text/markdown"
+        if md_media != "text/markdown":
             add_finding(
                 "md_content_type_not_markdown",
                 "high",

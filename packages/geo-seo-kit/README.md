@@ -84,7 +84,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 | `schema-audit` | Offline `--html-file` / `--jsonld-file` (optional `--x-robots-tag`, `--noindex-url`) or online `--url` | JSON-LD syntax, Schema.org `@type` & required/recommended fields, `@id` graph integrity (duplicates, dangling refs, cycles), and `noindex` leakage |
 | `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
 
-Direct aliases are `aeo-lint`, `aeo-claims`, `aeo-tracker` and `aeo-freshness`. Each command accepts `--help`.
+Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-seo-freshness` and `geo-seo-cwv`, with the aliases `aeo-lint`, `aeo-claims`, `aeo-tracker`, `aeo-freshness` and `aeo-cwv`. Each command accepts `--help`.
 
 ### Configure your own checks
 

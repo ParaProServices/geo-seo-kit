@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .brand_audit import weighted_rate
 from .common import decode_json, emit, read_text, report_options
 
 ENGINE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -47,7 +48,7 @@ def _load_analytics_rows(path: Path) -> list[dict[str, Any]]:
     stripped = raw.strip()
     if not stripped:
         return []
-    if stripped.startswith("[") or stripped.startswith("{"):
+    if path.suffix.lower() != ".jsonl" and stripped.startswith(("[", "{")):
         parsed = decode_json(raw, str(path))
         if isinstance(parsed, list):
             return [r for r in parsed if isinstance(r, dict)]
@@ -112,19 +113,22 @@ def attribute_ai_traffic(
                 continue
             eng = normalize_engine(str(entry.get("bot") or entry.get("role") or ""))
             by_engine[eng]["crawler_hits"] += _as_int(entry.get("hits"))
-            by_engine[eng]["crawler_blocked"] += _as_int(entry.get("blocked_401_403_429_451") or entry.get("blocked"))
+            by_engine[eng]["crawler_blocked"] += _as_int(
+                entry.get("blocked_hits", entry.get("blocked_401_403_429_451") or entry.get("blocked"))
+            )
 
     # 2. Fold brand-audit / SOV report (if provided)
     if isinstance(brand_audit_report, dict):
+        summaries = defaultdict(list)
         for entry in brand_audit_report.get("engine_summary") or []:
             if not isinstance(entry, dict):
                 continue
             eng = normalize_engine(str(entry.get("engine") or ""))
             by_engine[eng]["audit_runs"] += _as_int(entry.get("runs"))
-            if entry.get("mention_rate_pct") is not None:
-                by_engine[eng]["mention_rate_pct"] = float(entry["mention_rate_pct"])
-            if entry.get("link_rate_pct") is not None:
-                by_engine[eng]["link_rate_pct"] = float(entry["link_rate_pct"])
+            summaries[eng].append(entry)
+        for eng, entries in summaries.items():
+            for field in ("mention_rate_pct", "link_rate_pct"):
+                by_engine[eng][field] = weighted_rate(entries, field)
 
     # 3. Fold referral / PostHog / GA4 events or aggregated rows
     page_totals: dict[str, dict[str, Any]] = defaultdict(
@@ -150,12 +154,13 @@ def attribute_ai_traffic(
         conversions = _as_int(row.get("conversions") or row.get("purchases"))
         revenue = _as_float(row.get("revenue_usd") or row.get("revenue") or row.get("amount_usd"))
 
-        if visits == 0 and leads == 0 and conversions == 0 and revenue == 0.0:
+        counts = ("visits", "sessions", "leads", "signups", "conversions", "purchases")
+        if not any(row.get(key) not in (None, "") for key in counts):
             if any(k in event_name for k in ("purchase", "checkout", "paid", "convert")):
                 conversions = 1
             elif any(k in event_name for k in ("lead", "signup", "intake", "submit")):
                 leads = 1
-            else:
+            elif event_name or not revenue:
                 visits = 1
 
         landing = str(
@@ -171,7 +176,9 @@ def attribute_ai_traffic(
         bucket["leads"] += leads
         bucket["conversions"] += conversions
         bucket["revenue_usd"] += revenue
-        bucket["landing_pages"][landing] += max(visits, leads, conversions, 1)
+        events = max(visits, leads, conversions)
+        if events:
+            bucket["landing_pages"][landing] += events
 
         pb = page_totals[landing]
         pb["visits"] += visits

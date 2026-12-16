@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,7 +13,8 @@ LOCATIONS = {
     "grok": ".grok/skills",
     "codex": ".agents/skills",
     "antigravity": ".agents/skills",
-    "cursor": ".cursor/skills",
+    "cursor": ".agents/skills",
+    "kimi": ".kimi-code/skills",
 }
 PROJECT_MARKERS = (
     ".git",
@@ -24,6 +26,7 @@ PROJECT_MARKERS = (
     ".grok",
     ".agents",
     ".cursor",
+    ".kimi-code",
 )
 
 
@@ -38,7 +41,17 @@ def _stage_file(target, data):
             tmp.close()
             staged.unlink(missing_ok=True)
             raise
+    if os.name != "nt":
+        os.chmod(staged, 0o644)
     return staged
+
+
+def _cleanup_dirs(created_dirs):
+    for directory in reversed(created_dirs):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def _publish_all(files, created_dirs):
@@ -56,25 +69,35 @@ def _publish_all(files, created_dirs):
             committed.append(path)
     except BaseException:
         for path in reversed(committed):
-            if path in rollbacks:
-                os.replace(rollbacks[path], path)
-            else:
-                path.unlink(missing_ok=True)
-        for temp in (*staged.values(), *rollbacks.values()):
-            temp.unlink(missing_ok=True)
-        for directory in reversed(created_dirs):
             try:
-                directory.rmdir()
+                if path in rollbacks:
+                    os.replace(rollbacks[path], path)
+                else:
+                    path.unlink(missing_ok=True)
             except OSError:
                 pass
+        for temp in (*staged.values(), *rollbacks.values()):
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _cleanup_dirs(created_dirs)
         raise
     finally:
         for temp in (*staged.values(), *rollbacks.values()):
-            temp.unlink(missing_ok=True)
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def install(client, project, *, force=False, upgrade=False, root=ROOT):
-    root = Path(root).resolve(strict=True)
+    if client not in LOCATIONS:
+        raise ValueError(f"Unsupported client: {client}")
+    root_path = Path(root)
+    if is_linked(root_path):
+        raise ValueError(f"Refusing a linked source root: {root_path}")
+    root = root_path.resolve(strict=True)
     project = Path(project).resolve(strict=True)
     if not project.is_dir() or project == root or root in project.parents:
         raise ValueError("Choose an existing project outside the release folder.")
@@ -84,18 +107,34 @@ def install(client, project, *, force=False, upgrade=False, root=ROOT):
             "(no .git, package.json, pyproject.toml, or client config directory found; "
             "pass --force to install anyway)."
         )
+    skills_root = root / "skills"
+    if is_linked(skills_root) or not skills_root.is_dir():
+        raise ValueError(f"Refusing invalid or linked source directory: {skills_root}")
     dest = project / LOCATIONS[client]
+    for container in (dest.parent, dest):
+        if is_linked(container):
+            raise ValueError(f"Refusing a linked destination: {container}")
+        if container.exists() and not container.is_dir():
+            raise ValueError(f"Destination path is not a directory: {container}")
     pending = []
     for name in SKILLS:
+        src_dir = skills_root / name
+        src_file = src_dir / "SKILL.md"
+        if is_linked(src_dir) or is_linked(src_file) or not src_file.is_file():
+            raise ValueError(f"Refusing invalid or linked source skill: {src_file}")
         target = dest / name / "SKILL.md"
         backup_path = target.with_name("SKILL.md.bak")
-        for path in (dest.parent, dest, target.parent, target, backup_path):
+        for path in (target.parent, target, backup_path):
             if is_linked(path):
                 raise ValueError(f"Refusing a linked destination: {path}")
-        data = (root / "skills" / name / "SKILL.md").read_bytes()
+        data = src_file.read_bytes()
         if target.parent.exists():
             if not target.parent.is_dir():
                 raise ValueError(f"Destination path is not a directory: {target.parent}")
+            if target.exists() and not target.is_file():
+                raise ValueError(f"Destination path is not a regular file: {target}")
+            if backup_path.exists() and not backup_path.is_file():
+                raise ValueError(f"Backup path is not a regular file: {backup_path}")
             if target.is_file() and target.read_bytes() == data:
                 continue
             if not upgrade:
@@ -110,14 +149,18 @@ def install(client, project, *, force=False, upgrade=False, root=ROOT):
         return dest
     created_dirs = []
     files = {}
-    for target, data, needs_backup in pending:
-        for folder in (dest.parent, dest, target.parent):
-            if not folder.exists():
-                folder.mkdir()
-                created_dirs.append(folder)
-        if needs_backup:
-            files[target.with_name("SKILL.md.bak")] = target.read_bytes()
-        files[target] = data
+    try:
+        for target, data, needs_backup in pending:
+            for folder in (dest.parent, dest, target.parent):
+                if not folder.exists():
+                    folder.mkdir()
+                    created_dirs.append(folder)
+            if needs_backup:
+                files[target.with_name("SKILL.md.bak")] = target.read_bytes()
+            files[target] = data
+    except BaseException:
+        _cleanup_dirs(created_dirs)
+        raise
     _publish_all(files, created_dirs)
     return dest
 
@@ -139,13 +182,15 @@ def main():
     args = parser.parse_args()
     issues = validate(strict=False)
     if issues:
-        parser.error("\n".join(issues))
+        print("\n".join(issues), file=sys.stderr)
+        sys.exit(1)
     try:
         destination = install(
             args.client, args.project, force=args.force, upgrade=args.upgrade
         )
     except (ValueError, OSError) as exc:
-        parser.error(str(exc))
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
     print(f"Verified all six skills in {destination.resolve()}")
     print("Next: open a fresh session in your project and confirm all six aeo-* skills appear.")
 

@@ -3,8 +3,10 @@
 import hashlib
 import html
 import json
+import os
 import posixpath
 import re
+import stat
 import sys
 import unicodedata
 from pathlib import Path
@@ -25,6 +27,10 @@ EXAMPLE_FIELDS = {
     "aeo_check_brand_claims": {"content", "facts"},
     "aeo_audit_llm_accuracy": {"answer", "rules"},
 }
+FACT_KEYS = {"canonical_name", "launch_status", "forbidden_mischaracterizations"}
+RULE_LIST_KEYS = {"forbidden_claims", "required_claims", "legal_risks", "sources"}
+RULE_KEYS = RULE_LIST_KEYS | {"require_citation"}
+HTTPS_URL = re.compile(r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$")
 SECTIONS = ("When to use", "Inputs", "CLI", "MCP", "Workflow", "Verification",
             "Failure modes", "Guardrails", "Output")
 FILES = {"README.md", "LICENSE", "validate_skills.py", "test_validate_skills.py",
@@ -46,7 +52,81 @@ SENSITIVE = re.compile(
 
 
 def is_linked(path):
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if is_junction is not None:
+        return bool(is_junction())
+    if os.name == "nt" and isinstance(path, os.PathLike):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        attrs = getattr(st, "st_file_attributes", 0)
+        if not (attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            return False
+        tag = getattr(st, "st_reparse_tag", None)
+        if tag is None:
+            return True
+        return tag in (
+            getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+            getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+        )
+    return False
+
+
+def _non_empty_str(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _str_list(value, pattern=None):
+    return (
+        isinstance(value, list)
+        and all(_non_empty_str(item) and (pattern is None or bool(pattern.fullmatch(item)))
+                for item in value)
+    )
+
+
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(token):
+    raise ValueError(f"Non-standard JSON constant: {token}")
+
+
+def _fence_open(line):
+    match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+    if not match:
+        return None
+    marker, info = match.group(1), match.group(2)
+    if marker[0] == "`" and "`" in info:
+        return None
+    return marker[0], len(marker)
+
+
+def _fence_close(line, char, length):
+    return bool(re.match(rf"^[ ]{{0,3}}{re.escape(char)}{{{length},}}[ \t]*$", line.rstrip("\r\n")))
+
+
+def _strip_fenced_code(text):
+    out = []
+    fence = None
+    for line in text.splitlines(keepends=True):
+        if fence is None:
+            opened = _fence_open(line)
+            if opened is not None:
+                fence = opened
+                continue
+            out.append(line)
+        elif _fence_close(line, *fence):
+            fence = None
+    return "".join(out)
 
 
 def leaks(value):
@@ -60,26 +140,64 @@ def leaks(value):
 
 def check_example(tool, section):
     """Check the narrow offline examples shipped here against the companion's required keys."""
-    samples = re.findall(r"^```json\n(.*?)\n```$", section, re.M | re.S)
+    normalized = section.replace("\r\n", "\n").replace("\r", "\n")
+    samples = re.findall(r"^[ ]{0,3}```json[ \t]*\n(.*?)\n[ ]{0,3}```[ \t]*$", normalized, re.M | re.S)
     if len(samples) != 1:
         return False
     try:
-        request = json.loads(samples[0])
+        request = json.loads(
+            samples[0],
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(request, dict) or set(request) != {"name", "arguments"}:
+            return False
         args = request["arguments"]
         if request["name"] != tool or not isinstance(args, dict) or set(args) != EXAMPLE_FIELDS[tool]:
             return False
         if "facts" in args:
             facts = args["facts"]
-            return (isinstance(facts, dict) and bool(facts.get("canonical_name"))
-                    and facts.get("launch_status") in {"live", "prelaunch"} and bool(args["content"]))
+            content = args["content"]
+            content_ok = (
+                _non_empty_str(content)
+                or (isinstance(content, dict) and bool(content))
+                or (isinstance(content, list) and bool(content) and all(isinstance(x, dict) for x in content))
+            )
+            if (
+                not content_ok
+                or not isinstance(facts, dict)
+                or not set(facts).issubset(FACT_KEYS)
+                or not _non_empty_str(facts.get("canonical_name"))
+                or facts.get("launch_status") not in {"live", "prelaunch"}
+            ):
+                return False
+            if "forbidden_mischaracterizations" in facts and not _str_list(facts["forbidden_mischaracterizations"]):
+                return False
+            return True
         if "rules" in args:
-            return isinstance(args["rules"], dict) and bool(args["rules"]) and bool(args["answer"])
-        return isinstance(args["html"], str) and bool(args["html"].strip())
+            rules = args["rules"]
+            if (
+                not _non_empty_str(args["answer"])
+                or not isinstance(rules, dict)
+                or not rules
+                or not set(rules).issubset(RULE_KEYS)
+            ):
+                return False
+            if "require_citation" in rules and not isinstance(rules["require_citation"], bool):
+                return False
+            for key in RULE_LIST_KEYS:
+                if key in rules:
+                    pattern = HTTPS_URL if key == "sources" else None
+                    if not _str_list(rules[key], pattern=pattern):
+                        return False
+            return True
+        return _non_empty_str(args["html"])
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
 
 
 def check_skill(name, content):
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
     # Accept only two scalar lines. No YAML aliases, escapes, multiline values or duplicate keys.
     header = re.fullmatch(
         r'---\nname: ([a-z0-9]+(?:-[a-z0-9]+)*)\ndescription: "([^"\\<>\x00-\x1f]+)"\n---\n(.*)',
@@ -89,25 +207,29 @@ def check_skill(name, content):
         return ["invalid YAML frontmatter or directory name"]
     body = header[3]
     errors = []
-    if body.count("```") % 2:
-        errors.append("unclosed code block")
     titles = []
     sections = {}
     current = None
-    in_fence = False
+    fence = None
     buf = []
     for line in body.splitlines(keepends=True):
-        if line.startswith("```"):
-            in_fence = not in_fence
-        elif not in_fence and line.startswith("## "):
-            if current is not None:
-                sections[current] = "".join(buf)
-            current = line[3:].rstrip("\r\n")
-            titles.append(current)
-            buf = []
-            continue
+        if fence is None:
+            opened = _fence_open(line)
+            if opened is not None:
+                fence = opened
+            elif line.startswith("## "):
+                if current is not None:
+                    sections[current] = "".join(buf)
+                current = line[3:].rstrip("\r\n")
+                titles.append(current)
+                buf = []
+                continue
+        elif _fence_close(line, *fence):
+            fence = None
         if current is not None:
             buf.append(line)
+    if fence is not None:
+        errors.append("unclosed code block")
     if current is not None:
         sections[current] = "".join(buf)
     if tuple(titles) != SECTIONS:
@@ -120,14 +242,14 @@ def check_skill(name, content):
         if not section.strip():
             errors.append(f"empty section {title}")
     checks = {
-        "CLI": ["aeo-kit"],
-        "MCP": ["parapro-aeo-mcp", "tools/list", "tools/call"],
+        "CLI": [("geo-seo", "aeo-kit")],
+        "MCP": [("geo-seo-mcp", "parapro-aeo-mcp"), "tools/list", "tools/call"],
         "Verification": ["- [ ] "],
-        "Guardrails": ["Oklahoma", "never send", "never submit"],
+        "Guardrails": ["primary sources", "never send", "never submit"],
     }
     for specialist, (command, tool) in SPECIALISTS.items():
         if name in (SUITE, specialist):
-            checks["CLI"].append(f"aeo-kit {command}")
+            checks["CLI"].append((f"geo-seo {command}", f"aeo-kit {command}"))
             checks["MCP"].append(tool)
         if name == specialist and tool in EXAMPLE_FIELDS and not check_example(tool, sections["MCP"]):
             errors.append("invalid MCP example")
@@ -137,18 +259,28 @@ def check_skill(name, content):
     if name in (SUITE, "aeo-extractability-audit"):
         checks["MCP"].append("aeo_lint_url")
     if name in (SUITE, "aeo-citation-outreach-ops"):
-        checks["CLI"].append("aeo-kit sov")
+        checks["CLI"].append(("geo-seo sov", "aeo-kit sov"))
         checks["Guardrails"].extend(["drafts only", "paid", "astroturf", "pre-launch"])
-    # Any live freshness command (without --offline-dir) must carry an explicit LIVE: label.
-    for line in sections["CLI"].splitlines():
-        if "aeo-kit freshness" in line and "--help" not in line and "--offline-dir" not in line:
-            if "LIVE:" not in sections["CLI"]:
-                errors.append("CLI live freshness command missing LIVE: warning label")
+    # Any live freshness command (without --offline-dir) must be preceded by an explicit LIVE: label.
+    cli_lines = sections["CLI"].splitlines()
+    saw_live_label = False
+    for line in cli_lines:
+        if "LIVE:" in line:
+            saw_live_label = True
+        if (
+            re.search(r"\b(?:geo-seo|aeo-kit)\s+freshness\b", line)
+            and "--help" not in line
+            and "--offline-dir" not in line
+            and not saw_live_label
+        ):
+            errors.append("CLI live freshness command missing LIVE: warning label")
             break
     for title, terms in checks.items():
+        lowered = sections[title].casefold()
         for term in terms:
-            if term.casefold() not in sections[title].casefold():
-                errors.append(f"{title} missing {term}")
+            options = term if isinstance(term, tuple) else (term,)
+            if not any(opt.casefold() in lowered for opt in options):
+                errors.append(f"{title} missing {options[0]}")
     if name == SUITE:
         links = re.findall(r"\]\(\.\./([\w-]+)/SKILL\.md\)", sections["Workflow"])
         if links != list(SPECIALISTS):
@@ -159,18 +291,25 @@ def check_skill(name, content):
 def check_links(path, content, documents):
     """Use relative inline links only. Resolve against exact manifest case on every OS."""
     errors = []
-    text = re.sub(r"```.*?```|`[^`\n]+`", "", content, flags=re.S)
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"`[^`\n]+`", "", _strip_fenced_code(content))
     pattern = r"\[[^\]\n]*\]\(([^()\n]*)\)"
     remaining = re.sub(pattern, "", text)
-    if re.search(r"\]\s*[\[(]|^\s*\[[^]]+\]:|<(?:a|img)\s", remaining, re.M | re.I):
+    if re.search(
+        r"\]\s*[\[(]|^\s*\[[^]]+\]:|<(?:a|img)\s|<(?:https?://|mailto[:])[^>\s]+>",
+        remaining,
+        re.M | re.I,
+    ):
         errors.append("unsupported or malformed reference")
     for raw in re.findall(pattern, text):
-        target, _, anchor = unquote(raw).partition("#")
+        target, sep, anchor = unquote(raw).partition("#")
         dest = posixpath.normpath(posixpath.join(posixpath.dirname(path), target)) if target else path
         if not raw or "\\" in target or dest not in documents:
             errors.append("broken or external reference")
+        elif sep and not anchor:
+            errors.append("broken heading reference")
         elif anchor:
-            plain_dest = re.sub(r"```.*?```", "", documents[dest], flags=re.S)
+            plain_dest = _strip_fenced_code(documents[dest].replace("\r\n", "\n").replace("\r", "\n"))
             headings = re.findall(r"^#{1,6} (.+)$", plain_dest, re.M)
             if anchor not in {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}:
                 errors.append("broken heading reference")
@@ -180,14 +319,22 @@ def check_links(path, content, documents):
 def validate(root=ROOT, *, strict=True):
     errors = []
     documents = {}
+    seen_files = set()
     root = Path(root)
+    if not root.is_dir():
+        return ["cannot read release directory"]
     expected_dirs = {"skills", *(f"skills/{name}" for name in SKILLS)}
 
     def read_known_file(path, item):
+        seen_files.add(path)
         if is_linked(item) or not item.is_file():
             errors.append(f"linked or invalid entry: {path}")
             return
-        data = item.read_text(encoding="utf-8")
+        try:
+            data = item.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            errors.append(f"{path} cannot be read as UTF-8")
+            return
         if not data.strip() or "\0" in data:
             errors.append(f"{path} is empty or binary")
         if leaks(data):
@@ -199,6 +346,8 @@ def validate(root=ROOT, *, strict=True):
             path = item.relative_to(root).as_posix()
             if is_linked(item):
                 errors.append("linked entry in release")
+                if path in FILES:
+                    seen_files.add(path)
             elif path in OPTIONAL_ROOT_DIRS and item.is_dir():
                 continue
             elif path in OPTIONAL_ROOT_FILES and item.is_file():
@@ -222,9 +371,9 @@ def validate(root=ROOT, *, strict=True):
                 item = root / path
                 if item.exists() or is_linked(item):
                     read_known_file(path, item)
-    except (OSError, UnicodeError):
-        return ["cannot read release as UTF-8"]
-    for path in sorted(FILES - documents.keys()):
+    except OSError:
+        errors.append("cannot read release directory")
+    for path in sorted(FILES - seen_files):
         errors.append(f"missing {path}")
     for path, data in documents.items():
         if path.endswith(".md"):
