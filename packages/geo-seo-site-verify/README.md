@@ -8,40 +8,44 @@ Public HTTPS site diagnostics and portable Agent Skills (`skills/setup-*/SKILL.m
 python -m pip install .
 ```
 
-This installs the `aeo-site-verify` console command. You can also run `python aeo_site_setup_verifier.py` directly from this directory.
+This installs the `geo-seo-site-verify` console command (and legacy alias `aeo-site-verify`). You can also run `python aeo_site_setup_verifier.py` directly from this directory.
 
-To install the five `setup-*` Agent Skills into Claude Code, Grok CLI, Codex, Antigravity, or Cursor (from a PyPI install or source checkout), use the companion installer with `aeo-site-verify skills-dir`:
+To install the five `setup-*` Agent Skills into Claude Code, Grok CLI, Codex, Antigravity, Cursor, or Kimi Code (from a PyPI install or source checkout), use the companion installer with `geo-seo-site-verify skills-dir`:
 
 ```sh
 # From an installed wheel (or pass ./skills from a source checkout)
-aeo-setup install-skills --platform all --skills-src "$(aeo-site-verify skills-dir)" --target-dir /path/to/project --apply
+geo-seo-setup install-skills --platform all --skills-src "$(geo-seo-site-verify skills-dir)" --target-dir /path/to/project --apply
 ```
 
 ## Commands
 
-Both commands operate on a **single exact HTTPS hostname** on port 443 with strict SSRF protection (all DNS answers must be public IPs, IP-pinned TLS connections, same-host redirects, 2 MiB identity-only body cap, robots.txt compliance, and per-call wall-clock deadlines).
+Both commands operate on a **single exact HTTPS hostname** on port 443 with strict SSRF protection (all DNS answers must be public IPs, IP-pinned TLS 1.2+ connections, same-host redirects, 2 MiB identity-only body cap, robots.txt compliance, and per-call wall-clock deadlines). Pass `--allow-private` only as an explicit CLI opt-in for local/staging HTTP or private-IP audits.
 
 ```sh
 # Full public setup diagnostic (HTML/SSR, robots.txt, sitemap, llms.txt, DNS TXT)
-aeo-site-verify verify-setup https://example.com/
+geo-seo-site-verify verify-setup https://example.com/
 
-# Fail with exit code 1 if any structured finding is raised
-aeo-site-verify verify-setup https://example.com/ --strict
+# Fail with exit code 1 if any non-info structured finding is raised
+geo-seo-site-verify verify-setup https://example.com/ --strict
 
-# Optional local Next.js htmlLimitedBots regex check and IndexNow root key verification
-aeo-site-verify verify-setup https://example.com/ --html-limited-bots '/GPTBot|ClaudeBot/i' --indexnow-key <public-key>
+# Optional local Next.js htmlLimitedBots regex check, IndexNow key, markdown negotiation, and agent readiness probes
+geo-seo-site-verify verify-setup https://example.com/ --html-limited-bots '/GPTBot|ClaudeBot/i' --indexnow-key <public-key> --check-markdown --check-agent-ready
 
-# Same-host bounded crawl for SSR, canonical, hreflang, and JSON-LD signals
-aeo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2
+# Same-host bounded crawl for SSR, canonical, hreflang, JSON-LD, orphan sitemap pages, and broken sitemap URLs
+geo-seo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2 --check-orphans --check-sitemap-urls
 ```
 
 ### Exit codes
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Seed page returned HTTP 200 without errors (and, with `--strict`, zero findings) |
-| `1` | Seed page failed / blocked, or `--strict` was passed and `findings` is non-empty |
+| `0` | Seed page returned HTTP 200 without errors (and, with `--strict`, zero non-`info` findings) |
+| `1` | Seed page failed / blocked, or `--strict` was passed and a non-`info` finding is present |
 | `2` | Invalid CLI arguments or refused URL / host |
+
+### Evaluated crawlers (`robots.allowed_at_seed`)
+
+`robots.txt` access is evaluated at the seed path for `AEOSiteVerifier` plus `GPTBot`, `OAI-SearchBot`, `ChatGPT-User`, `ClaudeBot`, `Claude-SearchBot`, `Claude-User`, `PerplexityBot`, `Perplexity-User`, `Google-Extended`, `Bingbot`, `xAI-Bot`, `GrokAgent`, and `Twitterbot`. `Twitterbot` is retained intentionally for link-preview compatibility with existing `allowed_at_seed` consumers.
 
 ### MCP adapter contract (`handle_tool`)
 
