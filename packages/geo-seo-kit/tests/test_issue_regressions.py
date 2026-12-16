@@ -5,6 +5,8 @@ import math
 import re
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -164,6 +166,33 @@ class SpendGuardTests(unittest.TestCase):
                 guard.charge(action="probe", requests=bad)
         with self.assertRaises(ValueError):
             guard.charge(action="probe", cost_usd=True)
+
+    def test_concurrent_charges_cannot_overspend(self):
+        class SlowCapGuard(budget_guard.SpendGuard):
+            # Widen the window between the cap check and the commit so an unserialized race shows.
+            @property
+            def max_cost_micros(self):
+                time.sleep(0.02)
+                return super().max_cost_micros
+
+        guard = SlowCapGuard(max_budget_usd=0.000005)  # 5 micros
+        outcomes = []
+
+        def spend():
+            try:
+                guard.charge(action="probe", cost_usd=0.000001)
+                outcomes.append("ok")
+            except budget_guard.BudgetExceededError:
+                outcomes.append("refused")
+
+        threads = [threading.Thread(target=spend) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(guard.cost_micros_used, 5)
+        self.assertEqual(outcomes.count("ok"), 5)
+        self.assertEqual(sum(entry["cost_micros"] for entry in guard.ledger), 5)
 
     def test_existing_contract_still_holds(self):
         guard = budget_guard.SpendGuard(max_budget_usd=0.50, max_requests=2)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
@@ -43,6 +44,7 @@ class SpendGuard:
     cost_micros_used: int = 0
     requests_used: int = 0
     ledger: list[dict[str, Any]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _usd(self.max_budget_usd, "max_budget_usd")
@@ -72,25 +74,27 @@ class SpendGuard:
         if is_write:
             self.require_write(action)
         add_micros = _micros(cost_usd, ROUND_CEILING)
-        if self.max_requests > 0 and (self.requests_used + requests) > self.max_requests:
-            raise BudgetExceededError(
-                f"Request cap exceeded for '{action}': {self.requests_used + requests} > {self.max_requests}"
+        # Check-then-commit under one lock, so concurrent callers cannot both pass the cap check.
+        with self._lock:
+            if self.max_requests > 0 and (self.requests_used + requests) > self.max_requests:
+                raise BudgetExceededError(
+                    f"Request cap exceeded for '{action}': {self.requests_used + requests} > {self.max_requests}"
+                )
+            if (self.cost_micros_used + add_micros) > self.max_cost_micros:
+                raise BudgetExceededError(
+                    f"Spend cap exceeded for '{action}': "
+                    f"${(self.cost_micros_used + add_micros) / 1_000_000:.4f} > ${self.max_budget_usd:.4f}"
+                )
+            self.requests_used += requests
+            self.cost_micros_used += add_micros
+            self.ledger.append(
+                {
+                    "action": action,
+                    "cost_micros": add_micros,
+                    "requests": requests,
+                    "is_write": is_write,
+                }
             )
-        if (self.cost_micros_used + add_micros) > self.max_cost_micros:
-            raise BudgetExceededError(
-                f"Spend cap exceeded for '{action}': "
-                f"${(self.cost_micros_used + add_micros) / 1_000_000:.4f} > ${self.max_budget_usd:.4f}"
-            )
-        self.requests_used += requests
-        self.cost_micros_used += add_micros
-        self.ledger.append(
-            {
-                "action": action,
-                "cost_micros": add_micros,
-                "requests": requests,
-                "is_write": is_write,
-            }
-        )
 
     def summary(self) -> dict[str, Any]:
         return {
