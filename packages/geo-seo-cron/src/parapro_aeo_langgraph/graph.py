@@ -8,16 +8,16 @@ from typing import Any, Protocol, TypedDict, cast
 from .state import AeoAuditState, Share, Status, share
 
 try:
-    from langgraph.graph import StateGraph, END, START
-except ModuleNotFoundError as exc:
-    if exc.name not in ("langgraph", "langgraph.graph"):
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+    from langsmith import tracing_context
+except (ModuleNotFoundError, ImportError) as exc:
+    missing = getattr(exc, "name", "") or ""
+    if missing and not missing.startswith(("langgraph", "langsmith")):
         raise
     HAS_LANGGRAPH = False
 else:
-    from langgraph.checkpoint.memory import InMemorySaver
-    from langgraph.types import interrupt
-    from langsmith import tracing_context
-
     HAS_LANGGRAPH = True
 
 
@@ -177,7 +177,10 @@ def outbound_action_gate(state: AeoAuditState) -> dict[str, Any]:
 class LocalStateRunner:
     """Return the same checkpoint-visible audit fields, with no framework metadata."""
 
-    def invoke(self, state: AeoAuditState) -> AeoAuditState:
+    def invoke(
+        self, state: AeoAuditState, config: dict[str, Any] | None = None
+    ) -> AeoAuditState:
+        del config
         result = state.copy()
         for _, step in STAGES:
             result.update(step(result))

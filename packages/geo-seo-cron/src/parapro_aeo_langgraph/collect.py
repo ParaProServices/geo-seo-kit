@@ -1,8 +1,11 @@
 """Offline adapter that builds a validated run_config.json from aeo-kit outputs."""
 
 import argparse
+from decimal import Decimal, ROUND_FLOOR
 import json
+import math
 import os
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -10,6 +13,26 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from .state import initial_state, prior_week
+
+MAX_BYTES = 8 * 1024 * 1024
+_ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+def _reject_network_path(path: Path) -> None:
+    if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
+        raise ValueError("use local paths for inputs and output")
+    resolved = path.resolve()
+    if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
+        raise ValueError("use local paths for inputs and output")
+
+
+def _usd_to_micros_floor(max_budget_usd: float) -> int:
+    if isinstance(max_budget_usd, bool) or not math.isfinite(max_budget_usd) or max_budget_usd < 0:
+        raise ValueError("--max-budget-usd must be a finite number >= 0")
+    scaled = (Decimal(str(max_budget_usd)) * Decimal(1_000_000)).to_integral_value(
+        rounding=ROUND_FLOOR
+    )
+    return int(scaled)
 
 
 def _reject_constant(token: str) -> Any:
@@ -24,8 +47,13 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _read_json(path: Path) -> Any:
+    _reject_network_path(path)
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"{path.name}: exceeds maximum input size ({MAX_BYTES} bytes)")
     return json.loads(
-        path.read_text(encoding="utf-8-sig"),
+        raw.decode("utf-8-sig"),
         object_pairs_hook=_unique,
         parse_constant=_reject_constant,
     )
@@ -40,6 +68,12 @@ def _first_str(*values: Any) -> str:
 
 def _page_from_lint(data: Any) -> list[dict[str, Any]]:
     """Convert an aeo-kit lint JSON report or page list into runner page records."""
+    pages, _ = _parse_lint_pages(data)
+    return pages
+
+
+def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """Convert an aeo-kit lint JSON report or page list into runner page records and URLs missing a claims mapping."""
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
         items = data["pages"]
     elif isinstance(data, list):
@@ -51,31 +85,44 @@ def _page_from_lint(data: Any) -> list[dict[str, Any]]:
     if not items:
         raise ValueError("lint-json contains no pages")
     pages: list[dict[str, Any]] = []
+    missing_claims_urls: list[str] = []
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("lint-json entries must be JSON objects")
         url = item.get("final_url") or item.get("url") or item.get("source")
         if not isinstance(url, str) or not url.strip():
             raise ValueError("lint-json entry is missing url/final_url")
+        clean_url = url.strip()
         metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else {}
         meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
         title = _first_str(item.get("title"), metrics.get("title"), meta.get("title"))
         description = _first_str(
             item.get("description"), metrics.get("description"), meta.get("description")
         )
-        # Preserve only real extracted text (e.g. aeo-kit metrics.first_200); never invent prose.
+        # Preserve only real extracted text (e.g. geo-seo metrics.first_200); never invent prose.
         text = _first_str(item.get("text"), metrics.get("first_200"), item.get("first_200"))
-        claims = item.get("claims") if isinstance(item.get("claims"), dict) else {}
+        raw_claims = item.get("claims")
+        if raw_claims is None:
+            missing_claims_urls.append(clean_url)
+            claims: dict[str, str] = {}
+        elif not isinstance(raw_claims, dict):
+            raise ValueError("lint-json entry claims must be a JSON object mapping strings to strings")
+        else:
+            claims = {}
+            for k, v in raw_claims.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    raise ValueError(f"lint-json entry claims[{k!r}] must be a string")
+                claims[k] = v
         pages.append(
             {
-                "url": url.strip(),
+                "url": clean_url,
                 "title": title,
                 "description": description,
                 "text": text,
-                "claims": {str(k): str(v) for k, v in claims.items()},
+                "claims": claims,
             }
         )
-    return pages
+    return pages, missing_claims_urls
 
 
 def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
@@ -86,26 +133,40 @@ def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
     runs = state.get("weekly_runs", [])
     if not isinstance(prompts, list) or not isinstance(runs, list):
         raise ValueError("tracker state must contain prompts and weekly_runs arrays")
-    brand_prompts = {
-        p.get("id") for p in prompts if isinstance(p, dict) and p.get("brand") == brand
-    }
+    brand_prompts: set[str] = set()
+    for p in prompts:
+        if not isinstance(p, dict):
+            raise ValueError("tracker state prompts entries must be JSON objects")
+        if p.get("brand") != brand:
+            continue
+        pid = p.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            raise ValueError("tracker state prompt entry is missing a nonempty string id")
+        brand_prompts.add(pid)
+    if not brand_prompts:
+        raise ValueError(f"tracker state contains no prompts for brand {brand!r}")
     mentions = 0
     total = 0
     for run in runs:
-        if not isinstance(run, dict) or run.get("prompt_id") not in brand_prompts:
+        if not isinstance(run, dict):
+            raise ValueError("tracker state weekly_runs entries must be JSON objects")
+        run_pid = run.get("prompt_id")
+        if not isinstance(run_pid, str) or not run_pid.strip():
+            raise ValueError("tracker state weekly_runs entry is missing a nonempty string prompt_id")
+        if run_pid not in brand_prompts:
             continue
         raw_date = run.get("run_date_utc")
-        if not isinstance(raw_date, str):
-            continue
-        try:
-            d = date.fromisoformat(raw_date)
-        except ValueError:
-            continue
+        if not isinstance(raw_date, str) or not _ISO_DATE_RE.fullmatch(raw_date):
+            raise ValueError(f"tracker state weekly_runs entry has invalid run_date_utc {raw_date!r}")
+        d = date.fromisoformat(raw_date)
         iso_year, iso_week, _ = d.isocalendar()
         if f"{iso_year:04d}-W{iso_week:02d}" != week:
             continue
+        mentioned = run.get("brand_mentioned")
+        if type(mentioned) is not bool:
+            raise ValueError("tracker state weekly_runs entry brand_mentioned must be a boolean")
         total += 1
-        if run.get("brand_mentioned") is True:
+        if mentioned:
             mentions += 1
     return mentions, total
 
@@ -128,14 +189,24 @@ def build_config(
 ) -> dict[str, Any]:
     prior_week(week)
     pages: list[dict[str, Any]] = []
+    missing_claims_urls: list[str] = []
     for path in lint_files or []:
-        pages.extend(_page_from_lint(_read_json(path)))
+        parsed_pages, missing_urls = _parse_lint_pages(_read_json(path))
+        pages.extend(parsed_pages)
+        missing_claims_urls.extend(missing_urls)
     expected_claims: dict[str, str] = {}
     if expected_claims_file is not None:
         raw_claims = _read_json(expected_claims_file)
         if not isinstance(raw_claims, dict):
             raise ValueError("expected-claims JSON must be an object mapping claim names to strings")
         expected_claims = raw_claims
+        if expected_claims and missing_claims_urls:
+            sample = ", ".join(missing_claims_urls[:3])
+            raise ValueError(
+                f"--expected-claims requires every page entry to carry a 'claims' mapping "
+                f"(missing on: {sample}); native geo-seo lint JSON does not extract claims "
+                f"(supply page JSON objects containing a 'claims' dict or omit --expected-claims)"
+            )
     if tracker_state_file is not None:
         if not brand:
             raise ValueError("--tracker-state requires --brand")
@@ -163,15 +234,22 @@ def build_config(
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _reject_network_path(path)
+    if path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink {path}")
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+    if len(raw) > MAX_BYTES:
+        raise ValueError(
+            f"{path.name}: serialized config exceeds maximum size ({MAX_BYTES} bytes)"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         staging = Path(temp.name)
         try:
             temp.write(raw)
             temp.flush()
             os.fsync(temp.fileno())
-        except Exception:
+        except BaseException:
             temp.close()
             staging.unlink(missing_ok=True)
             raise
@@ -218,11 +296,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_budget_usd is not None and args.max_cost_micros is not None:
             raise ValueError("Pass either --max-budget-usd or --max-cost-micros, not both")
         if args.max_budget_usd is not None:
-            if args.max_budget_usd < 0:
-                raise ValueError("--max-budget-usd must be >= 0")
-            max_cost_micros = int(round(args.max_budget_usd * 1_000_000))
+            max_cost_micros = _usd_to_micros_floor(args.max_budget_usd)
         else:
             max_cost_micros = 0 if args.max_cost_micros is None else args.max_cost_micros
+        _reject_network_path(args.out)
+        for p in (*args.lint_json, args.expected_claims, args.tracker_state):
+            if p is not None:
+                _reject_network_path(p)
         inputs = [p.resolve() for p in (*args.lint_json, args.expected_claims, args.tracker_state) if p]
         if args.out.resolve() in inputs:
             raise ValueError("--out must not overwrite an input file")
@@ -244,9 +324,9 @@ def main(argv: list[str] | None = None) -> int:
         _write_json(args.out, cfg)
         print(f"wrote {args.out} ({len(cfg['pages'])} pages, week={cfg['week']})")
         return 0
-    except (OSError, ValueError, RecursionError) as exc:
-        print(f"aeo-cron-collect: {exc}", file=sys.stderr)
-        return 2 if isinstance(exc, (ValueError, RecursionError)) else 1
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        print(f"geo-seo-cron-collect: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, (ValueError, OverflowError, RecursionError)) else 1
 
 
 if __name__ == "__main__":

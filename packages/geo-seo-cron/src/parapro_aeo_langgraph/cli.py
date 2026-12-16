@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import contextmanager
+from decimal import Decimal, ROUND_FLOOR
 import json
+import math
 import os
 import re
 import sys
@@ -14,6 +16,24 @@ from .graph import run_audit
 from .state import AeoAuditState, initial_state, parse_week, prior_week, read_baseline
 
 WEEK_FILE_RE = re.compile(r"^([0-9]{4}-W[0-9]{2})(\.partial)?\.json$")
+MAX_BYTES = 8 * 1024 * 1024
+
+
+def _reject_network_path(path: Path) -> None:
+    if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
+        raise ValueError("use local paths for configuration and output")
+    resolved = path.resolve()
+    if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
+        raise ValueError("use local paths for configuration and output")
+
+
+def _usd_to_micros_floor(max_budget_usd: float) -> int:
+    if isinstance(max_budget_usd, bool) or not math.isfinite(max_budget_usd) or max_budget_usd < 0:
+        raise ValueError("--max-budget-usd must be a finite number >= 0")
+    scaled = (Decimal(str(max_budget_usd)) * Decimal(1_000_000)).to_integral_value(
+        rounding=ROUND_FLOOR
+    )
+    return int(scaled)
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -28,8 +48,12 @@ def _reject_constant(token: str) -> Any:
 
 
 def _read(path: Path) -> Any:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"{path.name}: exceeds maximum input size ({MAX_BYTES} bytes)")
     return json.loads(
-        path.read_text(encoding="utf-8-sig"),
+        raw.decode("utf-8-sig"),
         object_pairs_hook=_unique,
         parse_constant=_reject_constant,
     )
@@ -147,22 +171,56 @@ def markdown(
     return "\n".join(lines)
 
 
-def _replace(path: Path, contents: str) -> None:
+def _stage(directory: Path, contents: str) -> Path:
     data = contents.encode("utf-8")
-    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+    with NamedTemporaryFile(dir=directory, delete=False) as temp:
         staging = Path(temp.name)
         try:
             temp.write(data)
             temp.flush()
             os.fsync(temp.fileno())
-        except Exception:
+        except BaseException:
             temp.close()
             staging.unlink(missing_ok=True)
             raise
+    return staging
+
+
+def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_contents: str) -> None:
+    if len(json_contents.encode("utf-8")) > MAX_BYTES:
+        raise ValueError(
+            f"{json_path.name}: serialized snapshot exceeds maximum size ({MAX_BYTES} bytes)"
+        )
+    for target in (md_path, json_path):
+        if target.is_symlink():
+            raise ValueError(f"refusing to overwrite symlink {target}")
+    md_stage = _stage(md_path.parent, md_contents)
+    json_stage: Path | None = None
+    md_backup: Path | None = None
+    md_replaced = False
     try:
-        staging.replace(path)
+        json_stage = _stage(json_path.parent, json_contents)
+        if md_path.exists():
+            md_backup = _stage(md_path.parent, md_path.read_text(encoding="utf-8"))
+        md_stage.replace(md_path)
+        md_replaced = True
+        json_stage.replace(json_path)
+    except BaseException:
+        if md_replaced:
+            try:
+                if md_backup is not None and md_backup.exists():
+                    md_backup.replace(md_path)
+                else:
+                    md_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     finally:
-        staging.unlink(missing_ok=True)
+        md_stage.unlink(missing_ok=True)
+        if json_stage is not None:
+            json_stage.unlink(missing_ok=True)
+        if md_backup is not None:
+            md_backup.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -176,10 +234,10 @@ def _dir_lock(out_dir: Path) -> Iterator[None]:
             f"lock file {lock_path} is held by another run; wait for it to finish or remove stale lock"
         ) from None
     try:
-        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-    finally:
-        os.close(fd)
-    try:
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
         yield
     finally:
         lock_path.unlink(missing_ok=True)
@@ -207,34 +265,12 @@ def _check_directory_ownership(out_dir: Path, monitor_id: str) -> list[str]:
     return completed_weeks
 
 
-def execute(
-    config: Path,
+def _load_baseline(
     out_dir: Path,
-    *,
-    max_budget_usd: float | None = None,
-    dry_run: bool = False,
-) -> int:
-    for path in (config, out_dir):
-        if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
-            raise ValueError("use local paths for configuration and output")
-    state = initial_state(_read(config))
-    if max_budget_usd is not None:
-        if max_budget_usd < 0:
-            raise ValueError("--max-budget-usd must be >= 0")
-        cap_micros = int(round(max_budget_usd * 1_000_000))
-        state["max_cost_micros"] = min(state["max_cost_micros"], cap_micros) if state["max_cost_micros"] > 0 else cap_micros
-    week = state["week"]
-    week_key = parse_week(week)
-    previous = prior_week(week)
-
-    config_resolved = config.resolve()
-    week_targets = {
-        (out_dir / f"{week}{ext}").resolve()
-        for ext in (".json", ".md", ".partial.json", ".partial.md")
-    }
-    if config_resolved in week_targets:
-        raise ValueError("output would overwrite or remove input")
-
+    state: AeoAuditState,
+    week_key: tuple[int, int],
+    previous: str,
+) -> tuple[str | None, bool]:
     completed_weeks = _check_directory_ownership(out_dir, state["monitor_id"])
     baseline_week: str | None = None
     baseline_gap = False
@@ -251,9 +287,37 @@ def execute(
             state["previous"] = read_baseline(baseline, state["monitor_id"], latest)
             baseline_week = latest
             baseline_gap = True
+    return baseline_week, baseline_gap
 
-    result = run_audit(state)
+
+def execute(
+    config: Path,
+    out_dir: Path,
+    *,
+    max_budget_usd: float | None = None,
+    dry_run: bool = False,
+) -> int:
+    for path in (config, out_dir):
+        _reject_network_path(path)
+    state = initial_state(_read(config))
+    if max_budget_usd is not None:
+        cap_micros = _usd_to_micros_floor(max_budget_usd)
+        state["max_cost_micros"] = min(state["max_cost_micros"], cap_micros)
+    week = state["week"]
+    week_key = parse_week(week)
+    previous = prior_week(week)
+
+    config_resolved = config.resolve()
+    week_targets = {
+        (out_dir / f"{week}{ext}").resolve()
+        for ext in (".json", ".md", ".partial.json", ".partial.md")
+    }
+    if config_resolved in week_targets:
+        raise ValueError("output would overwrite or remove input")
+
     if dry_run:
+        baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
+        result = run_audit(state)
         print(
             f"[dry-run] {week} {result['status']} regressions={len(result['regressions'])} "
             f"cost_micros={result['cost_micros_used']}/{result['max_cost_micros']}"
@@ -263,33 +327,36 @@ def execute(
         if result["pending_approvals"]:
             return 3
         return 5 if result["regressions"] else 0
-    suffix = ".partial" if result["budget_exhausted"] else ""
-    stem = week + suffix
+
+    if out_dir.is_symlink():
+        raise ValueError(f"refusing to use symlink output directory {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = out_dir / f"{stem}.json"
-    md_path = out_dir / f"{stem}.md"
-    if config_resolved in (json_path.resolve(), md_path.resolve()):
-        raise ValueError("output would overwrite input")
-    completed_exists = (out_dir / f"{week}.json").exists()
     with _dir_lock(out_dir):
-        _replace(
-            md_path,
-            markdown(
-                result,
-                baseline_week=baseline_week,
-                baseline_gap=baseline_gap,
-                completed_exists=completed_exists,
-            ),
+        baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
+        result = run_audit(state)
+        suffix = ".partial" if result["budget_exhausted"] else ""
+        stem = week + suffix
+        json_path = out_dir / f"{stem}.json"
+        md_path = out_dir / f"{stem}.md"
+        if config_resolved in (json_path.resolve(), md_path.resolve()):
+            raise ValueError("output would overwrite input")
+        completed_exists = (out_dir / f"{week}.json").exists()
+        md_text = markdown(
+            result,
+            baseline_week=baseline_week,
+            baseline_gap=baseline_gap,
+            completed_exists=completed_exists,
         )
-        _replace(
-            json_path,
+        json_text = (
             json.dumps(
                 digest(result, baseline_week=baseline_week, baseline_gap=baseline_gap),
                 sort_keys=True,
                 indent=2,
+                allow_nan=False,
             )
-            + "\n",
+            + "\n"
         )
+        _publish_pair(md_path, md_text, json_path, json_text)
         if not result["budget_exhausted"]:
             for stale in (out_dir / f"{week}.partial.json", out_dir / f"{week}.partial.md"):
                 if stale.resolve() != config_resolved:
@@ -329,9 +396,9 @@ def main(argv: list[str] | None = None) -> int:
             max_budget_usd=args.max_budget_usd,
             dry_run=args.dry_run,
         )
-    except (OSError, ValueError, RecursionError) as exc:
-        print(f"aeo-cron-run: {exc}", file=sys.stderr)
-        return 2 if isinstance(exc, (ValueError, RecursionError)) else 1
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
+        print(f"geo-seo-cron-run: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, (ValueError, OverflowError, RecursionError)) else 1
 
 
 if __name__ == "__main__":

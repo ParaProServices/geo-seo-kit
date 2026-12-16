@@ -24,31 +24,39 @@ To install the console command in your environment, choose one package variant.
 | Optional graph | `python -m pip install ".[langgraph]"` | Uses a compiled LangGraph state graph with checkpointed interrupts. |
 
 ```text
-aeo-cron-run --config examples/run_config.json --out-dir digests
+geo-seo-cron-run --config examples/run_config.json --out-dir digests
+# Optional fail-closed invocation controls:
+geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run
 ```
+
+(`aeo-cron-run` and `aeo-cron-collect` remain supported as legacy command aliases.)
 
 The [example](examples/run_config.json) is synthetic. Expect `2026-W50 COMPLETED regressions=0`, a 40.00% share of voice, and two files, `digests/2026-W50.md` and `digests/2026-W50.json`. Its URL is a label and is never fetched.
 
-## Where the input comes from (`aeo-cron-collect`)
+## Where the input comes from (`geo-seo-cron-collect`)
 
-Use `aeo-cron-collect` to turn local `aeo-kit` outputs into a validated `run_config.json` without hand-typing page records:
+Use `geo-seo-cron-collect` to turn local `geo-seo` outputs into a validated `run_config.json` without hand-typing page records:
 
 ```sh
-# 1. Capture extractability lint JSON with aeo-kit (from saved HTML or approved URL)
-aeo-kit lint --html-file saved/home.html --url https://example.com/ --json-out lint-home.json
+# 1. Capture extractability lint JSON with geo-seo (from saved HTML or approved URL)
+geo-seo lint --html-file saved/home.html --url https://example.com/ --json-out lint-home.json
 
-# 2. Build run_config.json (optionally reading mentions/total_mentions from aeo-kit tracker state.json)
-aeo-cron-collect \
+# 2. Build run_config.json (optionally reading mentions/total_mentions from geo-seo tracker state.json)
+geo-seo-cron-collect \
   --monitor-id example-site \
   --week 2026-W50 \
   --lint-json lint-home.json \
-  --expected-claims expected_claims.json \
   --tracker-state tracker/state.json \
   --brand example \
+  --max-budget-usd 1.00 \
   --out run_config.json
 
-# 3. Run the weekly monitor
-aeo-cron-run --config run_config.json --out-dir digests/example-site
+# Note: native `geo-seo lint` JSON does not extract structured claims. Only pass
+# `--expected-claims expected_claims.json` when your `--lint-json` input consists of
+# page objects that include a `"claims": {"<key>": "<value>"}` mapping.
+
+# 3. Run the weekly monitor (add --dry-run to evaluate without writing files)
+geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 ```
 
 ## Feed the weekly job
@@ -66,7 +74,7 @@ Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule *
 | `step_cost_micros`, `max_cost_micros` | Nonnegative integer cost per stage and run ceiling in millionths of one budget unit. Both default to zero. These are configured accounting amounts. No provider is billed by the runner. |
 | `proposed_actions` | Optional list of nonempty action labels. Every entry requires review, including unknown labels. Supply no credentials, addresses, or draft bodies. |
 
-Unknown configuration fields and duplicate JSON keys fail validation. Keep secrets and personal data out of URLs, claims, and proposals. Raw pages and expected values are excluded from the digests. The files retain URLs, hashes, finding labels, and pending proposals.
+Unknown configuration fields, duplicate JSON keys, and inputs or serialized JSON snapshots exceeding 8 MiB fail validation (exit 2). Keep secrets and personal data out of URLs, claims, and proposals. Raw pages and expected values are excluded from the digests. The files retain URLs, hashes, finding labels, and pending proposals.
 
 ## Interpret the results
 
