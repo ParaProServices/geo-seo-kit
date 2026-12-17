@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from parapro_aeo import bot_logs, brand_audit, cli, gsc
+from parapro_aeo import bot_logs, brand_audit, cli
 
 
 class BrandAuditTests(unittest.TestCase):
@@ -126,7 +126,8 @@ class BrandAuditTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertEqual(json.loads(score_json.read_text("utf-8"))["drift_findings"], [])
             self.assertIn("# Brand Audit Consensus Report", score_md.read_text("utf-8"))
-            self.assertTrue(list(csv.DictReader(score_csv.open(encoding="utf-8"))))
+            with score_csv.open(encoding="utf-8") as fh:
+                self.assertTrue(list(csv.DictReader(fh)))
 
 
 class GscToolsTests(unittest.TestCase):
@@ -240,7 +241,8 @@ class BotLogsTests(unittest.TestCase):
             )
             self.assertEqual(rc, 1)
             self.assertIn("Silent Block Alerts", out_md.read_text("utf-8"))
-            self.assertTrue(list(csv.DictReader(out_csv.open(encoding="utf-8"))))
+            with out_csv.open(encoding="utf-8") as fh:
+                self.assertTrue(list(csv.DictReader(fh)))
 
     def test_emerging_ai_crawlers_detected_without_collision(self):
         crawlers = [
@@ -411,6 +413,127 @@ class BotLogsTests(unittest.TestCase):
         self.assertIn("explicit_markdown_requests", csv_rows[0])
         self.assertIn("explicit_markdown_rate_pct", csv_rows[0])
         self.assertIn("wildcard_accept_requests", csv_rows[0])
+
+    def test_backward_compat_omits_sitemap_coverage_when_not_passed(self):
+        lines = [
+            json.dumps({"path": "/pricing", "status": 200, "user_agent": "OAI-SearchBot/1.0"}),
+        ]
+        report = bot_logs.analyze_bot_logs(lines)
+        self.assertNotIn("sitemap_coverage", report)
+        md_text = bot_logs.render_bot_logs_markdown(report)
+        self.assertNotIn("## Sitemap AI Bot Coverage", md_text)
+
+    def test_load_sitemap_urls_and_coverage_diff_2xx_vs_error_only_vs_unread(self):
+        sitemap_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+          <url><loc>https://atlaslegal.invalid/</loc></url>
+          <url><loc>https://atlaslegal.invalid/pricing/</loc></url>
+          <url><loc>https://atlaslegal.invalid/pricing?utm_source=dup</loc></url>
+          <url><loc>https://atlaslegal.invalid/guides/oklahoma-commutation</loc></url>
+          <url><loc>https://atlaslegal.invalid/private-beta</loc></url>
+          <url><loc>https://atlaslegal.invalid/unread-page/</loc></url>
+        </urlset>
+        """
+        urls = bot_logs.load_sitemap_urls(sitemap_xml)
+        self.assertEqual(
+            urls,
+            [
+                "https://atlaslegal.invalid/",
+                "https://atlaslegal.invalid/pricing/",
+                "https://atlaslegal.invalid/guides/oklahoma-commutation",
+                "https://atlaslegal.invalid/private-beta",
+                "https://atlaslegal.invalid/unread-page/",
+            ],
+        )
+        self.assertEqual(
+            bot_logs.load_sitemap_urls(sitemap_xml, normalize_paths=True),
+            ["/", "/pricing", "/guides/oklahoma-commutation", "/private-beta", "/unread-page"],
+        )
+
+        # Reject DOCTYPE/ENTITY XML injection
+        with self.assertRaises(ValueError):
+            bot_logs.load_sitemap_urls('<!DOCTYPE foo><urlset><url><loc>https://atlaslegal.invalid/</loc></url></urlset>')
+        with self.assertRaises(ValueError):
+            bot_logs.load_sitemap_urls("<sitemapindex><sitemap><loc>https://atlaslegal.invalid/s1.xml</loc></sitemap></sitemapindex>")
+
+        log_lines = [
+            # Root crawled with 200 by OAI-SearchBot and PerplexityBot
+            json.dumps({"path": "/", "status": 200, "user_agent": "OAI-SearchBot/1.0"}),
+            json.dumps({"path": "/?ref=ai", "status": 200, "user_agent": "PerplexityBot/1.0"}),
+            # /pricing crawled without trailing slash & with query -> matches /pricing/
+            json.dumps({"path": "/pricing?utm_source=chatgpt", "status": 200, "user_agent": "OAI-SearchBot/1.0"}),
+            # /guides/oklahoma-commutation got 403 then 200 -> counts as crawled (NOT error-only!)
+            json.dumps({"path": "/guides/oklahoma-commutation/", "status": 403, "user_agent": "Claude-SearchBot/1.0"}),
+            json.dumps({"path": "/guides/oklahoma-commutation", "status": 200, "user_agent": "Claude-SearchBot/1.0"}),
+            # /private-beta ONLY got 403 and 500 -> error_only_by_ai_bots (NOT unread, NOT crawled 2xx!)
+            json.dumps({"path": "/private-beta", "status": 403, "user_agent": "OAI-SearchBot/1.0"}),
+            json.dumps({"path": "/private-beta/", "status": 500, "user_agent": "PerplexityBot/1.0"}),
+            # Human browser hitting /unread-page/ must NOT count as an AI bot hit
+            json.dumps({"path": "/unread-page/", "status": 200, "user_agent": "Mozilla/5.0 Chrome/126.0"}),
+        ]
+
+        report = bot_logs.analyze_bot_logs(log_lines, sitemap_urls=urls)
+        cov = report["sitemap_coverage"]
+        self.assertEqual(cov["sitemap_total_urls"], 5)
+        self.assertEqual(cov["crawled_by_any_ai_bot_count"], 3)
+        self.assertEqual(cov["coverage_pct"], 60.0)
+        self.assertEqual(cov["unread_by_ai_bots"], ["https://atlaslegal.invalid/unread-page/"])
+        self.assertEqual(cov["error_only_by_ai_bots"], ["https://atlaslegal.invalid/private-beta"])
+
+        per_bot = {row["bot"]: row for row in cov["per_bot_coverage"]}
+        self.assertEqual(per_bot["OAI-SearchBot"]["crawled_urls"], 2)
+        self.assertEqual(per_bot["OAI-SearchBot"]["attempted_urls"], 3)
+        self.assertEqual(per_bot["OAI-SearchBot"]["error_only_urls"], 1)
+        self.assertEqual(per_bot["OAI-SearchBot"]["coverage_pct"], 40.0)
+        self.assertEqual(per_bot["PerplexityBot"]["crawled_urls"], 1)
+        self.assertEqual(per_bot["PerplexityBot"]["error_only_urls"], 1)
+        self.assertEqual(per_bot["PerplexityBot"]["coverage_pct"], 20.0)
+        self.assertEqual(per_bot["Claude-SearchBot"]["crawled_urls"], 1)
+        self.assertEqual(per_bot["Claude-SearchBot"]["error_only_urls"], 0)
+
+        md_text = bot_logs.render_bot_logs_markdown(report)
+        self.assertIn("## Sitemap AI Bot Coverage", md_text)
+        self.assertIn("### Unread by AI Bots", md_text)
+        self.assertIn("https://atlaslegal.invalid/unread-page/", md_text)
+        self.assertIn("### Error-Only by AI Bots", md_text)
+        self.assertIn("https://atlaslegal.invalid/private-beta", md_text)
+
+        # CLI --sitemap path integration
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sm_file = root / "sitemap.xml"
+            sm_file.write_text(sitemap_xml, encoding="utf-8")
+            log_file = root / "access.jsonl"
+            log_file.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+            out_json = root / "report.json"
+            out_md = root / "report.md"
+            rc = cli.main(
+                [
+                    "bot-logs",
+                    str(log_file),
+                    "--sitemap",
+                    str(sm_file),
+                    "--json-out",
+                    str(out_json),
+                    "--md-out",
+                    str(out_md),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            loaded = json.loads(out_json.read_text("utf-8"))
+            self.assertEqual(loaded["sitemap_coverage"]["coverage_pct"], 60.0)
+            self.assertIn("## Sitemap AI Bot Coverage", out_md.read_text("utf-8"))
+
+    def test_malformed_ipv6_and_port_urls_and_accept_q0_parity(self):
+        self.assertEqual(bot_logs.classify_accept_header("text/markdown;q=0"), "other")
+        lines = [
+            json.dumps({"path": "https://example.com:99999/a", "status": 200, "user_agent": "GPTBot/1.0"}),
+            json.dumps({"path": "https://example.com:abc/a", "status": 200, "user_agent": "GPTBot/1.0"}),
+            json.dumps({"path": "http://[::1/bad", "status": 200, "user_agent": "GPTBot/1.0"}),
+        ]
+        report = bot_logs.analyze_bot_logs(lines, sitemap_urls=["http://[::1/bad", "https://example.com:99999/a"])
+        self.assertEqual(report["parsed_lines"], 3)
+        self.assertEqual(report["ai_search_bot_hits"], 3)
 
 
 if __name__ == "__main__":

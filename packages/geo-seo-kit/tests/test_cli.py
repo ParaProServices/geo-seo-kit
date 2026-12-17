@@ -52,7 +52,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
         help_text = self.invoke("--help")
-        for name in ("lint", "claims", "tracker", "sov", "accuracy", "freshness", "freshness-integrity", "gsc-delta", "md-parity", "schema-audit", "fanout", "examples"):
+        for name in (
+            "lint",
+            "claims",
+            "tracker",
+            "sov",
+            "accuracy",
+            "freshness",
+            "freshness-integrity",
+            "gsc-delta",
+            "md-parity",
+            "schema-audit",
+            "fanout",
+            "claim-trace",
+            "dead-cited-urls",
+            "profiles",
+            "examples",
+        ):
             self.assertIn(name, help_text)
             self.assertIn("usage:", self.invoke(name, "--help"))
         for script, target in project["scripts"].items():
@@ -330,6 +346,236 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn(":2", res.stderr)
         self.assertIn("--html-file", res.stderr)
+
+    def test_ai_search_v040_cli_commands(self):
+        # Verify subcommand --help text for all new commands and options.
+        self.assertIn("compare-surfaces", self.invoke("brand-audit", "--help"))
+        self.assertIn("usage:", self.invoke("brand-audit", "compare-surfaces", "--help"))
+        self.assertIn("--sitemap", self.invoke("bot-logs", "--help"))
+        self.assertIn("--facts", self.invoke("claim-trace", "--help"))
+        self.assertIn("--crawl-pages", self.invoke("dead-cited-urls", "--help"))
+        self.assertIn("--profiles", self.invoke("profiles", "--help"))
+
+        # 1. claim-trace end-to-end offline invocation
+        facts_path = self.cwd / "brand_facts.json"
+        facts_path.write_text(
+            json.dumps(
+                {
+                    "brand": "Atlas",
+                    "domain": "atlas.invalid",
+                    "disambiguations": {"not_a_law_firm": True},
+                    "price_patterns": {"expected_prices": ["$299"]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        answers_path = self.cwd / "answers.json"
+        answers_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "What is Atlas?",
+                        "answer": "Atlas is a law firm charging $999.",
+                        "cited_urls": ["https://dir.invalid/atlas"],
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        pages_path = self.cwd / "pages.json"
+        pages_path.write_text(
+            json.dumps(
+                {
+                    "https://dir.invalid/atlas": "<html><body><p>Atlas is a law firm priced at $999.</p></body></html>"
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.invoke(
+            "claim-trace",
+            answers_path,
+            "--facts",
+            facts_path,
+            "--pages",
+            pages_path,
+            "--json-out",
+            "trace.json",
+            "--md-out",
+            "trace.md",
+        )
+        trace_out = json.loads((self.cwd / "trace.json").read_text("utf-8"))
+        self.assertEqual(trace_out["wrong_claim_count"], 2)
+        self.assertEqual(trace_out["traced_claims"], 2)
+        self.assertEqual(trace_out["claim_sources"][0]["url"], "https://dir.invalid/atlas")
+        self.assertTrue((self.cwd / "trace.md").read_text("utf-8").startswith("# "))
+
+        # 2. dead-cited-urls end-to-end offline invocation
+        sources_path = self.cwd / "sources.json"
+        sources_path.write_text(
+            json.dumps(
+                {
+                    "answers": [
+                        {
+                            "engine": "chatgpt",
+                            "prompt": "Atlas guide",
+                            "cited_urls": [
+                                "https://atlas.invalid/guide",
+                                "https://atlas.invalid/deleted",
+                            ],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        crawl_path = self.cwd / "crawl.json"
+        crawl_path.write_text(
+            json.dumps(
+                [
+                    {"url": "https://atlas.invalid/guide", "status_code": 200},
+                    {"url": "https://atlas.invalid/deleted", "status_code": 404},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        dead_out = json.loads(
+            self.invoke(
+                "dead-cited-urls",
+                "--sources",
+                sources_path,
+                "--domain",
+                "atlas.invalid",
+                "--crawl-pages",
+                crawl_path,
+                "--fail-on-issue",
+                rc=1,
+            )
+        )
+        self.assertFalse(dead_out["ok"])
+        self.assertEqual(dead_out["dead_count"], 1)
+        self.assertEqual(dead_out["findings"][0]["code"], "cited_url_dead")
+
+        # 3. profiles end-to-end offline invocation
+        entity_path = self.cwd / "entity.json"
+        entity_path.write_text(
+            json.dumps(
+                {
+                    "brand": "Atlas",
+                    "domain": "atlas.invalid",
+                    "canonical_description": "Atlas is a software publisher, not a law firm.",
+                    "required_terms": ["not a law firm"],
+                    "forbidden_terms": ["law firm"],
+                    "namesake_confusion_terms": ["Atlas Moving Co"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        profiles_path = self.cwd / "profiles.json"
+        profiles_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "platform": "GitHub",
+                        "url": "https://github.com/atlas",
+                        "description": "Atlas is a software publisher, not a law firm. https://atlas.invalid",
+                    },
+                    {
+                        "platform": "OldDir",
+                        "url": "https://olddir.invalid/atlas",
+                        "description": "Atlas Moving Co provides local freight.",
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        prof_out = json.loads(
+            self.invoke(
+                "profiles",
+                "--entity",
+                entity_path,
+                "--profiles",
+                profiles_path,
+                "--fail-on-drift",
+                rc=1,
+            )
+        )
+        self.assertFalse(prof_out["ok"])
+        self.assertEqual(prof_out["summary"]["consistent_count"], 1)
+        self.assertEqual(prof_out["summary"]["confused_count"], 1)
+
+        # 4. brand-audit compare-surfaces end-to-end offline invocation
+        api_snap = self.cwd / "api.json"
+        app_snap = self.cwd / "app.json"
+        api_snap.write_text(
+            json.dumps(
+                {
+                    "brand": "Atlas",
+                    "answers": [
+                        {
+                            "engine": "openai",
+                            "prompt": "Best trail guide tool?",
+                            "answer": "We recommend Atlas for trail guides.",
+                            "cited_urls": ["https://atlas.invalid/guide"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        app_snap.write_text(
+            json.dumps(
+                {
+                    "brand": "Atlas",
+                    "answers": [
+                        {
+                            "engine": "chatgpt_app",
+                            "prompt": "Best trail guide tool?",
+                            "answer": "We recommend RivalTool for trail guides.",
+                            "cited_urls": ["https://rival.invalid/guide"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        cmp_out = json.loads(
+            self.invoke(
+                "brand-audit",
+                "compare-surfaces",
+                api_snap,
+                app_snap,
+                "--competitor",
+                "RivalTool",
+            )
+        )
+        self.assertEqual(cmp_out["matched_prompts"], 1)
+        self.assertEqual(len(cmp_out["api_only_wins"]), 1)
+        self.assertEqual(cmp_out["brand_mention_agreement_pct"], 0.0)
+
+        # 5. bot-logs --sitemap end-to-end offline invocation
+        log_path = self.cwd / "access.log"
+        log_path.write_text(
+            '192.0.2.1 - - [16/Dec/2026:10:00:00 +0000] "GET /guide HTTP/1.1" 200 1234 "-" "OAI-SearchBot/1.0"\n'
+            '192.0.2.2 - - [16/Dec/2026:10:00:01 +0000] "GET /pricing HTTP/1.1" 500 100 "-" "PerplexityBot/1.0"\n',
+            encoding="utf-8",
+        )
+        sitemap_path = self.cwd / "sitemap.xml"
+        sitemap_path.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>https://atlas.invalid/guide</loc></url>"
+            "<url><loc>https://atlas.invalid/pricing</loc></url>"
+            "<url><loc>https://atlas.invalid/unread</loc></url>"
+            "</urlset>",
+            encoding="utf-8",
+        )
+        bot_out = json.loads(self.invoke("bot-logs", log_path, "--sitemap", sitemap_path))
+        cov = bot_out["sitemap_coverage"]
+        self.assertEqual(cov["sitemap_total_urls"], 3)
+        self.assertEqual(cov["crawled_by_any_ai_bot_count"], 1)
+        self.assertEqual(cov["unread_by_ai_bots"], ["https://atlas.invalid/unread"])
+        self.assertEqual(cov["error_only_by_ai_bots"], ["https://atlas.invalid/pricing"])
 
     def test_wheel_matches_source_if_built(self):
         # K4: built wheel must byte-match src/parapro_aeo/* and ship licenses & examples

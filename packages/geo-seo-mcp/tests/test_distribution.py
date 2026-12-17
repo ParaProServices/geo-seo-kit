@@ -57,7 +57,8 @@ class Distribution(unittest.TestCase):
             self.assertEqual(config["args"], [])
             self.assertEqual(config.get("type", "stdio"), "stdio")
         security_text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        self.assertIn("Thirteen tools analyze input in memory.", security_text)
+        self.assertIn("Twenty tools analyze input in memory.", security_text)
+        self.assertNotIn("Thirteen tools analyze input in memory.", security_text)
         self.assertNotIn("Three tools analyze input in memory.", security_text)
 
     def test_tool_examples(self):

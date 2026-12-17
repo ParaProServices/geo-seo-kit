@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Sixteen read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, server-log AI crawler blocks, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Fourteen tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Twenty-two read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries and core-update click deltas, QRG Section 9.4 freshness integrity, server-log AI crawler blocks and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Twenty tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 16 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 22 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that sixteen tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-two tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -172,7 +172,7 @@ HTML uses extracted visible text. Text, JSON and XML use decoded text. Both norm
 }
 ```
 
-Scores multi-run stateless LLM answers offline for mention rate, direct brand-link rate, cross-run consensus stability, boilerplate overlap, pricing drift, forbidden claims, and third-party cited URLs carrying drift.
+Scores multi-run stateless LLM answers offline for mention, recommendation, and first-pick rates, unbranded vs branded prompt separation (`unbranded_summary`, `branded_summary`), uncontested `open_questions`, direct brand-link rate, cross-run consensus stability, boilerplate overlap, optional `brand_facts` ground-truth checking (`wrong_claims`), pricing drift, forbidden claims, and third-party cited URLs carrying drift.
 
 ### `aeo_mine_gsc_queries` · offline
 
@@ -197,7 +197,7 @@ Applies the conversational (`^(\S+\s){6,}\S+$`) and question-prefix (`^(who|what
 }
 ```
 
-Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Googlebot`, `Bingbot`, `GrokAgent`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs with optional `asn`/`ip`/`bot_score`/`cf_bot_category` telemetry, and break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler.
+Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Googlebot`, `Bingbot`, `GrokAgent`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs with optional `asn`/`ip`/`bot_score`/`cf_bot_category` telemetry, break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler, and optionally compute `sitemap_coverage` when `sitemap_urls` or `sitemap_xml` is supplied.
 
 ### `aeo_attribute_ai_traffic` · offline
 
@@ -408,6 +408,92 @@ Audits Google Search Quality Rater Guidelines Section 9.4 (Dec 10, 2026) freshne
 ```
 
 Classifies Google Search Console Compare Pages exports (normalized JSON rows or raw Compare CSV text) offline into `POSITION`, `DEMAND`, `CTR_AIO`, `GAIN`, `FLAT`, or `MIXED` click-delta buckets, overlays the built-in verified Google Search Status Dashboard rollout timeline (Nov 2026 Core, Dec 2026 Core, Dec 2026 Spam, Jan 2027 Core preannounced), warns when `baseline_end` falls inside an active rollout window, and returns top losing pages plus top 3 recommended actions.
+
+### `aeo_trace_wrong_claims` · offline
+
+```json
+{
+  "brand_facts": {
+    "brand": "Example",
+    "domain": "example.invalid",
+    "disambiguations": {"not_a_law_firm": true},
+    "price_patterns": {"expected_prices": ["$299"]}
+  },
+  "answers": [
+    {
+      "engine": "perplexity",
+      "prompt": "What is Example?",
+      "answer": "Example is a law firm priced at $999.",
+      "cited_urls": ["https://dir.invalid/example"]
+    }
+  ],
+  "cited_pages": {
+    "https://dir.invalid/example": "<p>Example is a law firm charging $999.</p>"
+  }
+}
+```
+
+Checks answers against canonical `brand_facts` (or takes pre-computed `wrong_claims`) and traces each observed wrong claim back to the offline `cited_pages` that seeded it, ranking claim sources with matched excerpts and recommended correction actions.
+
+### `aeo_compare_surfaces` · offline
+
+```json
+{
+  "brand": "Example",
+  "competitors": ["Rival"],
+  "api_snapshot": {
+    "answers": [
+      {"prompt": "Best document tool?", "answer": "We recommend Example.", "cited_urls": ["https://example.invalid/guide"]}
+    ]
+  },
+  "app_snapshot": {
+    "answers": [
+      {"prompt": "Best document tool?", "answer": "We recommend Rival.", "cited_urls": ["https://rival.invalid/guide"]}
+    ]
+  }
+}
+```
+
+Compares automated API snapshots against signed-in consumer-app or fan-out snapshots offline on matching prompts, reporting mention/recommendation agreement, brand and citation Jaccard overlap, API-only wins, app-only wins, and divergent prompts.
+
+### `aeo_audit_dead_cited_urls` · offline
+
+```json
+{
+  "domains": ["example.invalid"],
+  "cited_urls": ["https://example.invalid/guide", "https://example.invalid/old"],
+  "crawl_pages": [
+    {"url": "https://example.invalid/guide", "status_code": 200},
+    {"url": "https://example.invalid/old", "status_code": 404}
+  ]
+}
+```
+
+Audits AI-cited URLs offline against `crawl_pages` for `cited_url_dead` (404/410/5xx/errors), `cited_url_blocked_or_auth` (401/403/429), `cited_url_noindex`, `cited_url_robots_disallowed`, `cited_url_canonical_mismatch`, and `cited_url_redirect_chain`.
+
+### `aeo_audit_entity_profiles` · offline
+
+```json
+{
+  "canonical_entity": {
+    "brand": "Example",
+    "domain": "example.invalid",
+    "canonical_description": "Example is a software publisher, not a law firm.",
+    "required_terms": ["not a law firm"],
+    "forbidden_terms": ["law firm"],
+    "namesake_confusion_terms": ["Example Moving Co"]
+  },
+  "profiles": [
+    {
+      "platform": "GitHub",
+      "url": "https://github.com/example",
+      "description": "Example is a software publisher, not a law firm. https://example.invalid"
+    }
+  ]
+}
+```
+
+Audits cross-directory entity profiles offline against canonical brand specifications for consistency (`CONSISTENT` / `DRIFT` / `CONFUSED` / `UNREACHABLE`), preserving required-term span protection (so `"not a law firm"` does not trigger forbidden `"law firm"`), and outputs paste-ready canonical copy.
 
 ## Protocol and tests
 

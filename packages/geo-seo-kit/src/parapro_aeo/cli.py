@@ -14,6 +14,8 @@ from . import (
     bot_logs,
     brand_audit,
     ci_gate,
+    cited_urls,
+    claim_trace,
     claims,
     cwv,
     fanout,
@@ -27,6 +29,7 @@ from . import (
     md_parity,
     nextjs_scaffold,
     prioritize,
+    profiles_audit,
     schema_audit,
     sov,
     tracker,
@@ -136,6 +139,18 @@ COMMANDS = {
     "gsc-delta": (
         gsc_delta,
         "Classify GSC Compare Pages click deltas (POSITION/DEMAND/CTR_AIO/GAIN/FLAT/MIXED) with Google rollout overlay",
+    ),
+    "claim-trace": (
+        claim_trace,
+        "Check answers against canonical brand facts and trace wrong claims to cited pages",
+    ),
+    "dead-cited-urls": (
+        cited_urls,
+        "Audit AI-cited URLs on your domain for 404/410/5xx, 403/429 blocks, noindex, and canonical mismatches",
+    ),
+    "profiles": (
+        profiles_audit,
+        "Audit cross-directory entity descriptions for consistency, drift, and namesake confusion",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

@@ -5,6 +5,12 @@ import math
 import re
 
 from . import network
+from .ai_search_upgrades import (
+    audit_dead_cited_urls_mcp,
+    audit_entity_profiles_mcp,
+    compare_surfaces_mcp,
+    trace_wrong_claims_mcp,
+)
 from .analysis import Page, audit_llm_accuracy, check_brand_claims, lint_html, normalize
 from .audits import (
     analyze_bot_logs,
@@ -171,7 +177,7 @@ TOOLS = {
         check_source_freshness,
     ),
     "aeo_score_brand_audit": (
-        "Score multi-run LLM brand answers offline for mention/link consensus, pricing drift, and offending cited URLs.",
+        "Score multi-run LLM brand answers offline for mention/recommendation/first-pick consensus, unbranded vs branded separation, open questions, pricing/fact drift, and offending cited URLs.",
         obj(
             {
                 "brand": string(200),
@@ -183,6 +189,7 @@ TOOLS = {
                                 "engine": string(100),
                                 "answer": {"type": "string", "maxLength": 100_000},
                                 "cited_urls": array(URL, max_items=100),
+                                "branded": {"type": "boolean"},
                             },
                             "prompt",
                         ),
@@ -194,6 +201,17 @@ TOOLS = {
                 "canonical_boilerplate": string(1000),
                 "expected_prices": array(string(64)),
                 "forbidden_claims": TERMS,
+                "competitors": array(
+                    {
+                        "anyOf": [
+                            string(200),
+                            {"type": "object", "minProperties": 1},
+                        ]
+                    },
+                    max_items=64,
+                ),
+                "brand_aliases": array(string(200), max_items=64),
+                "brand_facts": {"type": "object", "minProperties": 1},
             },
             "brand",
             "answers",
@@ -226,10 +244,12 @@ TOOLS = {
         mine_gsc_queries,
     ),
     "aeo_analyze_bot_logs": (
-        "Analyze Combined or JSONL server logs offline for AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, Cloudflare AI categories, and explicit Accept: text/markdown vs */* wildcard breakdown.",
+        "Analyze Combined or JSONL server logs offline for AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, Cloudflare AI categories, explicit Accept: text/markdown vs */* wildcard breakdown, and optional sitemap AI bot coverage diff.",
         obj(
             {
                 "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=5000), "minItems": 1},
+                "sitemap_urls": array(string(2048), max_items=5000),
+                "sitemap_xml": string(),
             },
             "lines",
         ),
@@ -582,6 +602,161 @@ TOOLS = {
             "minProperties": 1,
         },
         classify_gsc_delta,
+    ),
+    "aeo_trace_wrong_claims": (
+        "Check LLM answers against canonical brand_facts and trace observed wrong claims back to the offline cited_pages that seeded them.",
+        obj(
+            {
+                "brand_facts": {"type": "object", "minProperties": 1},
+                "answers": {
+                    **array(
+                        obj(
+                            {
+                                "prompt": string(1000),
+                                "engine": string(100),
+                                "answer": {"type": "string", "maxLength": 100_000},
+                                "cited_urls": array(string(4096), max_items=100),
+                                "branded": {"type": "boolean"},
+                            },
+                            "prompt",
+                        ),
+                        max_items=250,
+                    ),
+                    "minItems": 1,
+                },
+                "wrong_claims": {
+                    **array({"type": "object", "minProperties": 1}, max_items=500),
+                    "minItems": 1,
+                },
+                "cited_pages": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object", "minProperties": 1}, max_items=200), "minItems": 1},
+                    ]
+                },
+            },
+            "brand_facts",
+        ),
+        trace_wrong_claims_mcp,
+    ),
+    "aeo_compare_surfaces": (
+        "Compare automated API brand-audit snapshots against signed-in consumer-app or fanout snapshots offline on matching prompts.",
+        obj(
+            {
+                "api_snapshot": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object", "minProperties": 1}, max_items=500), "minItems": 1},
+                    ]
+                },
+                "app_snapshot": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object", "minProperties": 1}, max_items=500), "minItems": 1},
+                    ]
+                },
+                "brand": string(200),
+                "brand_hosts": array(string(255), max_items=64),
+                "brand_aliases": array(string(200), max_items=64),
+                "competitors": array(
+                    {
+                        "anyOf": [
+                            string(200),
+                            {"type": "object", "minProperties": 1},
+                        ]
+                    },
+                    max_items=64,
+                ),
+            },
+            "api_snapshot",
+            "app_snapshot",
+        ),
+        compare_surfaces_mcp,
+    ),
+    "aeo_audit_dead_cited_urls": (
+        "Audit AI-cited URLs offline against crawl_pages for 404/410/5xx dead links, 401/403/429 blocks, noindex directives, robots.txt blocks, canonical mismatches, and redirect chains.",
+        obj(
+            {
+                "cited_urls": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {
+                            **array(
+                                {
+                                    "anyOf": [
+                                        string(4096),
+                                        {"type": "object", "minProperties": 1},
+                                    ]
+                                },
+                                max_items=500,
+                            ),
+                            "minItems": 1,
+                        },
+                    ]
+                },
+                "crawl_pages": {
+                    "anyOf": [
+                        {"type": "object", "minProperties": 1},
+                        {**array({"type": "object", "minProperties": 1}, max_items=500), "minItems": 1},
+                    ]
+                },
+                "domains": array(string(255), max_items=64),
+            },
+            "cited_urls",
+            "crawl_pages",
+        ),
+        audit_dead_cited_urls_mcp,
+    ),
+    "aeo_audit_entity_profiles": (
+        "Audit external directory and social entity profiles offline against canonical brand specifications for consistency, drift, forbidden terms, and namesake confusion.",
+        obj(
+            {
+                "canonical_entity": obj(
+                    {
+                        "brand": string(200),
+                        "domain": string(255),
+                        "canonical_description": string(2000),
+                        "required_terms": array(string(200), max_items=64),
+                        "forbidden_terms": array(string(200), max_items=64),
+                        "namesake_confusion_terms": array(string(200), max_items=64),
+                        "identifiers": {
+                            "anyOf": [
+                                {"type": "object", "minProperties": 1},
+                                array(string(200), max_items=64),
+                            ]
+                        },
+                    },
+                    "brand",
+                ),
+                "profiles": {
+                    **array(
+                        {
+                            **obj(
+                                {
+                                    "platform": string(100),
+                                    "url": string(2048),
+                                    "title": {"type": "string", "maxLength": 2000},
+                                    "description": {"type": "string", "maxLength": 10_000},
+                                    "text": {"type": "string", "maxLength": 200_000},
+                                    "html": {"type": "string", "maxLength": 500_000},
+                                    "website": {"type": "string", "maxLength": 2048},
+                                    "links": array(string(2048), max_items=200),
+                                    "status_code": {"type": ["integer", "null"], "minimum": 0, "maximum": 599},
+                                    "error": {"type": ["string", "null"], "maxLength": 1000},
+                                    "reachable": {"type": "boolean"},
+                                }
+                            ),
+                            "minProperties": 1,
+                        },
+                        max_items=100,
+                    ),
+                    "minItems": 1,
+                },
+            },
+            "canonical_entity",
+            "profiles",
+        ),
+        audit_entity_profiles_mcp,
     ),
 }
 

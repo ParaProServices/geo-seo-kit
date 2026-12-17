@@ -3,8 +3,17 @@
 import json
 import math
 import re
+import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict, deque
 from urllib.parse import urljoin, urlparse, urlsplit
+
+from .ai_search_upgrades import (
+    check_ground_truth_facts,
+    classify_branded_sentiment,
+    extract_entity_signals,
+    find_claim_match,
+    is_branded_prompt,
+)
 
 LONG_CONVERSATIONAL_REGEX = r"^\S+(?:\s+\S+){6,}$"
 QUESTION_PREFIX_REGEX = r"^(who|what|when|where|why|how|which|can|should|does|is|are)\b"
@@ -12,7 +21,7 @@ QUESTION_PREFIX_REGEX = r"^(who|what|when|where|why|how|which|can|should|does|is
 _LONG_RE = re.compile(LONG_CONVERSATIONAL_REGEX)
 _QUESTION_RE = re.compile(QUESTION_PREFIX_REGEX, re.IGNORECASE)
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
-_PRICE_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d{1,2})?")
+_PRICE_RE = re.compile(r"\$\s?\d(?:[\d,]*\d)?(?:\.\d{1,2})?")
 
 BOT_PATTERNS = (
     ("OAI-SearchBot", "openai_search", re.compile(r"OAI-SearchBot", re.I)),
@@ -110,6 +119,200 @@ def _mention_pattern(brand):
     return re.compile(r"(?<!\w)" + re.escape(brand.strip().casefold()) + r"(?!\w)")
 
 
+def _build_unbranded_summary(records):
+    total = len(records)
+    prompt_count = len({r["prompt"] for r in records})
+    if total == 0:
+        return {
+            "prompt_count": 0,
+            "runs": 0,
+            "visibility_pct": 0.0,
+            "mention_rate_pct": 0.0,
+            "recommended_pct": 0.0,
+            "first_pick_pct": 0.0,
+            "direct_link_pct": 0.0,
+            "share_of_voice_pct": 0.0,
+            "recommended_share_of_voice_pct": 0.0,
+            "by_engine": [],
+            "competitor_breakdown": [],
+        }
+
+    vis_hits = sum(1 for r in records if r["strict_mentioned"])
+    rec_hits = sum(1 for r in records if r["recommended"])
+    fp_hits = sum(1 for r in records if r["first_pick"])
+    link_hits = sum(1 for r in records if r["linked"])
+
+    total_entity_mentions = 0
+    target_entity_mentions = 0
+    total_entity_recs = 0
+    target_entity_recs = 0
+
+    ent_agg = {}
+    for r in records:
+        for sig in r["entity_signals"]:
+            key = sig["name"]
+            if key not in ent_agg:
+                ent_agg[key] = {
+                    "name": sig["name"],
+                    "domain": sig["domain"],
+                    "is_target": sig["is_target"],
+                    "mention_runs": 0,
+                    "recommended_runs": 0,
+                    "first_pick_runs": 0,
+                    "positions": [],
+                }
+            if sig["mentioned"]:
+                ent_agg[key]["mention_runs"] += 1
+                total_entity_mentions += 1
+                if sig["is_target"]:
+                    target_entity_mentions += 1
+                if sig["position"] is not None:
+                    ent_agg[key]["positions"].append(sig["position"])
+            if sig["recommended"]:
+                ent_agg[key]["recommended_runs"] += 1
+                total_entity_recs += 1
+                if sig["is_target"]:
+                    target_entity_recs += 1
+            if sig["first_pick"]:
+                ent_agg[key]["first_pick_runs"] += 1
+
+    sov_pct = round(100.0 * target_entity_mentions / total_entity_mentions, 1) if total_entity_mentions else 0.0
+    rec_sov_pct = round(100.0 * target_entity_recs / total_entity_recs, 1) if total_entity_recs else 0.0
+
+    by_eng = defaultdict(list)
+    for r in records:
+        by_eng[r["engine"]].append(r)
+
+    by_engine = []
+    for eng in sorted(by_eng):
+        er = by_eng[eng]
+        et = len(er)
+        e_vis = round(100.0 * sum(1 for r in er if r["strict_mentioned"]) / et, 1)
+        e_rec = round(100.0 * sum(1 for r in er if r["recommended"]) / et, 1)
+        e_fp = round(100.0 * sum(1 for r in er if r["first_pick"]) / et, 1)
+        e_link = round(100.0 * sum(1 for r in er if r["linked"]) / et, 1)
+        e_tot_m = sum(1 for r in er for s in r["entity_signals"] if s["mentioned"])
+        e_tgt_m = sum(1 for r in er for s in r["entity_signals"] if s["mentioned"] and s["is_target"])
+        e_sov = round(100.0 * e_tgt_m / e_tot_m, 1) if e_tot_m else 0.0
+        by_engine.append(
+            {
+                "engine": eng,
+                "runs": et,
+                "visibility_pct": e_vis,
+                "recommended_pct": e_rec,
+                "first_pick_pct": e_fp,
+                "direct_link_pct": e_link,
+                "share_of_voice_pct": e_sov,
+            }
+        )
+
+    competitor_breakdown = []
+    for info in sorted(
+        ent_agg.values(),
+        key=lambda x: (-x["recommended_runs"], -x["mention_runs"], not x["is_target"], x["name"].casefold()),
+    ):
+        pos_list = info["positions"]
+        competitor_breakdown.append(
+            {
+                "name": info["name"],
+                "domain": info["domain"],
+                "is_target": info["is_target"],
+                "mention_runs": info["mention_runs"],
+                "mention_rate_pct": round(100.0 * info["mention_runs"] / total, 1),
+                "recommended_runs": info["recommended_runs"],
+                "recommended_rate_pct": round(100.0 * info["recommended_runs"] / total, 1),
+                "first_pick_runs": info["first_pick_runs"],
+                "first_pick_rate_pct": round(100.0 * info["first_pick_runs"] / total, 1),
+                "avg_position": round(sum(pos_list) / len(pos_list), 2) if pos_list else None,
+                "share_of_voice_pct": (
+                    round(100.0 * info["mention_runs"] / total_entity_mentions, 1)
+                    if total_entity_mentions
+                    else 0.0
+                ),
+            }
+        )
+
+    vis_pct = round(100.0 * vis_hits / total, 1)
+    return {
+        "prompt_count": prompt_count,
+        "runs": total,
+        "visibility_pct": vis_pct,
+        "mention_rate_pct": vis_pct,
+        "recommended_pct": round(100.0 * rec_hits / total, 1),
+        "first_pick_pct": round(100.0 * fp_hits / total, 1),
+        "direct_link_pct": round(100.0 * link_hits / total, 1),
+        "share_of_voice_pct": sov_pct,
+        "recommended_share_of_voice_pct": rec_sov_pct,
+        "by_engine": by_engine,
+        "competitor_breakdown": competitor_breakdown,
+    }
+
+
+def _build_branded_summary(records):
+    total = len(records)
+    prompt_count = len({r["prompt"] for r in records})
+    if total == 0:
+        return {
+            "excluded_from_unbranded_visibility": True,
+            "prompt_count": 0,
+            "runs": 0,
+            "mention_rate_pct": 0.0,
+            "recommended_pct": 0.0,
+            "direct_link_pct": 0.0,
+            "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
+            "positive_sentiment_pct": 0.0,
+            "fact_accuracy_pct": 100.0,
+            "drift_runs": 0,
+            "wrong_claim_count": 0,
+            "by_engine": [],
+        }
+
+    sentiment_counts = {"positive": 0, "neutral": 0, "negative": 0}
+    for r in records:
+        s = r.get("sentiment") or "neutral"
+        sentiment_counts[s] = sentiment_counts.get(s, 0) + 1
+
+    drift_runs = sum(1 for r in records if r["has_drift"])
+    wrong_claim_count = sum(int(r.get("wrong_claim_count", 0)) for r in records)
+    fact_accuracy_pct = round(100.0 * (total - drift_runs) / total, 1)
+
+    by_eng = defaultdict(list)
+    for r in records:
+        by_eng[r["engine"]].append(r)
+
+    by_engine = []
+    for eng in sorted(by_eng):
+        er = by_eng[eng]
+        et = len(er)
+        e_drift = sum(1 for r in er if r["has_drift"])
+        e_pos = sum(1 for r in er if r.get("sentiment") == "positive")
+        by_engine.append(
+            {
+                "engine": eng,
+                "runs": et,
+                "direct_link_pct": round(100.0 * sum(1 for r in er if r["linked"]) / et, 1),
+                "fact_accuracy_pct": round(100.0 * (et - e_drift) / et, 1),
+                "drift_runs": e_drift,
+                "positive_sentiment_pct": round(100.0 * e_pos / et, 1),
+            }
+        )
+
+    return {
+        "excluded_from_unbranded_visibility": True,
+        "prompt_count": prompt_count,
+        "runs": total,
+        "mention_rate_pct": round(100.0 * sum(1 for r in records if r["mentioned"]) / total, 1),
+        "recommended_pct": round(100.0 * sum(1 for r in records if r["recommended"]) / total, 1),
+        "direct_link_pct": round(100.0 * sum(1 for r in records if r["linked"]) / total, 1),
+        "sentiment_breakdown": sentiment_counts,
+        "positive_sentiment_pct": round(100.0 * sentiment_counts["positive"] / total, 1),
+        "fact_accuracy_pct": fact_accuracy_pct,
+        "drift_runs": drift_runs,
+        "wrong_claim_count": wrong_claim_count,
+        "by_engine": by_engine,
+    }
+
+
 def score_brand_audit(
     brand,
     answers,
@@ -117,15 +320,60 @@ def score_brand_audit(
     canonical_boilerplate=None,
     expected_prices=None,
     forbidden_claims=None,
+    competitors=None,
+    brand_aliases=None,
+    brand_facts=None,
 ):
-    hosts = [h.strip().casefold() for h in (brand_hosts or [])]
+    hosts = [h.strip().casefold() for h in (brand_hosts or []) if str(h).strip()]
+    aliases = [str(a).strip() for a in (brand_aliases or []) if str(a).strip()]
+    comps = list(competitors or [])
     brand_clean = brand.strip()
+    if brand_facts:
+        if not isinstance(brand_facts, dict):
+            raise ValueError("brand_facts must be an object")
+        bf_domain = str(brand_facts.get("domain") or "").strip().casefold()
+        if bf_domain and bf_domain not in hosts:
+            hosts.append(bf_domain)
+        raw_bf_hosts = (
+            brand_facts.get("brand_hosts") if brand_facts.get("brand_hosts") is not None else brand_facts.get("hosts")
+        )
+        if raw_bf_hosts is not None:
+            if not isinstance(raw_bf_hosts, (list, tuple)) or len(raw_bf_hosts) > 200:
+                raise ValueError("brand_facts.hosts must be a list of at most 200 items")
+            for h in raw_bf_hosts:
+                hc = str(h).strip().casefold()
+                if hc and hc not in hosts:
+                    hosts.append(hc)
+        raw_bf_aliases = brand_facts.get("aliases")
+        if raw_bf_aliases is not None:
+            if not isinstance(raw_bf_aliases, (list, tuple)) or len(raw_bf_aliases) > 200:
+                raise ValueError("brand_facts.aliases must be a list of at most 200 items")
+            for a in raw_bf_aliases:
+                ac = str(a).strip()
+                if ac and ac not in aliases:
+                    aliases.append(ac)
+
     brand_re = _mention_pattern(brand_clean) if brand_clean else None
     exp_prices = {_norm_price(p) for p in (expected_prices or []) if _norm_price(p)}
     forbidden = list(forbidden_claims or [])
+    use_strict_mention = bool(comps or aliases or brand_facts)
+
+    gt_report = None
+    wrong_claims_by_index = defaultdict(list)
+    if brand_facts:
+        bf_eff = dict(brand_facts)
+        if not str(bf_eff.get("brand") or "").strip():
+            bf_eff["brand"] = brand_clean
+        gt_report = check_ground_truth_facts(answers, bf_eff)
+        for wc in gt_report["wrong_claims"]:
+            wrong_claims_by_index[int(wc["index"])].append(wc)
 
     by_engine = defaultdict(list)
     by_prompt = defaultdict(list)
+    all_records = []
+    unbranded_records = []
+    branded_records = []
+    unbranded_by_prompt = defaultdict(list)
     offending = defaultdict(lambda: {"count": 0, "reasons": set()})
     findings = []
 
@@ -135,8 +383,32 @@ def score_brand_audit(
         text = row.get("answer", "")
         cited = row.get("cited_urls", [])
 
-        mentioned = bool(brand_re.search(text.casefold())) if brand_re else False
+        signals = extract_entity_signals(
+            text,
+            brand=brand_clean,
+            brand_hosts=hosts,
+            brand_aliases=aliases,
+            competitors=comps,
+            strict_single_word_case=True,
+        )
+        target_signal = signals[0]
+
+        mentioned = (
+            target_signal["mentioned"]
+            if use_strict_mention
+            else (bool(brand_re.search(text.casefold())) if brand_re else False)
+        )
+        recommended = target_signal["recommended"]
+        position = target_signal["position"]
+        first_pick = target_signal["first_pick"]
         linked = any(_host_matches(u, hosts) for u in cited) if hosts else False
+        branded = is_branded_prompt(
+            prompt,
+            brand=brand_clean,
+            brand_hosts=hosts,
+            brand_aliases=aliases,
+            explicit_branded=row.get("branded"),
+        )
         overlap = None
         if canonical_boilerplate:
             bp = " ".join(canonical_boilerplate.split())
@@ -148,7 +420,9 @@ def score_brand_audit(
 
         found_prices = [_norm_price(m.group(0)) for m in _PRICE_RE.finditer(text)]
         bad_prices = sorted({p for p in found_prices if p and p not in exp_prices}) if exp_prices else []
-        bad_claims = [c for c in forbidden if c.casefold() in text.casefold()]
+        bad_claims = [
+            c for c in forbidden if find_claim_match(text, c, is_regex=False, negation_aware=True) is not None
+        ]
         third_party = [u for u in cited if not _host_matches(u, hosts)]
 
         issues = []
@@ -156,6 +430,10 @@ def score_brand_audit(
             issues.append(f"unexpected_prices:{','.join('$' + p for p in bad_prices)}")
         if bad_claims:
             issues.append(f"forbidden_claims:{','.join(bad_claims)}")
+        row_wrong_claims = wrong_claims_by_index.get(idx, [])
+        if row_wrong_claims:
+            gt_rule_ids = sorted({str(wc["rule_id"]) for wc in row_wrong_claims})
+            issues.append(f"wrong_claims:{','.join(gt_rule_ids)}")
         if issues:
             findings.append(
                 {
@@ -170,25 +448,46 @@ def score_brand_audit(
                 offending[u]["count"] += 1
                 offending[u]["reasons"].update(issues)
 
+        sentiment = classify_branded_sentiment(text, target_signal) if branded else None
         rec = {
+            "engine": engine,
+            "prompt": prompt,
+            "branded": branded,
             "mentioned": mentioned,
+            "strict_mentioned": target_signal["mentioned"],
+            "recommended": recommended,
+            "position": position,
+            "first_pick": first_pick,
             "linked": linked,
             "overlap": overlap,
             "has_drift": bool(issues),
+            "wrong_claim_count": len(row_wrong_claims),
+            "sentiment": sentiment,
+            "entity_signals": signals,
         }
+        all_records.append(rec)
         by_engine[engine].append(rec)
         by_prompt[(engine, prompt)].append(rec)
+        if branded:
+            branded_records.append(rec)
+        else:
+            unbranded_records.append(rec)
+            unbranded_by_prompt[prompt].append(rec)
 
     engine_summary = []
     for engine in sorted(by_engine):
         items = by_engine[engine]
         total = len(items)
         overlaps = [r["overlap"] for r in items if r["overlap"] is not None]
+        positions = [r["position"] for r in items if r["position"] is not None]
         engine_summary.append(
             {
                 "engine": engine,
                 "runs": total,
                 "mention_rate_pct": round(100.0 * sum(r["mentioned"] for r in items) / total, 1),
+                "recommended_rate_pct": round(100.0 * sum(r["recommended"] for r in items) / total, 1),
+                "first_pick_rate_pct": round(100.0 * sum(r["first_pick"] for r in items) / total, 1),
+                "avg_position": round(sum(positions) / len(positions), 2) if positions else None,
                 "link_rate_pct": round(100.0 * sum(r["linked"] for r in items) / total, 1),
                 "drift_runs": sum(r["has_drift"] for r in items),
                 "avg_boilerplate_overlap_pct": (
@@ -202,30 +501,99 @@ def score_brand_audit(
         items = by_prompt[(engine, prompt)]
         total = len(items)
         m_hits = sum(r["mentioned"] for r in items)
+        rec_hits = sum(r["recommended"] for r in items)
+        fp_hits = sum(r["first_pick"] for r in items)
         l_hits = sum(r["linked"] for r in items)
+        positions = [r["position"] for r in items if r["position"] is not None]
         prompt_consensus.append(
             {
                 "engine": engine,
                 "prompt": prompt,
+                "branded": items[0]["branded"],
                 "runs": total,
                 "mention_rate_pct": round(100.0 * m_hits / total, 1),
+                "recommended_hits": rec_hits,
+                "recommended_rate_pct": round(100.0 * rec_hits / total, 1),
+                "first_pick_hits": fp_hits,
+                "first_pick_rate_pct": round(100.0 * fp_hits / total, 1),
+                "avg_position": round(sum(positions) / len(positions), 2) if positions else None,
                 "link_rate_pct": round(100.0 * l_hits / total, 1),
                 "consistent_across_runs": m_hits in (0, total),
             }
         )
 
-    return {
+    open_questions = []
+    for prompt in sorted(unbranded_by_prompt):
+        items = unbranded_by_prompt[prompt]
+        total = len(items)
+        engines = sorted({r["engine"] for r in items})
+        no_rec_runs = sum(1 for r in items if not any(sig["recommended"] for sig in r["entity_signals"]))
+        no_rec_pct = round(100.0 * no_rec_runs / total, 1)
+
+        rec_counts_by_entity = defaultdict(int)
+        target_rec_runs = 0
+        for r in items:
+            for sig in r["entity_signals"]:
+                if sig["recommended"]:
+                    rec_counts_by_entity[sig["name"]] += 1
+                    if sig["is_target"]:
+                        target_rec_runs += 1
+
+        if rec_counts_by_entity:
+            top_brand, top_count = sorted(
+                rec_counts_by_entity.items(), key=lambda kv: (-kv[1], kv[0].casefold())
+            )[0]
+            top_brand_pct = round(100.0 * top_count / total, 1)
+        else:
+            top_brand = None
+            top_brand_pct = 0.0
+
+        reasons = []
+        if no_rec_pct >= 50.0:
+            reasons.append("no_brand_recommended_gte_50pct")
+        if top_brand_pct < 33.3:
+            reasons.append("no_single_brand_gte_33_3pct")
+        if reasons:
+            open_questions.append(
+                {
+                    "prompt": prompt,
+                    "runs": total,
+                    "engines": engines,
+                    "no_recommendation_runs": no_rec_runs,
+                    "no_recommendation_pct": no_rec_pct,
+                    "top_recommended_brand": top_brand,
+                    "top_recommended_pct": top_brand_pct,
+                    "target_brand_recommended_pct": round(100.0 * target_rec_runs / total, 1),
+                    "reasons": reasons,
+                }
+            )
+    open_questions.sort(key=lambda q: (-q["no_recommendation_pct"], q["top_recommended_pct"], q["prompt"]))
+
+    total_runs = len(all_records)
+    overall_rec_pct = round(100.0 * sum(1 for r in all_records if r["recommended"]) / total_runs, 1) if total_runs else 0.0
+    overall_fp_pct = round(100.0 * sum(1 for r in all_records if r["first_pick"]) / total_runs, 1) if total_runs else 0.0
+
+    result = {
         "ok": not findings,
         "brand": brand,
-        "total_runs": len(answers),
+        "total_runs": total_runs,
+        "recommended_pct": overall_rec_pct,
+        "first_pick_pct": overall_fp_pct,
         "engine_summary": engine_summary,
         "prompt_consensus": prompt_consensus,
+        "unbranded_summary": _build_unbranded_summary(unbranded_records),
+        "branded_summary": _build_branded_summary(branded_records),
+        "open_questions": open_questions,
         "drift_findings": findings,
+        "wrong_claims": gt_report["wrong_claims"] if gt_report else [],
         "correction_targets": [
             {"url": u, "drift_citations": info["count"], "reasons": sorted(info["reasons"])}
             for u, info in sorted(offending.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
         ],
     }
+    if gt_report is not None:
+        result["ground_truth_check"] = gt_report
+    return result
 
 
 def mine_gsc_queries(rows, custom_regex=None):
@@ -271,7 +639,9 @@ def mine_gsc_queries(rows, custom_regex=None):
             if k not in combined or impressions > combined[k]["impressions"]:
                 combined[k] = entry
 
-    key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+    def _sort_key(r):
+        return (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+
     return {
         "ok": True,
         "total_input_queries": len(rows),
@@ -285,7 +655,7 @@ def mine_gsc_queries(rows, custom_regex=None):
             "question_prefix": len(quest_q),
             "unique_matched": len(combined),
         },
-        "top_buyer_candidates": sorted(combined.values(), key=key)[:50],
+        "top_buyer_candidates": sorted(combined.values(), key=_sort_key)[:50],
     }
 
 
@@ -413,10 +783,65 @@ def _classify_accept(accept_header):
     return "other"
 
 
-def analyze_bot_logs(lines):
+def _normalize_sitemap_path(raw_url_or_path):
+    raw = str(raw_url_or_path or "").strip()
+    if not raw:
+        return "/"
+    path = _safe_log_path(raw)
+    if not path.startswith("/"):
+        path = "/" + path
+    if path != "/":
+        path = path.rstrip("/") or "/"
+    return path
+
+
+def _parse_sitemap_xml_urls(sitemap_xml):
+    if not isinstance(sitemap_xml, str) or not sitemap_xml.strip():
+        raise ValueError("sitemap_xml must be a non-empty XML string")
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", sitemap_xml, re.I) or "\x00" in sitemap_xml:
+        raise ValueError("Refusing XML with DOCTYPE, ENTITY, or NUL bytes")
+    try:
+        tree = ET.fromstring(sitemap_xml.lstrip("\ufeff"))
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid sitemap XML: {exc}") from None
+    kind = tree.tag.split("}")[-1]
+    if kind != "urlset":
+        raise ValueError(f"Unsupported sitemap root tag: {kind} (expected urlset)")
+    urls = []
+    seen_paths = set()
+    for node in tree.findall("{*}url"):
+        loc = (node.findtext("{*}loc") or "").strip()
+        if not loc:
+            continue
+        norm_p = _normalize_sitemap_path(loc)
+        if norm_p in seen_paths:
+            continue
+        seen_paths.add(norm_p)
+        urls.append(loc)
+    return urls
+
+
+def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
+    combined_sitemap_entries = None
+    if sitemap_urls is not None or sitemap_xml is not None:
+        combined_sitemap_entries = []
+        if sitemap_xml is not None:
+            combined_sitemap_entries.extend(_parse_sitemap_xml_urls(sitemap_xml))
+        if sitemap_urls is not None:
+            if not isinstance(sitemap_urls, (list, tuple)):
+                raise ValueError("sitemap_urls must be a list of URLs/paths")
+            for idx, entry in enumerate(sitemap_urls):
+                if not isinstance(entry, str) or not entry.strip():
+                    raise ValueError(f"sitemap_urls[{idx}] must be a non-empty string")
+                combined_sitemap_entries.append(entry.strip())
+
     total = parsed = bot_hits = 0
     hallucinated_404s = Counter()
     cf_categories = Counter()
+    cov_any_paths = set()
+    cov_2xx_paths = set()
+    cov_3xx_paths = set()
+    cov_err_paths = set()
     spoofed_hits = chrome_58_hits = disguised_browser_hits = 0
     spoofed_reasons = Counter()
     spoofed_asns = Counter()
@@ -440,6 +865,10 @@ def analyze_bot_logs(lines):
             "other_with_wildcard": 0,
             "other_accept": 0,
             "missing_accept": 0,
+            "cov_any_paths": set(),
+            "cov_2xx_paths": set(),
+            "cov_3xx_paths": set(),
+            "cov_err_paths": set(),
         }
     )
     for raw in lines:
@@ -574,14 +1003,25 @@ def analyze_bot_logs(lines):
         e = stats[bot]
         e["role"] = role
         e["hits"] += 1
+        cov_path = _normalize_sitemap_path(path)
+        cov_any_paths.add(cov_path)
+        e["cov_any_paths"].add(cov_path)
         if 200 <= status < 300:
             e["s2xx"] += 1
+            cov_2xx_paths.add(cov_path)
+            e["cov_2xx_paths"].add(cov_path)
         elif 300 <= status < 400:
             e["s3xx"] += 1
+            cov_3xx_paths.add(cov_path)
+            e["cov_3xx_paths"].add(cov_path)
         elif 400 <= status < 500:
             e["s4xx"] += 1
+            cov_err_paths.add(cov_path)
+            e["cov_err_paths"].add(cov_path)
         elif 500 <= status < 600:
             e["s5xx"] += 1
+            cov_err_paths.add(cov_path)
+            e["cov_err_paths"].add(cov_path)
         if status == 404:
             hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
@@ -663,7 +1103,7 @@ def analyze_bot_logs(lines):
                     "role": e["role"],
                     "blocked_hits": e["blocked"],
                     "blocked_rate_pct": bpct,
-                    "severity": "error" if bpct >= 25.0 else "warning",
+                    "severity": "error" if 4 * e["blocked"] >= hits else "warning",
                 }
             )
 
@@ -702,7 +1142,7 @@ def analyze_bot_logs(lines):
     total_wildcard_accept = total_wildcard_only + total_other_with_wildcard
     accept_observed = bot_hits - total_missing_accept
 
-    return {
+    report = {
         "ok": not alerts,
         "total_lines": total,
         "parsed_lines": parsed,
@@ -755,6 +1195,47 @@ def analyze_bot_logs(lines):
         ],
     }
 
+    if combined_sitemap_entries is not None:
+        sitemap_map = {}
+        for exact in combined_sitemap_entries:
+            norm_p = _normalize_sitemap_path(exact)
+            sitemap_map.setdefault(norm_p, exact)
+        sitemap_path_set = set(sitemap_map)
+        sitemap_total = len(sitemap_path_set)
+        crawled_2xx_set = sitemap_path_set & cov_2xx_paths
+        unread_list = sorted(sitemap_map[p] for p in sitemap_path_set if p not in cov_any_paths)
+        error_only_list = sorted(
+            sitemap_map[p]
+            for p in sitemap_path_set
+            if p in cov_err_paths and p not in cov_2xx_paths and p not in cov_3xx_paths
+        )
+        per_bot_coverage = []
+        for bot in sorted(stats, key=lambda b: (-len(sitemap_path_set & stats[b]["cov_2xx_paths"]), b)):
+            e = stats[bot]
+            bot_2xx = sitemap_path_set & e["cov_2xx_paths"]
+            bot_any = sitemap_path_set & e["cov_any_paths"]
+            bot_err_only = (sitemap_path_set & e["cov_err_paths"]) - e["cov_2xx_paths"] - e["cov_3xx_paths"]
+            per_bot_coverage.append(
+                {
+                    "bot": bot,
+                    "role": e["role"],
+                    "crawled_urls": len(bot_2xx),
+                    "attempted_urls": len(bot_any),
+                    "error_only_urls": len(bot_err_only),
+                    "coverage_pct": round(100.0 * len(bot_2xx) / sitemap_total, 1) if sitemap_total else 0.0,
+                }
+            )
+        report["sitemap_coverage"] = {
+            "sitemap_total_urls": sitemap_total,
+            "crawled_by_any_ai_bot_count": len(crawled_2xx_set),
+            "coverage_pct": round(100.0 * len(crawled_2xx_set) / sitemap_total, 1) if sitemap_total else 0.0,
+            "unread_by_ai_bots": unread_list,
+            "error_only_by_ai_bots": error_only_list,
+            "per_bot_coverage": per_bot_coverage,
+        }
+
+    return report
+
 
 _ENGINE_ALIASES = (
     ("chatgpt", ("chatgpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
@@ -797,9 +1278,15 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None):
     for c in citation_rates or []:
         eng = _norm_engine(c.get("engine") or "")
         if "mention_rate_pct" in c:
-            by_engine[eng]["mention_rate_pct"] = float(c["mention_rate_pct"])
+            mv = c["mention_rate_pct"]
+            if isinstance(mv, bool) or not isinstance(mv, (int, float)) or not math.isfinite(float(mv)):
+                raise ValueError("citation_rates.mention_rate_pct must be a finite number")
+            by_engine[eng]["mention_rate_pct"] = float(mv)
         if "link_rate_pct" in c:
-            by_engine[eng]["link_rate_pct"] = float(c["link_rate_pct"])
+            lv = c["link_rate_pct"]
+            if isinstance(lv, bool) or not isinstance(lv, (int, float)) or not math.isfinite(float(lv)):
+                raise ValueError("citation_rates.link_rate_pct must be a finite number")
+            by_engine[eng]["link_rate_pct"] = float(lv)
     for r in referrals:
         eng = _norm_engine(r.get("engine") or r.get("ai_referrer_engine") or r.get("referrer") or "")
         b = by_engine[eng]
@@ -860,13 +1347,13 @@ def _url_origin(u):
         return None
     try:
         sp = urlsplit(u)
+        port = sp.port
     except ValueError:
         return None
     if not sp.hostname:
         return None
     scheme = sp.scheme.lower()
     host = sp.hostname.lower()
-    port = sp.port
     default_port = 443 if scheme == "https" else 80
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != default_port:
@@ -1234,7 +1721,10 @@ def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
                 }
             )
     ai_only = [p for i, p in enumerate(ai_prompts) if i not in matched_p]
-    key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+
+    def _sort_key(r):
+        return (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+
     return {
         "ok": True,
         "summary": {
@@ -1245,8 +1735,8 @@ def join_gsc_ai(gsc_rows, ai_prompts, min_similarity=0.25):
             "ai_only_not_in_gsc": len(ai_only),
             "blindspot_impressions_total": sum(r["impressions"] for r in blindspots),
         },
-        "google_visible_ai_blindspots": sorted(blindspots, key=key)[:50],
-        "google_and_ai_aligned": sorted(aligned, key=key)[:50],
+        "google_visible_ai_blindspots": sorted(blindspots, key=_sort_key)[:50],
+        "google_and_ai_aligned": sorted(aligned, key=_sort_key)[:50],
         "ai_only_not_in_gsc": ai_only[:50],
     }
 
@@ -1267,10 +1757,18 @@ def diff_brand_audits(baseline_prompts, current_prompts, brand="brand", min_delt
     counts = Counter()
     for k in sorted(set(base_map) & set(curr_map)):
         b, c = base_map[k], curr_map[k]
-        b_m_raw, c_m_raw = b.get("mention_rate_pct"), c.get("mention_rate_pct")
-        b_l_raw, c_l_raw = b.get("link_rate_pct"), c.get("link_rate_pct")
-        m_delta = round(float(c_m_raw) - float(b_m_raw), 1) if (b_m_raw is not None and c_m_raw is not None) else None
-        l_delta = round(float(c_l_raw) - float(b_l_raw), 1) if (b_l_raw is not None and c_l_raw is not None) else None
+        def _opt_rate(row, key):
+            if key not in row:
+                return None
+            val = row[key]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+                raise ValueError(f"{key} must be a finite number")
+            return float(val)
+
+        b_m_raw, c_m_raw = _opt_rate(b, "mention_rate_pct"), _opt_rate(c, "mention_rate_pct")
+        b_l_raw, c_l_raw = _opt_rate(b, "link_rate_pct"), _opt_rate(c, "link_rate_pct")
+        m_delta = round(c_m_raw - b_m_raw, 1) if (b_m_raw is not None and c_m_raw is not None) else None
+        l_delta = round(c_l_raw - b_l_raw, 1) if (b_l_raw is not None and c_l_raw is not None) else None
         b_stable = bool(b.get("consistent_across_runs", True))
         c_stable = bool(c.get("consistent_across_runs", True))
         smallest = min(max(1, int(b.get("runs", 1))), max(1, int(c.get("runs", 1))))

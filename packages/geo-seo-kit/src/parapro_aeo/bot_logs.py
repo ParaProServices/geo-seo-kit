@@ -5,6 +5,7 @@ import io
 import json
 import math
 import re
+import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -86,10 +87,67 @@ def identify_bot(user_agent):
 
 
 def _normalize_path(raw_path):
-    if not raw_path:
+    raw = str(raw_path or "").strip()
+    if not raw:
         return "/"
-    parsed = urlsplit(str(raw_path))
-    return parsed.path or "/"
+    try:
+        return urlsplit(raw).path or "/"
+    except ValueError:
+        cleaned = raw.split("#", 1)[0].split("?", 1)[0]
+        return cleaned or "/"
+
+
+def normalize_sitemap_path(raw_url_or_path: str) -> str:
+    """Normalize a sitemap URL or request path to canonical path (no scheme/host/query/trailing slash)."""
+    raw = str(raw_url_or_path or "").strip()
+    if not raw:
+        return "/"
+    path = _normalize_path(raw)
+    if not path.startswith("/"):
+        path = "/" + path
+    if path != "/":
+        path = path.rstrip("/") or "/"
+    return path
+
+
+def load_sitemap_urls(sitemap_xml_or_path: str | Path, *, normalize_paths: bool = False) -> list[str]:
+    """Load deduplicated URLs (or canonical paths) from a standard <urlset> sitemap XML or file path."""
+    if isinstance(sitemap_xml_or_path, Path):
+        xml_text = read_text(sitemap_xml_or_path)
+    elif isinstance(sitemap_xml_or_path, str):
+        stripped = sitemap_xml_or_path.lstrip("\ufeff").strip()
+        require(bool(stripped), "sitemap_xml_or_path must be non-empty")
+        if stripped.startswith("<"):
+            xml_text = sitemap_xml_or_path
+        else:
+            xml_text = read_text(Path(stripped))
+    else:
+        raise ValueError("sitemap_xml_or_path must be an XML string or Path")
+
+    require(
+        not re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml_text, re.I) and "\x00" not in xml_text,
+        "Refusing XML with DOCTYPE, ENTITY, or NUL bytes",
+    )
+    try:
+        tree = ET.fromstring(xml_text.lstrip("\ufeff"))
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid sitemap XML: {exc}") from None
+
+    kind = tree.tag.split("}")[-1]
+    require(kind == "urlset", f"Unsupported sitemap root tag: {kind} (expected urlset)")
+
+    urls: list[str] = []
+    seen_paths: set[str] = set()
+    for node in tree.findall("{*}url"):
+        loc = (node.findtext("{*}loc") or "").strip()
+        if not loc:
+            continue
+        norm_path = normalize_sitemap_path(loc)
+        if norm_path in seen_paths:
+            continue
+        seen_paths.add(norm_path)
+        urls.append(norm_path if normalize_paths else loc)
+    return urls
 
 
 def _norm_asn(raw_asn):
@@ -187,7 +245,7 @@ def classify_accept_header(accept_header):
         return "other_with_wildcard"
     if has_other_concrete:
         return "other"
-    return "missing"
+    return "other"
 
 
 def _parse_line(line):
@@ -270,9 +328,11 @@ def _parse_line(line):
     }
 
 
-def analyze_bot_logs(lines, *, top_paths=10):
+def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = None):
     """Analyze Combined or JSONL server logs for AI crawlers, silent blocks, spoofed UAs, and Accept negotiation."""
     require(isinstance(top_paths, int) and top_paths > 0, "top_paths must be positive")
+    if sitemap_urls is not None:
+        require(isinstance(sitemap_urls, (list, tuple)), "sitemap_urls must be a list or tuple of URLs/paths")
     total_lines = 0
     parsed_lines = 0
     bot_hits = 0
@@ -294,11 +354,19 @@ def analyze_bot_logs(lines, *, top_paths=10):
             "other_with_wildcard": 0,
             "other_accept": 0,
             "missing_accept": 0,
+            "cov_any_paths": set(),
+            "cov_2xx_paths": set(),
+            "cov_3xx_paths": set(),
+            "cov_err_paths": set(),
         }
     )
     global_paths = Counter()
     hallucinated_404s = Counter()
     cf_categories = Counter()
+    cov_any_paths: set[str] = set()
+    cov_2xx_paths: set[str] = set()
+    cov_3xx_paths: set[str] = set()
+    cov_err_paths: set[str] = set()
 
     spoofed_hits = 0
     chrome_58_hits = 0
@@ -366,14 +434,25 @@ def analyze_bot_logs(lines, *, top_paths=10):
         entry = stats[bot]
         entry["role"] = role
         entry["hits"] += 1
+        cov_path = normalize_sitemap_path(path)
+        cov_any_paths.add(cov_path)
+        entry["cov_any_paths"].add(cov_path)
         if 200 <= status < 300:
             entry["s2xx"] += 1
+            cov_2xx_paths.add(cov_path)
+            entry["cov_2xx_paths"].add(cov_path)
         elif 300 <= status < 400:
             entry["s3xx"] += 1
+            cov_3xx_paths.add(cov_path)
+            entry["cov_3xx_paths"].add(cov_path)
         elif 400 <= status < 500:
             entry["s4xx"] += 1
+            cov_err_paths.add(cov_path)
+            entry["cov_err_paths"].add(cov_path)
         elif 500 <= status < 600:
             entry["s5xx"] += 1
+            cov_err_paths.add(cov_path)
+            entry["cov_err_paths"].add(cov_path)
         if status == 404:
             hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
@@ -499,7 +578,7 @@ def analyze_bot_logs(lines, *, top_paths=10):
     total_wildcard_accept = total_wildcard_only + total_other_with_wildcard
     accept_observed = bot_hits - total_missing_accept
 
-    return {
+    report = {
         "total_lines": total_lines,
         "parsed_lines": parsed_lines,
         "ai_search_bot_hits": bot_hits,
@@ -555,8 +634,53 @@ def analyze_bot_logs(lines, *, top_paths=10):
         ],
     }
 
+    if sitemap_urls is not None:
+        sitemap_map: dict[str, str] = {}
+        for idx, raw_entry in enumerate(sitemap_urls):
+            require(isinstance(raw_entry, str) and raw_entry.strip(), f"sitemap_urls[{idx}] must be a nonempty string")
+            exact = raw_entry.strip()
+            norm_p = normalize_sitemap_path(exact)
+            sitemap_map.setdefault(norm_p, exact)
 
-def _render_md(report):
+        sitemap_path_set = set(sitemap_map)
+        sitemap_total = len(sitemap_path_set)
+        crawled_2xx_set = sitemap_path_set & cov_2xx_paths
+        unread_list = sorted(sitemap_map[p] for p in sitemap_path_set if p not in cov_any_paths)
+        error_only_list = sorted(
+            sitemap_map[p]
+            for p in sitemap_path_set
+            if p in cov_err_paths and p not in cov_2xx_paths and p not in cov_3xx_paths
+        )
+        per_bot_coverage = []
+        for bot in sorted(stats, key=lambda b: (-len(sitemap_path_set & stats[b]["cov_2xx_paths"]), b)):
+            e = stats[bot]
+            bot_2xx = sitemap_path_set & e["cov_2xx_paths"]
+            bot_any = sitemap_path_set & e["cov_any_paths"]
+            bot_err_only = (sitemap_path_set & e["cov_err_paths"]) - e["cov_2xx_paths"] - e["cov_3xx_paths"]
+            per_bot_coverage.append(
+                {
+                    "bot": bot,
+                    "role": e["role"],
+                    "crawled_urls": len(bot_2xx),
+                    "attempted_urls": len(bot_any),
+                    "error_only_urls": len(bot_err_only),
+                    "coverage_pct": round(100.0 * len(bot_2xx) / sitemap_total, 1) if sitemap_total else 0.0,
+                }
+            )
+
+        report["sitemap_coverage"] = {
+            "sitemap_total_urls": sitemap_total,
+            "crawled_by_any_ai_bot_count": len(crawled_2xx_set),
+            "coverage_pct": round(100.0 * len(crawled_2xx_set) / sitemap_total, 1) if sitemap_total else 0.0,
+            "unread_by_ai_bots": unread_list,
+            "error_only_by_ai_bots": error_only_list,
+            "per_bot_coverage": per_bot_coverage,
+        }
+
+    return report
+
+
+def render_bot_logs_markdown(report):
     accept_sum = report["accept_negotiation_summary"]
     spoof = report["spoofed_ua_summary"]
     lines = [
@@ -592,7 +716,44 @@ def _render_md(report):
             lines.append(
                 f"- **{md(warn['severity'].upper())}** `{md(warn['code'])}`: {md(warn['message'])}"
             )
+    cov = report.get("sitemap_coverage")
+    if isinstance(cov, dict):
+        lines.extend(
+            [
+                "",
+                "## Sitemap AI Bot Coverage",
+                "",
+                f"- Sitemap URLs: {cov['sitemap_total_urls']}",
+                f"- Crawled by any AI bot (2xx): {cov['crawled_by_any_ai_bot_count']} ({cov['coverage_pct']}%)",
+                f"- Unread by AI bots (0 hits): {len(cov['unread_by_ai_bots'])}",
+                f"- Error-only by AI bots (4xx/5xx only): {len(cov['error_only_by_ai_bots'])}",
+            ]
+        )
+        if cov.get("per_bot_coverage"):
+            lines.extend(
+                [
+                    "",
+                    "| Bot | Role | Crawled (2xx) | Attempted | Error-Only | Coverage % |",
+                    "| --- | --- | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for row in cov["per_bot_coverage"]:
+                lines.append(
+                    f"| {md(row['bot'])} | {md(row['role'])} | {row['crawled_urls']} | "
+                    f"{row['attempted_urls']} | {row['error_only_urls']} | {row['coverage_pct']}% |"
+                )
+        if cov["unread_by_ai_bots"]:
+            lines.extend(["", "### Unread by AI Bots", ""])
+            for u in cov["unread_by_ai_bots"]:
+                lines.append(f"- {md(u)}")
+        if cov["error_only_by_ai_bots"]:
+            lines.extend(["", "### Error-Only by AI Bots (4xx/5xx Only)", ""])
+            for u in cov["error_only_by_ai_bots"]:
+                lines.append(f"- {md(u)}")
     return "\n".join(lines) + "\n"
+
+
+_render_md = render_bot_logs_markdown
 
 
 def _render_csv(report):
@@ -622,6 +783,12 @@ def configure(parser):
     parser.add_argument("log_path", type=Path, help="Combined access log or JSONL/Vercel server log")
     parser.add_argument("--top-paths", type=int, default=10, help="Top paths per bot (default: 10)")
     parser.add_argument(
+        "--sitemap",
+        type=Path,
+        default=None,
+        help="Optional local sitemap.xml (<urlset>) to compute AI bot coverage diff",
+    )
+    parser.add_argument(
         "--fail-on-block",
         action="store_true",
         help="Exit 1 if any discovery-critical AI or search bot received 401/403/429/451 responses",
@@ -631,6 +798,8 @@ def configure(parser):
 
 def run(args):
     lines = read_text(args.log_path).splitlines()
-    report = analyze_bot_logs(lines, top_paths=args.top_paths)
-    emit(args, report, _render_md(report), _render_csv(report), inputs=(args.log_path,))
+    sitemap_urls = load_sitemap_urls(args.sitemap) if getattr(args, "sitemap", None) else None
+    report = analyze_bot_logs(lines, top_paths=args.top_paths, sitemap_urls=sitemap_urls)
+    inputs = (args.log_path, args.sitemap) if getattr(args, "sitemap", None) else (args.log_path,)
+    emit(args, report, render_bot_logs_markdown(report), _render_csv(report), inputs=inputs)
     return 1 if args.fail_on_block and report["silent_block_alerts"] else 0

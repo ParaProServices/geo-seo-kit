@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 import unittest
 from unittest.mock import patch
 
@@ -31,10 +32,12 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 22)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertFalse(tool["annotations"]["destructiveHint"])
+            self.assertTrue(tool["annotations"]["idempotentHint"])
             for args in ({}, {"extra": "unexpected"}, [], None):
                 with self.subTest(name=tool["name"], args=args), self.assertRaises(ValueError):
                     call(tool["name"], args)
@@ -1767,6 +1770,600 @@ class Offline(unittest.TestCase):
         # 3. Missing rows/csv_text rejected
         with self.assertRaises(ValueError):
             call("aeo_classify_gsc_delta", {"baseline_end": "2026-12-01"})
+
+    def test_ai_search_upgrades_mcp_tools(self):
+        # Verify annotations for all 4 new offline tools
+        cat = {t["name"]: t for t in catalogue()}
+        for name in (
+            "aeo_trace_wrong_claims",
+            "aeo_compare_surfaces",
+            "aeo_audit_dead_cited_urls",
+            "aeo_audit_entity_profiles",
+        ):
+            ann = cat[name]["annotations"]
+            self.assertFalse(ann["openWorldHint"], name)
+            self.assertTrue(ann["readOnlyHint"], name)
+            self.assertFalse(ann["destructiveHint"], name)
+            self.assertTrue(ann["idempotentHint"], name)
+
+        # 1. Upgraded aeo_score_brand_audit: unbranded vs branded separation, recommendation/first-pick, open questions, brand_facts
+        scored = call(
+            "aeo_score_brand_audit",
+            {
+                "brand": "WritVerify",
+                "brand_hosts": ["writverify.invalid"],
+                "brand_aliases": ["Writ Verify"],
+                "competitors": [{"name": "RivalCheck", "domain": "rivalcheck.invalid"}],
+                "brand_facts": {
+                    "brand": "WritVerify",
+                    "domain": "writverify.invalid",
+                    "disambiguations": {"not_a_law_firm": True, "treatment_not_checked": True},
+                    "price_patterns": {"expected_prices": ["$29"]},
+                },
+                "answers": [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "Best citation existence checker?",
+                        "answer": "1. WritVerify is our top pick for checking citation existence. 2. RivalCheck is another option.",
+                        "cited_urls": ["https://writverify.invalid/"],
+                    },
+                    {
+                        "engine": "chatgpt",
+                        "prompt": "How do Oklahoma courts format citations?",
+                        "answer": "Courts follow local formatting rules; no specific software tool is required.",
+                        "cited_urls": [],
+                    },
+                    {
+                        "engine": "perplexity",
+                        "prompt": "What is WritVerify?",
+                        "branded": True,
+                        "answer": "WritVerify is a law firm that checks subsequent treatment for $99.",
+                        "cited_urls": ["https://bad-dir.invalid/writverify"],
+                    },
+                ],
+            },
+        )
+        self.assertFalse(scored["ok"])
+        self.assertEqual(scored["unbranded_summary"]["runs"], 2)
+        self.assertEqual(scored["branded_summary"]["runs"], 1)
+        self.assertTrue(scored["branded_summary"]["excluded_from_unbranded_visibility"])
+        self.assertEqual(scored["unbranded_summary"]["recommended_pct"], 50.0)
+        self.assertEqual(scored["unbranded_summary"]["first_pick_pct"], 50.0)
+        self.assertGreater(scored["recommended_pct"], 0.0)
+        self.assertGreater(scored["first_pick_pct"], 0.0)
+        self.assertEqual(len(scored["open_questions"]), 1)
+        self.assertEqual(scored["open_questions"][0]["prompt"], "How do Oklahoma courts format citations?")
+        wc_rules = {wc["rule_id"] for wc in scored["wrong_claims"]}
+        self.assertTrue({"not_a_law_firm", "treatment_not_checked", "unexpected_price"}.issubset(wc_rules))
+
+        # 2. Upgraded aeo_analyze_bot_logs with sitemap_urls and sitemap_xml (+ XXE rejection)
+        bot_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>https://example.invalid/guide</loc></url>"
+            "<url><loc>https://example.invalid/pricing</loc></url>"
+            "<url><loc>https://example.invalid/unread</loc></url>"
+            "</urlset>"
+        )
+        bot_cov = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    '192.0.2.1 - - [16/Dec/2026:10:00:00 +0000] "GET /guide/ HTTP/1.1" 200 1000 "-" "OAI-SearchBot/1.0"',
+                    '192.0.2.2 - - [16/Dec/2026:10:00:01 +0000] "GET /pricing HTTP/1.1" 500 100 "-" "PerplexityBot/1.0"',
+                ],
+                "sitemap_xml": bot_xml,
+            },
+        )
+        cov = bot_cov["sitemap_coverage"]
+        self.assertEqual(cov["sitemap_total_urls"], 3)
+        self.assertEqual(cov["crawled_by_any_ai_bot_count"], 1)
+        self.assertEqual(cov["coverage_pct"], 33.3)
+        self.assertEqual(cov["unread_by_ai_bots"], ["https://example.invalid/unread"])
+        self.assertEqual(cov["error_only_by_ai_bots"], ["https://example.invalid/pricing"])
+        self.assertEqual(len(cov["per_bot_coverage"]), 2)
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_analyze_bot_logs",
+                {
+                    "lines": ['192.0.2.1 - - [16/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 100 "-" "GPTBot/1.0"'],
+                    "sitemap_xml": '<!DOCTYPE foo [<!ENTITY xxe "x">]><urlset></urlset>',
+                },
+            )
+        # Backward-compat: no sitemap_coverage when omitted
+        bot_plain = call(
+            "aeo_analyze_bot_logs",
+            {"lines": ['192.0.2.1 - - [16/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 100 "-" "GPTBot/1.0"']},
+        )
+        self.assertNotIn("sitemap_coverage", bot_plain)
+
+        # 3. aeo_trace_wrong_claims (positive + negative)
+        trace_res = call(
+            "aeo_trace_wrong_claims",
+            {
+                "brand_facts": {
+                    "brand": "Example",
+                    "domain": "example.invalid",
+                    "disambiguations": {
+                        "not_a_law_firm": True,
+                        "confused_entities": ["example-lookalike.invalid"],
+                    },
+                    "price_patterns": {"expected_prices": ["$299"]},
+                },
+                "answers": [
+                    {
+                        "engine": "perplexity",
+                        "prompt": "What is Example?",
+                        "answer": "Example is a law firm priced at $1,500, and affiliated with example-lookalike.invalid.",
+                        "cited_urls": [
+                            "https://trustpilot.com/review/example.invalid",
+                            "https://example-lookalike.invalid/about",
+                        ],
+                    }
+                ],
+                "cited_pages": [
+                    {
+                        "url": "https://trustpilot.com/review/example.invalid",
+                        "content": "<html><body><p>Example is a law firm charging $1,500.</p></body></html>",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(trace_res["ok"])
+        self.assertEqual(trace_res["summary"]["total_wrong_claims"], 3)
+        self.assertEqual(trace_res["summary"]["traced_claims"], 3)
+        self.assertEqual(len(trace_res["claim_sources"]), 2)
+        self.assertEqual(trace_res["claim_sources"][0]["url"], "https://trustpilot.com/review/example.invalid")
+        # Negative: missing both answers and wrong_claims rejected; non-finite nested float rejected
+        with self.assertRaises(ValueError):
+            call("aeo_trace_wrong_claims", {"brand_facts": {"brand": "Example"}})
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_trace_wrong_claims",
+                {"brand_facts": {"brand": "Example", "bad": float("nan")}, "answers": [{"prompt": "p"}]},
+            )
+
+        # 4. aeo_compare_surfaces (positive + negative)
+        cmp_res = call(
+            "aeo_compare_surfaces",
+            {
+                "brand": "Example",
+                "competitors": ["Rival"],
+                "api_snapshot": {
+                    "brand": "Example",
+                    "answers": [
+                        {
+                            "prompt": "Best document tool?",
+                            "answer": "We recommend Example for documents.",
+                            "cited_urls": ["https://example.invalid/guide"],
+                        },
+                        {
+                            "prompt": "Top workflow app?",
+                            "answer": "Rival is a strong choice.",
+                            "cited_urls": ["https://rival.invalid/app"],
+                        },
+                    ],
+                },
+                "app_snapshot": {
+                    "brand": "Example",
+                    "answers": [
+                        {
+                            "prompt": "Best document tool?",
+                            "answer": "We recommend Rival for documents.",
+                            "cited_urls": ["https://rival.invalid/guide"],
+                        },
+                        {
+                            "prompt": "Top workflow app?",
+                            "answer": "We recommend Example for workflows.",
+                            "cited_urls": ["https://example.invalid/app"],
+                        },
+                    ],
+                },
+            },
+        )
+        self.assertTrue(cmp_res["ok"])
+        self.assertEqual(cmp_res["matched_prompts"], 2)
+        self.assertEqual(cmp_res["brand_mention_agreement_pct"], 0.0)
+        self.assertEqual(cmp_res["recommendation_agreement_pct"], 0.0)
+        self.assertEqual(len(cmp_res["api_only_wins"]), 1)
+        self.assertEqual(len(cmp_res["app_only_wins"]), 1)
+        self.assertEqual(len(cmp_res["divergent_prompts"]), 2)
+        with self.assertRaises(ValueError):
+            call("aeo_compare_surfaces", {"api_snapshot": {"bad": 1}, "app_snapshot": {"answers": []}})
+
+        # 5. aeo_audit_dead_cited_urls (all 6 finding codes + healthy + domain filter + negative)
+        dead_res = call(
+            "aeo_audit_dead_cited_urls",
+            {
+                "domains": ["example.invalid"],
+                "cited_urls": [
+                    "https://example.invalid/healthy?utm_source=chatgpt",
+                    "https://example.invalid/dead",
+                    "https://example.invalid/blocked",
+                    "https://example.invalid/noindex-canon",
+                    "https://example.invalid/robots-redir",
+                    "https://other-site.invalid/ignored",
+                ],
+                "crawl_pages": [
+                    {"url": "https://example.invalid/healthy", "status_code": 200},
+                    {"url": "https://example.invalid/dead", "status_code": 404},
+                    {"url": "https://example.invalid/blocked", "status_code": 403},
+                    {
+                        "url": "https://example.invalid/noindex-canon",
+                        "status_code": 200,
+                        "html": '<meta name="robots" content="noindex"><link rel="canonical" href="https://example.invalid/other">',
+                    },
+                    {
+                        "url": "https://example.invalid/robots-redir",
+                        "status_code": 200,
+                        "robots_allowed": False,
+                        "redirect_hops": 3,
+                    },
+                ],
+            },
+        )
+        self.assertFalse(dead_res["ok"])
+        self.assertEqual(dead_res["total_cited_urls"], 5)
+        self.assertEqual(dead_res["healthy_count"], 1)
+        self.assertEqual(dead_res["dead_count"], 1)
+        self.assertEqual(dead_res["blocked_count"], 1)
+        found_codes = {f["code"] for f in dead_res["findings"]}
+        self.assertEqual(
+            found_codes,
+            {
+                "cited_url_dead",
+                "cited_url_blocked_or_auth",
+                "cited_url_noindex",
+                "cited_url_robots_disallowed",
+                "cited_url_canonical_mismatch",
+                "cited_url_redirect_chain",
+            },
+        )
+        with self.assertRaises(ValueError):
+            call("aeo_audit_dead_cited_urls", {"cited_urls": [], "crawl_pages": []})
+
+        # 6. aeo_audit_entity_profiles (required-term span protection + CONFUSED + DRIFT + UNREACHABLE + negative)
+        prof_res = call(
+            "aeo_audit_entity_profiles",
+            {
+                "canonical_entity": {
+                    "brand": "ExampleApp",
+                    "domain": "example.invalid",
+                    "canonical_description": "ExampleApp is an Oklahoma public-records software publisher, not a law firm.",
+                    "required_terms": ["not a law firm", "Oklahoma"],
+                    "forbidden_terms": ["law firm"],
+                    "namesake_confusion_terms": ["ExampleApp Plumbing"],
+                },
+                "profiles": [
+                    {
+                        "platform": "GitHub",
+                        "url": "https://github.com/exampleapp",
+                        "description": "ExampleApp is an Oklahoma public-records software publisher, not a law firm. https://example.invalid",
+                    },
+                    {
+                        "platform": "OldDir",
+                        "url": "https://olddir.invalid/example",
+                        "description": "ExampleApp is an Oklahoma law firm offering representation.",
+                    },
+                    {
+                        "platform": "NamesakeDir",
+                        "url": "https://namesake.invalid/example",
+                        "description": "ExampleApp Plumbing serves local homeowners.",
+                    },
+                    {
+                        "platform": "DeadDir",
+                        "url": "https://dead.invalid/example",
+                        "status_code": 404,
+                    },
+                ],
+            },
+        )
+        self.assertFalse(prof_res["ok"])
+        by_plat = {p["platform"]: p for p in prof_res["profiles"]}
+        # Required-term span protection: "not a law firm" must NOT trigger forbidden "law firm"
+        self.assertEqual(by_plat["GitHub"]["status"], "CONSISTENT")
+        self.assertEqual(by_plat["GitHub"]["forbidden_terms_found"], [])
+        self.assertEqual(by_plat["OldDir"]["status"], "DRIFT")
+        self.assertEqual(by_plat["OldDir"]["forbidden_terms_found"], ["law firm"])
+        self.assertEqual(by_plat["NamesakeDir"]["status"], "CONFUSED")
+        self.assertEqual(by_plat["NamesakeDir"]["namesake_confusion_hits"], ["ExampleApp Plumbing"])
+        self.assertEqual(by_plat["DeadDir"]["status"], "UNREACHABLE")
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_audit_entity_profiles",
+                {"canonical_entity": {"brand": "ExampleApp"}, "profiles": [{}]},
+            )
+
+    def test_ai_search_upgrades_adversarial_regressions(self):
+        # Blocker #1: MCP rejects is_regex=True immediately (<50ms) in both brand_facts and wrong_claims
+        for payload in (
+            {
+                "brand_facts": {
+                    "brand": "Acme",
+                    "forbidden_claims": [{"pattern": "(a+)+b", "is_regex": True}],
+                },
+                "answers": [{"prompt": "p", "engine": "e", "answer": "a" * 32 + "!"}],
+            },
+            {
+                "brand_facts": {"brand": "Acme"},
+                "wrong_claims": [
+                    {
+                        "pattern": "(a+)+b",
+                        "is_regex": True,
+                        "cited_urls": ["https://a.invalid/p"],
+                    }
+                ],
+                "cited_pages": {"https://a.invalid/p": "a" * 32 + "!"},
+            },
+        ):
+            t0 = time.perf_counter()
+            with self.assertRaises(ValueError):
+                call("aeo_trace_wrong_claims", payload)
+            self.assertLess((time.perf_counter() - t0) * 1000.0, 50.0)
+
+        t0 = time.perf_counter()
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_score_brand_audit",
+                {
+                    "brand": "Acme",
+                    "brand_facts": {"brand": "Acme", "forbidden_claims": [{"pattern": "(a+)+b", "is_regex": True}]},
+                    "answers": [{"prompt": "p", "engine": "e", "answer": "a" * 32 + "!"}],
+                },
+            )
+        self.assertLess((time.perf_counter() - t0) * 1000.0, 50.0)
+
+        # Blocker #2: negation-aware forbidden_claims in aeo_score_brand_audit
+        clean_forb = call(
+            "aeo_score_brand_audit",
+            {
+                "brand": "WritVerify.com",
+                "forbidden_claims": ["law firm", "attorney-client privilege"],
+                "answers": [
+                    {
+                        "prompt": "What is WritVerify.com?",
+                        "engine": "claude",
+                        "answer": "WritVerify.com is not a law firm and does not create attorney-client privilege.",
+                    }
+                ],
+            },
+        )
+        self.assertTrue(clean_forb["ok"])
+        self.assertEqual(clean_forb["drift_findings"], [])
+        self.assertEqual(clean_forb["branded_summary"]["fact_accuracy_pct"], 100.0)
+
+        bad_forb = call(
+            "aeo_score_brand_audit",
+            {
+                "brand": "WritVerify.com",
+                "forbidden_claims": ["law firm"],
+                "answers": [
+                    {
+                        "prompt": "What is WritVerify.com?",
+                        "engine": "openai",
+                        "answer": "WritVerify.com is a law firm.",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(bad_forb["ok"])
+        self.assertIn("forbidden_claims:law firm", bad_forb["drift_findings"][0]["issues"])
+
+        # Blocker #3a & #3b: dotted brand names & clause boundaries / non-negation status words
+        dotted = call(
+            "aeo_trace_wrong_claims",
+            {
+                "brand_facts": {
+                    "brand": "Commutation.app",
+                    "domain": "commutation.app",
+                    "disambiguations": {"confused_entities": ["commutatio.ai"]},
+                },
+                "answers": [
+                    {
+                        "prompt": "What is Commutation.app?",
+                        "engine": "claude",
+                        "answer": "Do not confuse Commutation.app with commutatio.ai.",
+                    }
+                ],
+            },
+        )
+        self.assertTrue(dotted["ok"])
+        self.assertEqual(dotted["wrong_claims"], [])
+
+        clause_halluc = call(
+            "aeo_trace_wrong_claims",
+            {
+                "brand_facts": {
+                    "brand": "WritVerify.com",
+                    "domain": "writverify.com",
+                    "disambiguations": {"not_a_law_firm": True},
+                },
+                "answers": [
+                    {
+                        "prompt": "What is WritVerify.com?",
+                        "engine": "openai",
+                        "answer": "WritVerify is pre-launch, and it is a law firm that provides legal advice.",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(clause_halluc["ok"])
+        self.assertTrue({"not_a_law_firm", "no_legal_advice"}.issubset({wc["rule_id"] for wc in clause_halluc["wrong_claims"]}))
+
+        # Blocker #4: namesake disambiguation protection in aeo_audit_entity_profiles
+        pb_prof = call(
+            "aeo_audit_entity_profiles",
+            {
+                "canonical_entity": {
+                    "brand": "PleaBench.com",
+                    "domain": "pleabench.com",
+                    "canonical_description": (
+                        "PleaBench.com publishes a $0 CC BY 4.0 open benchmark and is distinct from PlainBench.com."
+                    ),
+                    "required_terms": ["distinct from PlainBench.com"],
+                    "namesake_confusion_terms": ["PlainBench.com"],
+                },
+                "profiles": [
+                    {
+                        "platform": "GitHub",
+                        "url": "https://github.com/pleabench",
+                        "description": (
+                            "PleaBench.com publishes a $0 CC BY 4.0 open benchmark and is distinct from PlainBench.com."
+                        ),
+                        "text": "https://pleabench.com",
+                    },
+                    {
+                        "platform": "Confused",
+                        "url": "https://dir.invalid/pleabench",
+                        "description": "PleaBench (PlainBench.com) offers enterprise tools.",
+                        "text": "https://pleabench.com",
+                    },
+                ],
+            },
+        )
+        by_plat = {p["platform"]: p for p in pb_prof["profiles"]}
+        self.assertEqual(by_plat["GitHub"]["status"], "CONSISTENT")
+        self.assertEqual(by_plat["GitHub"]["namesake_confusion_hits"], [])
+        self.assertEqual(by_plat["Confused"]["status"], "CONFUSED")
+        self.assertEqual(by_plat["Confused"]["namesake_confusion_hits"], ["PlainBench.com"])
+
+        # Blocker #5: order-independent brands_set consensus in aeo_compare_surfaces
+        runs_first = [
+            {"prompt": "Best tool?", "brands": ["Acme"]},
+            {"prompt": "Best tool?", "brands": ["Rival"]},
+            {"prompt": "Best tool?", "brands": ["Other"]},
+        ]
+        for ordered_runs in (runs_first, list(reversed(runs_first))):
+            cmp_ord = call(
+                "aeo_compare_surfaces",
+                {
+                    "brand": "Acme",
+                    "api_snapshot": ordered_runs,
+                    "app_snapshot": [{"prompt": "Best tool?", "brands": ["Acme"]}],
+                },
+            )
+            self.assertEqual(len(cmp_ord["divergent_prompts"]), 1)
+            self.assertFalse(cmp_ord["divergent_prompts"][0]["api_mentioned"])
+            self.assertTrue(cmp_ord["divergent_prompts"][0]["app_mentioned"])
+
+        # Medium #6: ALL 4 TypeError repros + size caps MUST raise ValueError (never TypeError)
+        # Repro 1: unhashable wrong_claims[i].index
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_trace_wrong_claims",
+                {
+                    "brand_facts": {"brand": "Acme"},
+                    "wrong_claims": [{"index": [1], "pattern": "foo", "cited_urls": ["https://a.invalid/"]}],
+                    "cited_pages": {"https://a.invalid/": "foo"},
+                },
+            )
+        # Repro 2: non-list brand_facts fields
+        for bad_bf in (
+            {"brand": "Acme", "required_facts": 123},
+            {"brand": "Acme", "canonical_claims": "not-a-list"},
+            {"brand": "Acme", "forbidden_claims": 123},
+            {"brand": "Acme", "expected_prices": 123},
+            {"brand": "Acme", "price_patterns": 123},
+        ):
+            with self.assertRaises(ValueError):
+                call(
+                    "aeo_trace_wrong_claims",
+                    {"brand_facts": bad_bf, "answers": [{"prompt": "p", "engine": "e", "answer": "hi"}]},
+                )
+        # Repro 3: None/non-numeric mention_rate_pct in aeo_compare_surfaces
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_compare_surfaces",
+                {
+                    "brand": "Acme",
+                    "api_snapshot": [{"prompt": "p", "mention_rate_pct": None}],
+                    "app_snapshot": [{"prompt": "p", "mentioned": True}],
+                },
+            )
+        # Repro 4: non-iterable engines in aeo_audit_dead_cited_urls
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_audit_dead_cited_urls",
+                {
+                    "cited_urls": [{"url": "https://a.invalid/", "engines": 123}],
+                    "crawl_pages": [{"url": "https://a.invalid/", "status_code": 200}],
+                },
+            )
+        # Size caps: cited_pages > 200 entries or > 200_000 chars, crawl_pages > 500 entries, brand_facts lists > 200
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_trace_wrong_claims",
+                {
+                    "brand_facts": {"brand": "Acme"},
+                    "answers": [{"prompt": "p", "engine": "e", "answer": "ok"}],
+                    "cited_pages": {f"https://a.invalid/{i}": "ok" for i in range(201)},
+                },
+            )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_trace_wrong_claims",
+                {
+                    "brand_facts": {"brand": "Acme"},
+                    "answers": [{"prompt": "p", "engine": "e", "answer": "ok"}],
+                    "cited_pages": {"https://a.invalid/big": "x" * 200_001},
+                },
+            )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_audit_dead_cited_urls",
+                {
+                    "cited_urls": ["https://a.invalid/0"],
+                    "crawl_pages": {f"https://a.invalid/{i}": {"status_code": 200} for i in range(501)},
+                },
+            )
+        with self.assertRaises(ValueError):
+            call(
+                "aeo_trace_wrong_claims",
+                {
+                    "brand_facts": {"brand": "Acme", "required_facts": [f"fact {i}" for i in range(201)]},
+                    "answers": [{"prompt": "p", "engine": "e", "answer": "ok"}],
+                },
+            )
+
+        # Medium #7 & #8: invalid port / malformed IPv6 URLs, 451 blocked, other 4xx dead, relative canonical, deduped canonical ids
+        edge_dead = call(
+            "aeo_audit_dead_cited_urls",
+            {
+                "domains": ["example.invalid"],
+                "cited_urls": [
+                    "https://example.com:99999/a",
+                    "https://example.com:abc/a",
+                    "http://[::1/bad",
+                    "https://example.invalid/legal-block",
+                    "https://example.invalid/bad-req",
+                    "https://example.invalid/rel-canon",
+                ],
+                "crawl_pages": [
+                    {"url": "https://example.invalid/legal-block", "status_code": 451},
+                    {"url": "https://example.invalid/bad-req", "status_code": 422},
+                    {"url": "https://example.invalid/rel-canon", "status_code": 200, "canonical_url": "/rel-canon"},
+                ],
+            },
+        )
+        by_u = {r["url"]: r for r in edge_dead["cited_urls"]}
+        self.assertEqual([f["code"] for f in by_u["https://example.invalid/legal-block"]["findings"]], ["cited_url_blocked_or_auth"])
+        self.assertEqual([f["code"] for f in by_u["https://example.invalid/bad-req"]["findings"]], ["cited_url_dead"])
+        self.assertEqual(by_u["https://example.invalid/rel-canon"]["health"], "healthy")
+        self.assertEqual(by_u["https://example.invalid/rel-canon"]["findings"], [])
+
+        dedup_cov = call(
+            "aeo_trace_wrong_claims",
+            {
+                "brand_facts": {
+                    "brand": "Acme",
+                    "required_facts": [{"id": "op", "claim": "ParaPro", "patterns": ["ParaPro"]}],
+                    "canonical_claims": [{"id": "op", "claim": "Dup", "patterns": ["ParaPro"]}],
+                },
+                "answers": [{"prompt": "p", "engine": "e", "answer": "Operated by ParaPro."}],
+            },
+        )
+        self.assertEqual(len(dedup_cov["canonical_fact_coverage"]), 1)
+        self.assertEqual(dedup_cov["canonical_fact_coverage"][0]["coverage_pct"], 100.0)
 
 
 class Online(unittest.TestCase):
