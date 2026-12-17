@@ -1,5 +1,7 @@
 # geo-seo-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-paraproservices-geo-seo-kit-d824a077/badge.svg)](https://www.tensorblock.co/mcp/servers/github-paraproservices-geo-seo-kit-d824a077)
+
 Sixteen read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift, GSC conversational queries, server-log AI crawler blocks, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Fourteen tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
