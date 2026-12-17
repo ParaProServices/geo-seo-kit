@@ -1,5 +1,7 @@
 # geo-seo-kit
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/paraproservices-geo-seo-kit-kpm6mx?v=52518a336d513d9f5d496d52b6b4a8d0)](https://m8ven.ai/mcp/paraproservices-geo-seo-kit-kpm6mx?s=readme)
+
 **Open-source SEO, AEO, GEO & LLM Visibility Toolkit** — zero-runtime-dependency Python CLIs, an SSRF-hardened read-only MCP server, 11 portable Agent Skills, a universal multi-client installer, and an optional weekly LangGraph digest runner.
 
 **Live Docs & Toolkit Portal:** [https://geoseokit.ai.studio](https://geoseokit.ai.studio)
