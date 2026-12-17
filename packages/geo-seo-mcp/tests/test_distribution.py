@@ -16,8 +16,9 @@ class Distribution(unittest.TestCase):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
         self.assertEqual(project["dependencies"], [])
-        self.assertEqual(project["name"], "geo-seo-mcp")
+        self.assertEqual(project["name"], "geo-seo-kit-mcp")
         self.assertEqual(project["scripts"][project["name"]], "parapro_aeo_mcp.__main__:main")
+        self.assertEqual(project["scripts"]["geo-seo-mcp"], "parapro_aeo_mcp.__main__:main")
         self.assertIn("mcp-name: " + manifest["name"], README)
         self.assertEqual(manifest["version"], __version__)
         self.assertEqual(project["version"], __version__)

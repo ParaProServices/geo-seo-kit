@@ -4,9 +4,16 @@ Sixteen read-only Model Context Protocol tools check how easily an answer engine
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
-## Install from this checkout
+## Install
 
-Use Python 3.11 or later. Run this from the directory containing `pyproject.toml` in the environment you want your client to use.
+Install from PyPI (distribution name `geo-seo-kit-mcp`, installs the `geo-seo-mcp` command):
+
+```sh
+pip install geo-seo-kit-mcp
+geo-seo-mcp --self-test
+```
+
+Or install from this checkout (Python 3.11 or later; run from the directory containing `pyproject.toml`):
 
 ```sh
 python -m pip install .

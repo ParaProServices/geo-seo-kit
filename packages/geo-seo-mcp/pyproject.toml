@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "geo-seo-mcp"
+name = "geo-seo-kit-mcp"
 version = "0.3.2"
 description = "Read-only MCP tools for answer extractability, brand claims and source freshness"
 readme = "README.md"
@@ -19,6 +19,7 @@ Repository = "https://github.com/ParaProServices/geo-seo-kit"
 Issues = "https://github.com/ParaProServices/geo-seo-kit/issues"
 
 [project.scripts]
+geo-seo-kit-mcp = "parapro_aeo_mcp.__main__:main"
 geo-seo-mcp = "parapro_aeo_mcp.__main__:main"
 parapro-aeo-mcp = "parapro_aeo_mcp.__main__:main"
 

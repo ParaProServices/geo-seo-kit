@@ -40,13 +40,13 @@ pip install geo-seo-kit==0.3.2
 geo-seo --version
 # Expected: geo-seo 0.3.2
 
-# MCP companion (optional, Python 3.11+)
-pip install geo-seo-mcp==0.3.2
+# MCP companion (optional, Python 3.11+; PyPI distribution `geo-seo-kit-mcp`, installs `geo-seo-mcp`)
+pip install geo-seo-kit-mcp==0.3.2
 ```
 
 ### Register `geo-seo-mcp` per client
 
-Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 15 `aeo_*` tools:
+Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 16 `aeo_*` tools:
 
 | Client | Config file | Snippet |
 | --- | --- | --- |
