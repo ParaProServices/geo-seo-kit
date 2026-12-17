@@ -362,6 +362,53 @@ Audits Schema.org JSON-LD syntax, `@type` validity, required and recommended fie
 
 Analyzes exported AI search query fan-out traces offline across five formats (ChatGPT SSE/Frontshelf JSON, OpenAI Responses API `web_search_call` + `url_citation`, Gemini Grounding `groundingMetadata`, Claude `server_tool_use` `web_search` + `citations`, and simple normalized JSON). Computes recurring fan-out query frequency, commercial/comparison modifiers (`pricing`, `official`, `vs`, `alternatives`, `reviews`), pulled-vs-cited URL/domain funnel conversion rates, competitor queries, Rob Hallam brand classification buckets (`NOT_IN_FANOUT`, `IN_FANOUT_NOT_PULLED`, `PULLED_NOT_CITED`, `CITED` with top-rank check), and exact Google/Bing verification queries.
 
+### `aeo_audit_freshness_integrity` · offline
+
+```json
+{
+  "sitemap_entries": [
+    {"url": "https://example.invalid/", "lastmod": "2026-12-10"},
+    {"url": "https://example.invalid/guide", "lastmod": "2026-11-18"},
+    {"url": "https://example.invalid/pricing", "lastmod": "2026-10-05"},
+    {"url": "https://example.invalid/about", "lastmod": "2026-09-20"},
+    {"url": "https://example.invalid/faq", "lastmod": "2026-08-12"}
+  ],
+  "pages": [
+    {
+      "url": "https://example.invalid/",
+      "datePublished": "2026-06-01",
+      "dateModified": "2026-12-10"
+    }
+  ],
+  "reference_date": "2026-12-17"
+}
+```
+
+Audits Google Search Quality Rater Guidelines Section 9.4 (Dec 10, 2026) freshness integrity offline across sitemap `<lastmod>` and page JSON-LD `datePublished`/`dateModified`: flags uniform build-date sitemaps (`>= 5` URLs with `>= 80%` sharing one calendar day), future dates (`> today UTC + 1 day`), inverted `dateModified < datePublished`, and `> 30`-day drift between sitemap `<lastmod>` and JSON-LD `dateModified`.
+
+### `aeo_classify_gsc_delta` · offline
+
+```json
+{
+  "rows": [
+    {
+      "url": "https://example.invalid/guide",
+      "clicks_before": 240,
+      "clicks_after": 110,
+      "impressions_before": 5000,
+      "impressions_after": 5100,
+      "position_before": 2.2,
+      "position_after": 2.4
+    }
+  ],
+  "baseline_end": "2026-12-01",
+  "compare_start": "2026-12-02",
+  "compare_end": "2026-12-16"
+}
+```
+
+Classifies Google Search Console Compare Pages exports (normalized JSON rows or raw Compare CSV text) offline into `POSITION`, `DEMAND`, `CTR_AIO`, `GAIN`, `FLAT`, or `MIXED` click-delta buckets, overlays the built-in verified Google Search Status Dashboard rollout timeline (Nov 2026 Core, Dec 2026 Core, Dec 2026 Spam, Jan 2027 Core preannounced), warns when `baseline_end` falls inside an active rollout window, and returns top losing pages plus top 3 recommended actions.
+
 ## Protocol and tests
 
 The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.

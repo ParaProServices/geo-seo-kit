@@ -18,7 +18,9 @@ from . import (
     cwv,
     fanout,
     freshness,
+    freshness_integrity,
     gsc,
+    gsc_delta,
     join_gsc,
     link_graph,
     lint,
@@ -126,6 +128,14 @@ COMMANDS = {
     "fanout": (
         fanout,
         "Analyze offline AI search query fan-out traces, pulled-vs-cited funnels, and brand visibility buckets",
+    ),
+    "freshness-integrity": (
+        freshness_integrity,
+        "Audit QRG Section 9.4 freshness integrity across sitemap <lastmod> and JSON-LD datePublished/dateModified",
+    ),
+    "gsc-delta": (
+        gsc_delta,
+        "Classify GSC Compare Pages click deltas (POSITION/DEMAND/CTR_AIO/GAIN/FLAT/MIXED) with Google rollout overlay",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

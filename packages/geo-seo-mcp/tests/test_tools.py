@@ -31,7 +31,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 16)
+        self.assertEqual(len(tools), 18)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -1584,6 +1584,189 @@ class Offline(unittest.TestCase):
         self.assertEqual(norm_res["classification"]["bucket"], "NOT_IN_FANOUT")
         with self.assertRaises(ValueError):
             call("aeo_analyze_fanout", {"traces": {"unrecognized": 1}})
+
+    def test_audit_freshness_integrity_mcp_tool(self):
+        # 1. Honest varied dates -> PASS
+        honest_xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>https://example.invalid/</loc><lastmod>2026-12-10</lastmod></url>"
+            "<url><loc>https://example.invalid/a</loc><lastmod>2026-11-18</lastmod></url>"
+            "<url><loc>https://example.invalid/b</loc><lastmod>2026-10-05</lastmod></url>"
+            "<url><loc>https://example.invalid/c</loc><lastmod>2026-09-20</lastmod></url>"
+            "<url><loc>https://example.invalid/d</loc><lastmod>2026-08-12</lastmod></url>"
+            "</urlset>"
+        )
+        ok_res = call(
+            "aeo_audit_freshness_integrity",
+            {
+                "sitemap_xml": honest_xml,
+                "pages": [
+                    {
+                        "url": "https://example.invalid/",
+                        "datePublished": "2026-06-01",
+                        "dateModified": "2026-12-10",
+                    }
+                ],
+                "reference_date": "2026-12-17",
+            },
+        )
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["findings"], [])
+
+        # 2. Uniform build date + future date + reversed dates + >30d mismatch -> FLAG all
+        bad_xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            "<url><loc>https://example.invalid/p1</loc><lastmod>2026-12-16T00:00:01Z</lastmod></url>"
+            "<url><loc>https://example.invalid/p2</loc><lastmod>2026-12-16T00:00:02Z</lastmod></url>"
+            "<url><loc>https://example.invalid/p3</loc><lastmod>2026-12-16T00:00:03Z</lastmod></url>"
+            "<url><loc>https://example.invalid/p4</loc><lastmod>2026-12-16</lastmod></url>"
+            "<url><loc>https://example.invalid/future</loc><lastmod>2026-12-22</lastmod></url>"
+            "</urlset>"
+        )
+        bad_res = call(
+            "aeo_audit_freshness_integrity",
+            {
+                "sitemap_xml": bad_xml,
+                "pages": [
+                    {
+                        "url": "https://example.invalid/p1",
+                        "datePublished": "2026-11-01",
+                        "dateModified": "2026-09-15",
+                    }
+                ],
+                "reference_date": "2026-12-17",
+            },
+        )
+        self.assertFalse(bad_res["ok"])
+        codes = {f["code"] for f in bad_res["findings"]}
+        self.assertEqual(
+            codes,
+            {
+                "sitemap_uniform_lastmod",
+                "freshness_future_date",
+                "schema_date_order_invalid",
+                "schema_date_modified_mismatch",
+            },
+        )
+
+        # 3. < 5 URL small sitemap -> no false positive
+        small_res = call(
+            "aeo_audit_freshness_integrity",
+            {
+                "sitemap_entries": [
+                    {"url": f"https://example.invalid/{i}", "lastmod": "2026-12-16"}
+                    for i in range(4)
+                ],
+                "reference_date": "2026-12-17",
+            },
+        )
+        self.assertTrue(small_res["ok"])
+
+        # 4. Missing data inputs rejected
+        with self.assertRaises(ValueError):
+            call("aeo_audit_freshness_integrity", {"reference_date": "2026-12-17"})
+
+    def test_classify_gsc_delta_mcp_tool(self):
+        # 1. Normalized JSON rows covering all buckets + baseline overlap warning
+        rows = [
+            {
+                "url": "https://example.invalid/pos",
+                "clicks_before": 300,
+                "clicks_after": 120,
+                "impressions_before": 2500,
+                "impressions_after": 2000,
+                "position_before": 4.0,
+                "position_after": 7.5,
+            },
+            {
+                "url": "https://example.invalid/demand",
+                "clicks_before": 150,
+                "clicks_after": 90,
+                "impressions_before": 1000,
+                "impressions_after": 650,
+                "position_before": 3.0,
+                "position_after": 3.2,
+            },
+            {
+                "url": "https://example.invalid/aio",
+                "clicks_before": 240,
+                "clicks_after": 110,
+                "impressions_before": 5000,
+                "impressions_after": 5200,
+                "position_before": 2.1,
+                "position_after": 2.3,
+            },
+            {
+                "url": "https://example.invalid/gain",
+                "clicks_before": 100,
+                "clicks_after": 190,
+                "impressions_before": 2000,
+                "impressions_after": 3000,
+                "position_before": 4.5,
+                "position_after": 2.8,
+            },
+            {
+                "url": "https://example.invalid/flat",
+                "clicks_before": 50,
+                "clicks_after": 50,
+                "impressions_before": 1000,
+                "impressions_after": 1020,
+                "position_before": 5.0,
+                "position_after": 5.2,
+            },
+            {
+                "url": "https://example.invalid/mixed",
+                "clicks_before": 50,
+                "clicks_after": 50,
+                "impressions_before": 1000,
+                "impressions_after": 1400,
+                "position_before": 5.0,
+                "position_after": 7.2,
+            },
+        ]
+        res = call(
+            "aeo_classify_gsc_delta",
+            {
+                "rows": rows,
+                "baseline_start": "2026-11-28",
+                "baseline_end": "2026-12-05",
+                "compare_start": "2026-12-06",
+                "compare_end": "2026-12-16",
+            },
+        )
+        self.assertTrue(res["ok"])
+        by_url = {p["url"]: p["bucket"] for p in res["pages"]}
+        self.assertEqual(by_url["https://example.invalid/pos"], "POSITION")
+        self.assertEqual(by_url["https://example.invalid/demand"], "DEMAND")
+        self.assertEqual(by_url["https://example.invalid/aio"], "CTR_AIO")
+        self.assertEqual(by_url["https://example.invalid/gain"], "GAIN")
+        self.assertEqual(by_url["https://example.invalid/flat"], "FLAT")
+        self.assertEqual(by_url["https://example.invalid/mixed"], "MIXED")
+        self.assertEqual(res["summary"]["dominant_loss_driver"], "POSITION")
+        self.assertTrue(
+            any(w["code"] == "baseline_overlaps_update_window" and w["update_id"] == "dec-2026-core" for w in res["warnings"])
+        )
+        self.assertEqual(len(res["recommended_actions"]), 3)
+        self.assertEqual(res["recommended_actions"][0]["bucket"], "BASELINE_HYGIENE")
+
+        # 2. Raw GSC Compare CSV text input works offline
+        csv_text = (
+            "Top pages,Last 7 days Clicks,Previous 7 days Clicks,"
+            "Last 7 days Impressions,Previous 7 days Impressions,"
+            "Last 7 days CTR,Previous 7 days CTR,"
+            "Last 7 days Position,Previous 7 days Position\n"
+            "https://example.invalid/aio-csv,60,180,4200,4000,1.43%,4.5%,2.0,2.1\n"
+        )
+        csv_res = call(
+            "aeo_classify_gsc_delta",
+            {"csv_text": csv_text, "baseline_end": "2026-12-01"},
+        )
+        self.assertEqual(csv_res["pages"][0]["bucket"], "CTR_AIO")
+        self.assertEqual(csv_res["warnings"], [])
+
+        # 3. Missing rows/csv_text rejected
+        with self.assertRaises(ValueError):
+            call("aeo_classify_gsc_delta", {"baseline_end": "2026-12-01"})
 
 
 class Online(unittest.TestCase):

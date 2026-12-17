@@ -17,6 +17,8 @@ from .audits import (
     score_brand_audit,
 )
 from .fanout import analyze_fanout
+from .freshness_integrity import audit_freshness_integrity
+from .gsc_delta import classify_gsc_delta
 from .parity_schema import audit_schema, check_md_parity
 
 
@@ -488,6 +490,98 @@ TOOLS = {
             "traces",
         ),
         analyze_fanout,
+    ),
+    "aeo_audit_freshness_integrity": (
+        "Audit QRG Section 9.4 (Dec 10, 2026) freshness integrity offline across sitemap <lastmod> and page JSON-LD datePublished/dateModified (uniform build dates, future dates, inverted dates, >30-day mismatch).",
+        {
+            **obj(
+                {
+                    "sitemap_xml": string(),
+                    "sitemap_entries": {
+                        **array(
+                            obj(
+                                {
+                                    "url": string(2048),
+                                    "lastmod": {"type": "string", "maxLength": 64},
+                                },
+                                "url",
+                            ),
+                            max_items=5000,
+                        ),
+                        "minItems": 1,
+                    },
+                    "pages": {
+                        **array(
+                            obj(
+                                {
+                                    "url": string(2048),
+                                    "html": string(),
+                                    "jsonld": {
+                                        "anyOf": [
+                                            string(),
+                                            {"type": "object", "minProperties": 1},
+                                            {**array({"type": "object"}), "minItems": 1},
+                                        ]
+                                    },
+                                    "datePublished": string(64),
+                                    "dateModified": string(64),
+                                    "sitemap_lastmod": string(64),
+                                },
+                                "url",
+                            ),
+                            max_items=500,
+                        ),
+                        "minItems": 1,
+                    },
+                    "reference_date": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                    "mismatch_threshold_days": {"type": "integer", "minimum": 0, "maximum": 3650},
+                }
+            ),
+            "minProperties": 1,
+        },
+        audit_freshness_integrity,
+    ),
+    "aeo_classify_gsc_delta": (
+        "Classify Google Search Console Compare Pages click deltas offline into POSITION, DEMAND, CTR_AIO, GAIN, FLAT, or MIXED buckets with Google Search Status Dashboard rollout timeline overlay and baseline-overlap warnings.",
+        {
+            **obj(
+                {
+                    "rows": {
+                        **array(
+                            obj(
+                                {
+                                    "url": string(2048),
+                                    "clicks_before": {"type": "integer", "minimum": 0},
+                                    "clicks_after": {"type": "integer", "minimum": 0},
+                                    "impressions_before": {"type": "integer", "minimum": 0},
+                                    "impressions_after": {"type": "integer", "minimum": 0},
+                                    "position_before": {"type": "number", "minimum": 0},
+                                    "position_after": {"type": "number", "minimum": 0},
+                                },
+                                "url",
+                                "clicks_before",
+                                "clicks_after",
+                                "impressions_before",
+                                "impressions_after",
+                                "position_before",
+                                "position_after",
+                            ),
+                            max_items=5000,
+                        ),
+                        "minItems": 1,
+                    },
+                    "csv_text": string(),
+                    "baseline_start": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                    "baseline_end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                    "compare_start": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                    "compare_end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                    "top_n": {"type": "integer", "minimum": 1, "maximum": 500},
+                    "incidents": array({"type": "object", "minProperties": 1}, max_items=200),
+                }
+            ),
+            "minProperties": 1,
+        },
+        classify_gsc_delta,
     ),
 }
 
