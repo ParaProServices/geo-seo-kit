@@ -149,7 +149,7 @@ The two claim tools use case-insensitive literal phrases and local English negat
 {"url":"https://schema.org/"}
 ```
 
-Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare the provided fields and report `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs), `changed` (either differs), and before/after values under `diff`.
+Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare all provided snapshot fields (`url`, `final_url`, `normalization`, `sha256`, `etag`, `last_modified`) and report `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs), `changed` (any compared snapshot field differs, including redirect target `final_url` or `normalization`), and before/after values under `diff`.
 
 HTML uses extracted visible text. Text, JSON and XML use decoded text. Both normalize Unicode to NFC and collapse whitespace before hashing UTF-8 bytes. PDF files use original bytes after basic header and end-marker checks. Changes to markup or link targets alone can go undetected. No snapshots are stored by the server.
 
@@ -185,7 +185,7 @@ Scores multi-run stateless LLM answers offline for mention, recommendation, and 
 }
 ```
 
-Applies the conversational (`^(\S+\s){6,}\S+$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions.
+Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions.
 
 ### `aeo_analyze_bot_logs` · offline
 
@@ -454,7 +454,7 @@ Checks answers against canonical `brand_facts` (or takes pre-computed `wrong_cla
 }
 ```
 
-Compares automated API snapshots against signed-in consumer-app or fan-out snapshots offline on matching prompts, reporting mention/recommendation agreement, brand and citation Jaccard overlap, API-only wins, app-only wins, and divergent prompts.
+Compares automated API snapshots against signed-in consumer-app or fan-out snapshots (including `traces` wrappers with `answer_text` and native `aeo_analyze_fanout` reports) offline on matching prompts, reporting mention/recommendation agreement, brand and citation Jaccard overlap, API-only wins, app-only wins, and divergent prompts. Note: multi-trace aggregate `aeo_analyze_fanout` reports summarize per-trace buckets without per-trace `answer_text` or per-trace `cited_urls`; pass raw/normalized `traces` when full-text recommendation and per-prompt citation overlap are needed.
 
 ### `aeo_audit_dead_cited_urls` · offline
 

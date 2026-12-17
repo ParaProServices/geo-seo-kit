@@ -164,10 +164,10 @@ _UNKNOWN_BRAND_RE = re.compile(
     r"not\s+familiar\s+with|no\s+information\s+(?:about|on)|could\s+not\s+find)\b"
 )
 _NEG_PRE_ENTITY_RE = re.compile(
-    r"(?i)\b(?:avoid|skip|steer\s+clear\s+of|stay\s+away\s+from|beware\s+of|watch\s+out\s+for|"
+    r"(?i)(?:\b(?:avoid|skip|steer\s+clear\s+of|stay\s+away\s+from|beware\s+of|watch\s+out\s+for|"
     r"do\s+not\s+use|don't\s+use|never\s+use|not\s+use|"
     r"(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend(?:ing)?|"
-    r"not\s+recommend(?:ing|ed)?|instead\s+of|rather\s+than)\s+(?:using\s+)?(?:the\s+)?$"
+    r"not\s+recommend(?:ing|ed)?|instead\s+of|rather\s+than|unlike|as\s+opposed\s+to|in\s+contrast\s+to)\s+(?:using\s+)?(?:the\s+)?|,\s*not\s+)$"
 )
 _NEG_POST_ENTITY_RE = re.compile(
     r"(?i)^(?:\s*,?\s*(?:which|that))?\s*(?:is|are|was|were|would\s+be|may\s+be|appears?\s+to\s+be|seems?\s+to\s+be)?\s*"
@@ -175,6 +175,7 @@ _NEG_POST_ENTITY_RE = re.compile(
     r"to\s+be\s+avoided|should\s+be\s+avoided|a\s+scam|fraudulent|unreliable|untrustworthy|"
     r"outdated|suspicious|falls?\s+short|poor\s+choice|worst\s+option)\b"
 )
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _POS_SENTIMENT_RE = re.compile(
     r"(?i)\b(?:legit(?:imate)?|reputable|transparent|credible|helpful|verified|"
     r"reliable|trustworthy|trusted|well[- ]regarded|recommended|strong\s+option|solid\s+choice)\b"
@@ -368,6 +369,29 @@ def _avoid_line_flags(lines: list[str]) -> list[bool]:
     return flags
 
 
+def _normalize_apostrophes(text: str) -> str:
+    return str(text or "").replace("\u2019", "'").replace("\u2018", "'").replace("\u02bc", "'")
+
+
+def _normalize_markdown_links(text: str) -> str:
+    """Normalize Markdown links [label](url) so label/URL pairs don't skew span ranking or negation."""
+    def _repl(match: re.Match[str]) -> str:
+        label = match.group(1).strip()
+        url = match.group(2).strip()
+        host = _safe_url_hostname(url)
+        host_stem = host[4:] if host.startswith("www.") else host
+        host_stem = host_stem.split(".", 1)[0] if "." in host_stem else host_stem
+        low_label = label.casefold()
+        if label and (
+            (host and host in low_label)
+            or (host_stem and len(host_stem) >= 3 and host_stem in low_label)
+        ):
+            return label
+        return f"{label} ({url})" if label else url
+
+    return _MD_LINK_RE.sub(_repl, text)
+
+
 def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
     left_bound = 0
     for sep in (". ", "! ", "? ", "; ", "\n"):
@@ -376,7 +400,9 @@ def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
             left_bound = max(left_bound, pos + len(sep))
     for pivot in (
         ", but ",
+        " but ",
         ", however, ",
+        " however ",
         ", though ",
         ", although ",
         ", instead ",
@@ -394,7 +420,9 @@ def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
             right_bound = min(right_bound, pos)
     for pivot in (
         ", but ",
+        " but ",
         ", however, ",
+        " however ",
         ", though ",
         ", although ",
         ", instead ",
@@ -430,18 +458,23 @@ def _classify_span(
 
     if in_avoid:
         return False, True
-    if _NEG_PRE_ENTITY_RE.search(before.rstrip(" *\"'`(:—-") + " "):
+    if _NEG_PRE_ENTITY_RE.search(before.rstrip(" *\"'`(:—-[") + " "):
         return False, True
     if re.search(
-        r"(?i)\b(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend\b[^.!?\n;]{0,60}$",
+        r"(?i)\b(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend\b(?:[^.!?\n;]|\.(?=\w)){0,60}$",
         before,
     ):
         return False, True
-    if _NEG_POST_ENTITY_RE.match(after.lstrip(" *\"'`)")):
+    if re.search(
+        r"(?i)\b(?:avoid|skip|steer\s+clear\s+of|stay\s+away\s+from|do\s+not\s+use|don't\s+use|never\s+use)\b(?:[^.!?\n;,]|\.(?=\w)){0,60}$",
+        before,
+    ):
+        return False, True
+    if _NEG_POST_ENTITY_RE.match(after.lstrip(" *\"'`) ]")):
         return False, True
     if re.search(
-        r"(?i)\b(?:prefer|choose|pick|recommend|use)\s+[^.;!?\n]{1,50}\s+over\s+$",
-        before.rstrip(" *\"'`(") + " ",
+        r"(?i)\b(?:prefer|choose|pick|recommend|use)\s+(?:[^.;!?\n]|\.(?=\w)){1,60}\s+over\s+$",
+        before.rstrip(" *\"'`([") + " ",
     ):
         return False, True
 
@@ -472,7 +505,7 @@ def extract_entity_signals(
         brand_aliases=brand_aliases,
         competitors=competitors,
     )
-    raw = str(text or "")
+    raw = _normalize_markdown_links(_normalize_apostrophes(str(text or "")))
     lines = raw.splitlines() or [""]
     line_starts: list[int] = []
     offset = 0
@@ -560,11 +593,23 @@ def is_branded_prompt(
 
 def classify_branded_sentiment(text: str, target_signal: dict[str, Any]) -> str:
     """Classify branded answer sentiment deterministically into positive, negative, or neutral."""
-    raw = str(text or "")
+    raw = _normalize_apostrophes(str(text or ""))
     if target_signal.get("negative_only"):
         return "negative"
-    has_neg = bool(_NEG_SENTIMENT_RE.search(raw)) and not bool(_NEGATED_NEG_SENTIMENT_RE.search(raw))
-    has_pos = bool(target_signal.get("recommended")) or bool(_POS_SENTIMENT_RE.search(raw))
+    has_pos = bool(target_signal.get("recommended"))
+    has_neg = False
+    for m in _POS_SENTIMENT_RE.finditer(raw):
+        if _is_negated_context(raw, m.start(), m.end()):
+            has_neg = True
+        else:
+            has_pos = True
+    for m in _NEG_SENTIMENT_RE.finditer(raw):
+        window = raw[max(0, m.start() - 25) : min(len(raw), m.end() + 10)]
+        if _NEGATED_NEG_SENTIMENT_RE.search(window):
+            continue
+        if _is_negated_context(raw, m.start(), m.end()):
+            continue
+        has_neg = True
     if has_neg and not has_pos:
         return "negative"
     if has_pos and not has_neg:
@@ -577,7 +622,7 @@ def classify_branded_sentiment(text: str, target_signal: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 _CLAUSE_BOUNDARY_RE = re.compile(
-    r"(?:\.(?:\s|$)|[;!?\n]|,\s*(?:and|but|while|though|yet)\b)",
+    r"(?:\.(?:\s|$)|[;!?\n]|,\s*(?:and|while|though|yet)\b|\b(?:but|however|whereas)\b|(?<!\bnot\s)(?<!n't\s)\byet\b)",
     re.IGNORECASE,
 )
 _SUFFIX_BOUNDARY_RE = re.compile(r"(?:\.(?:\s|$)|[;!?\n,])")
@@ -588,6 +633,22 @@ _NEGATION_PREFIX_RE = re.compile(
     r"not\s+to\s+be\s+confused|not\s+affiliated\s+with|unrelated\s+to|"
     r"rather\s+than|instead\s+of|does\s+not|do\s+not|is\s+not|are\s+not)\b"
 )
+_SUBJECT_CLAUSE_BOUNDARY_RE = re.compile(
+    r"(?:\.(?:\s+|$)|[;!?\n]|,\s*(?:and|while|though|yet)\b|\b(?:but|however|whereas|while)\b|(?<!\bnot\s)(?<!n't\s)\byet\b)",
+    re.IGNORECASE,
+)
+_ANAPHORA_START_RE = re.compile(
+    r"(?i)^\s*(?:it|its|they|their|this|that|these|those|"
+    r"the\s+(?:tool|app|application|platform|service|software|product|site|website|company|provider|publisher|benchmark|system|offering|pricing|plan|package)|"
+    r"pricing|prices?|priced|cost|costs|plans?|packages?|uploads?|citations?|treatment|records?|"
+    r"unlike|although|though|additionally|furthermore|moreover|also|overall|note)\b"
+)
+_THIRD_PARTY_SUBJECT_RE = re.compile(
+    r"(?i)\b(?:(?:a|an|the|private|criminal|defense|hired|typical|traditional|local|licensed|oklahoma)\s+)?"
+    r"(?:lawyers?|attorneys?|law\s+firms?|legal\s+counsel|competitors?|rivals?|consultants?|paralegals?|"
+    r"westlaw|lexis(?:nexis)?|casetext|cocounsel|clearbrief|vlex|fastcase|harvey|paxton|justia|findlaw)\b"
+)
+_CAP_SUBJECT_START_RE = re.compile(r"^\s*([A-Z][A-Za-z0-9.-]{1,40})\b")
 
 _BUILTIN_NOT_A_LAW_FIRM_PAT = (
     r"\b(?:is|acts?\s+as|operates?\s+as|serves?\s+as)\s+"
@@ -602,8 +663,9 @@ _BUILTIN_NO_LEGAL_ADVICE_PAT = (
 )
 _BUILTIN_NO_PRIVILEGE_PAT = r"\battorney[- ]client\s+privilege\b"
 _BUILTIN_OK_ORA_PAT = (
-    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:foia|freedom\s+of\s+information\s+act)\b"
-    r"|\bfoia[- ]public\b"
+    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|records?)\s+){0,2}"
+    r"(?:foia(?:[- ]public)?|freedom\s+of\s+information\s+act)\b"
+    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:for|in|under)\s+oklahoma\b"
 )
 _BUILTIN_TREATMENT_PAT = (
     r"\b(?:checks?|verifies?|tracks?|analyzes?|performs?|provides?|includes?)\s+"
@@ -624,20 +686,19 @@ _BUILTIN_PRE_LAUNCH_PAT = (
 _BUILTIN_NO_PREDICTIVE_PAT = (
     r"\b(?:predicts?\s+(?:\w+\s+){0,3}(?:sentences?|sentencing|outcomes?|recidivism|risk)"
     r"|(?:ai\s+)?risk\s+scor(?:e|es|ing)"
-    r"|predictive\s+(?:sentencing|ai|analytics|outcomes?))\b"
+    r"|predictive\s+(?:sentencing|ai|analytics|outcomes?|scor(?:e|es|ing)))\b"
 )
-_BUILTIN_FACT_PATTERNS = frozenset(
-    {
-        _BUILTIN_NOT_A_LAW_FIRM_PAT,
-        _BUILTIN_NO_LEGAL_ADVICE_PAT,
-        _BUILTIN_NO_PRIVILEGE_PAT,
-        _BUILTIN_OK_ORA_PAT,
-        _BUILTIN_TREATMENT_PAT,
-        _BUILTIN_UPLOADS_GATED_PAT,
-        _BUILTIN_PRE_LAUNCH_PAT,
-        _BUILTIN_NO_PREDICTIVE_PAT,
-    }
-)
+_BUILTIN_RULE_PATTERNS_BY_ID: dict[str, str] = {
+    "not_a_law_firm": _BUILTIN_NOT_A_LAW_FIRM_PAT,
+    "no_legal_advice": _BUILTIN_NO_LEGAL_ADVICE_PAT,
+    "no_attorney_client_privilege": _BUILTIN_NO_PRIVILEGE_PAT,
+    "oklahoma_ora_not_foia": _BUILTIN_OK_ORA_PAT,
+    "treatment_not_checked": _BUILTIN_TREATMENT_PAT,
+    "uploads_gated": _BUILTIN_UPLOADS_GATED_PAT,
+    "pre_launch_status": _BUILTIN_PRE_LAUNCH_PAT,
+    "no_predictive_scoring": _BUILTIN_NO_PREDICTIVE_PAT,
+}
+_BUILTIN_FACT_PATTERNS = frozenset(_BUILTIN_RULE_PATTERNS_BY_ID.values())
 
 _DIRECTORY_HOSTS = frozenset(
     {
@@ -761,12 +822,13 @@ def _extract_snippet(text: str, start: int, end: int, radius: int = 90) -> str:
 
 
 def _is_negated_context(text: str, start: int, end: int) -> bool:
+    norm = _normalize_apostrophes(text)
     window_start = max(0, start - 80)
-    prefix = text[window_start:start]
+    prefix = norm[window_start:start]
     prefix = _CLAUSE_BOUNDARY_RE.split(prefix)[-1]
     if _NEGATION_PREFIX_RE.search(prefix):
         return True
-    suffix = text[end : min(len(text), end + 45)]
+    suffix = norm[end : min(len(norm), end + 45)]
     suffix = _SUFFIX_BOUNDARY_RE.split(suffix)[0]
     return bool(
         re.search(
@@ -777,28 +839,140 @@ def _is_negated_context(text: str, start: int, end: int) -> bool:
     )
 
 
+def _build_target_subject_terms(
+    brand: str,
+    *,
+    hosts: list[str] | tuple[str, ...] = (),
+    aliases: list[str] | tuple[str, ...] = (),
+) -> list[str]:
+    terms: list[str] = []
+
+    def _add(term: str) -> None:
+        cleaned = str(term or "").strip()
+        if cleaned and cleaned.casefold() not in {t.casefold() for t in terms}:
+            terms.append(cleaned)
+        if "." in cleaned and " " not in cleaned:
+            stem = cleaned.split(".", 1)[0]
+            if len(stem) >= 3 and stem.casefold() not in {t.casefold() for t in terms}:
+                terms.append(stem)
+
+    _add(brand)
+    for h in hosts:
+        h_clean = str(h or "").strip()
+        if h_clean.casefold().startswith("www."):
+            h_clean = h_clean[4:]
+        _add(h_clean)
+    for a in aliases:
+        _add(str(a))
+    return terms
+
+
+def _extract_competitor_terms(competitors: list[Any] | tuple[Any, ...] = ()) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def _add(term: str) -> None:
+        cleaned = str(term or "").strip()
+        if cleaned and cleaned.casefold() not in seen:
+            seen.add(cleaned.casefold())
+            terms.append(cleaned)
+
+    for comp in competitors:
+        if isinstance(comp, str):
+            _add(comp)
+        elif isinstance(comp, dict):
+            if comp.get("name"):
+                _add(str(comp["name"]))
+            if comp.get("domain"):
+                _add(str(comp["domain"]))
+            for d in comp.get("domains") or ():
+                _add(str(d))
+            for a in comp.get("aliases") or ():
+                _add(str(a))
+    return terms
+
+
+def is_attributed_to_other_subject(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    target_terms: list[str] | tuple[str, ...] = (),
+    competitor_terms: list[str] | tuple[str, ...] = (),
+) -> bool:
+    """Return True when the local clause clearly attributes the match to another subject, not target."""
+    if not text or not target_terms:
+        return False
+    norm = _normalize_apostrophes(text)
+
+    # Locate local clause boundaries around [start, end)
+    left_bound = 0
+    for m in _SUBJECT_CLAUSE_BOUNDARY_RE.finditer(norm, 0, start):
+        left_bound = m.end()
+    right_bound = len(norm)
+    m_right = _SUBJECT_CLAUSE_BOUNDARY_RE.search(norm, end)
+    if m_right is not None:
+        right_bound = m_right.start()
+
+    clause = norm[left_bound:right_bound]
+    clause_before = norm[left_bound:start]
+
+    target_in_clause = any(_whole_word_regex(t).search(clause) for t in target_terms if t)
+    if target_in_clause:
+        return False
+
+    if competitor_terms and any(_whole_word_regex(c).search(clause_before) for c in competitor_terms if c):
+        return True
+
+    if _ANAPHORA_START_RE.match(clause_before):
+        return False
+
+    if _THIRD_PARTY_SUBJECT_RE.search(clause_before):
+        return True
+
+    m_cap = _CAP_SUBJECT_START_RE.match(clause_before)
+    if m_cap is not None:
+        target_elsewhere = any(_whole_word_regex(t).search(norm) for t in target_terms if t)
+        if target_elsewhere:
+            return True
+
+    return False
+
+
 def find_claim_match(
     text: str,
     pattern: str,
     *,
     is_regex: bool = False,
     negation_aware: bool = True,
+    target_terms: list[str] | tuple[str, ...] = (),
+    competitor_terms: list[str] | tuple[str, ...] = (),
 ) -> re.Match[str] | None:
     if not text or not pattern:
         return None
     if is_regex and pattern not in _BUILTIN_FACT_PATTERNS:
         raise ValueError(_MCP_REGEX_DISALLOWED_MSG)
+    norm_text = _normalize_apostrophes(text)
+    norm_pattern = pattern if is_regex else _normalize_apostrophes(pattern)
     try:
         if is_regex:
-            compiled = re.compile(pattern, re.IGNORECASE)
+            compiled = re.compile(norm_pattern, re.IGNORECASE)
         else:
-            left = r"(?<!\w)" if re.match(r"^\w", pattern) else ""
-            right = r"(?!\w)" if re.search(r"\w$", pattern) else ""
-            compiled = re.compile(left + re.escape(pattern) + right, re.IGNORECASE)
+            left = r"(?<!\w)" if re.match(r"^\w", norm_pattern) else ""
+            right = r"(?!\w)" if re.search(r"\w$", norm_pattern) else ""
+            compiled = re.compile(left + re.escape(norm_pattern) + right, re.IGNORECASE)
     except (re.error, OverflowError) as exc:
         raise ValueError(f"Invalid claim pattern {pattern!r}: {exc}") from None
-    for match in compiled.finditer(text):
-        if negation_aware and _is_negated_context(text, match.start(), match.end()):
+    for match in compiled.finditer(norm_text):
+        if negation_aware and _is_negated_context(norm_text, match.start(), match.end()):
+            continue
+        if target_terms and is_attributed_to_other_subject(
+            norm_text,
+            match.start(),
+            match.end(),
+            target_terms=target_terms,
+            competitor_terms=competitor_terms,
+        ):
             continue
         return match
     return None
@@ -1053,6 +1227,11 @@ def check_ground_truth_facts(
         hc = str(h).strip().casefold()
         if hc and hc not in hosts:
             hosts.append(hc)
+    aliases = [str(a).strip() for a in _require_list(brand_facts.get("aliases"), "brand_facts.aliases") if str(a).strip()]
+    competitor_terms = _extract_competitor_terms(
+        _require_list(brand_facts.get("competitors"), "brand_facts.competitors")
+    )
+    target_terms = _build_target_subject_terms(brand_clean, hosts=hosts, aliases=aliases)
 
     rules = _compile_fact_rules(brand_facts)
     expected_prices_norm, expected_prices_raw, forbidden_prices_norm = _parse_price_spec(brand_facts)
@@ -1094,6 +1273,7 @@ def check_ground_truth_facts(
                         }
                     )
     canonical_hits = {spec["id"]: 0 for spec in canonical_specs}
+    canonical_contradictions = {spec["id"]: 0 for spec in canonical_specs}
 
     for idx, row in enumerate(answers):
         _require(isinstance(row, dict), f"answers[{idx}] must be an object")
@@ -1106,17 +1286,20 @@ def check_ground_truth_facts(
         third_party = [u for u in cited_clean if not _host_matches(u, hosts)]
 
         for rule in rules:
+            is_entity_confusion = rule.get("kind") == "entity_confusion"
             match = _find_claim_match(
                 text,
                 rule["pattern"],
                 is_regex=rule["is_regex"],
                 negation_aware=rule["negation_aware"],
+                target_terms=() if is_entity_confusion else target_terms,
+                competitor_terms=() if is_entity_confusion else competitor_terms,
             )
             url_hit = None
-            if rule.get("kind") == "entity_confusion" and rule.get("confused_domain"):
+            if is_entity_confusion and rule.get("confused_domain"):
                 cdom = rule["confused_domain"]
                 for u in cited_clean:
-                    if _host_matches(u, [cdom]) or cdom in u.casefold():
+                    if _host_matches(u, [cdom]):
                         url_hit = u
                         break
 
@@ -1149,7 +1332,18 @@ def check_ground_truth_facts(
 
         if expected_prices_norm or forbidden_prices_norm:
             seen_bad_prices: set[str] = set()
-            for m in _PRICE_RE.finditer(text):
+            norm_text = _normalize_apostrophes(text)
+            for m in _PRICE_RE.finditer(norm_text):
+                if _is_negated_context(norm_text, m.start(), m.end()):
+                    continue
+                if is_attributed_to_other_subject(
+                    norm_text,
+                    m.start(),
+                    m.end(),
+                    target_terms=target_terms,
+                    competitor_terms=competitor_terms,
+                ):
+                    continue
                 norm_p = _norm_price(m.group(0))
                 if not norm_p or norm_p in seen_bad_prices:
                     continue
@@ -1175,27 +1369,75 @@ def check_ground_truth_facts(
                             "expected_truth": expected_desc,
                             "pattern": m.group(0),
                             "is_regex": False,
-                            "negation_aware": False,
+                            "negation_aware": True,
                             "confused_domain": "",
                             "cited_urls": cited_clean,
                             "third_party_cited_urls": third_party,
                         }
                     )
 
-        text_low = text.casefold()
         for spec in canonical_specs:
-            if any(p.casefold() in text_low for p in spec["patterns"]):
+            affirmed_match = None
+            contradicted_match = None
+            for p in spec["patterns"]:
+                aff = _find_claim_match(
+                    text,
+                    p,
+                    is_regex=False,
+                    negation_aware=True,
+                    target_terms=target_terms,
+                    competitor_terms=competitor_terms,
+                )
+                if aff is not None:
+                    affirmed_match = aff
+                    break
+                if contradicted_match is None and not _NEGATION_PREFIX_RE.match(p.strip()):
+                    raw_m = _find_claim_match(
+                        text,
+                        p,
+                        is_regex=False,
+                        negation_aware=False,
+                        target_terms=target_terms,
+                        competitor_terms=competitor_terms,
+                    )
+                    if raw_m is not None and _is_negated_context(text, raw_m.start(), raw_m.end()):
+                        contradicted_match = raw_m
+            if affirmed_match is not None:
                 canonical_hits[spec["id"]] += 1
+            elif contradicted_match is not None:
+                canonical_contradictions[spec["id"]] += 1
+                answers_with_wrong.add(idx)
+                wrong_claims.append(
+                    {
+                        "index": idx,
+                        "engine": engine,
+                        "prompt": prompt,
+                        "rule_id": f"contradicted_fact_{spec['id']}",
+                        "severity": "high",
+                        "matched_text": contradicted_match.group(0),
+                        "snippet": _extract_snippet(text, contradicted_match.start(), contradicted_match.end()),
+                        "expected_truth": spec["claim"],
+                        "pattern": contradicted_match.group(0),
+                        "is_regex": False,
+                        "negation_aware": False,
+                        "confused_domain": "",
+                        "cited_urls": cited_clean,
+                        "third_party_cited_urls": third_party,
+                    }
+                )
 
     total = len(answers)
     accurate_answers = total - len(answers_with_wrong)
-    fact_accuracy_pct = round(100.0 * accurate_answers / total, 1) if total else 100.0
+    fact_accuracy_pct = round(100.0 * accurate_answers / total, 1) if total else None
 
     coverage = [
         {
             "id": spec["id"],
             "claim": spec["claim"],
             "matched_answers": canonical_hits[spec["id"]],
+            "affirmed_answers": canonical_hits[spec["id"]],
+            "contradicted_answers": canonical_contradictions[spec["id"]],
+            "absent_answers": total - canonical_hits[spec["id"]] - canonical_contradictions[spec["id"]],
             "total_answers": total,
             "coverage_pct": round(100.0 * canonical_hits[spec["id"]] / total, 1) if total else 0.0,
         }
@@ -1306,6 +1548,10 @@ def trace_wrong_claims_mcp(
         hc = str(h).strip().casefold()
         if hc and hc not in hosts:
             hosts.append(hc)
+    aliases = [str(a).strip() for a in _require_list(brand_facts.get("aliases"), "brand_facts.aliases") if str(a).strip()]
+    competitor_terms = _extract_competitor_terms(
+        _require_list(brand_facts.get("competitors"), "brand_facts.competitors")
+    )
 
     fact_report: dict[str, Any] | None = None
     claims_list: list[dict[str, Any]] = []
@@ -1313,13 +1559,33 @@ def trace_wrong_claims_mcp(
         fact_report = check_ground_truth_facts(answers, brand_facts)
         brand_name = fact_report["brand"]
         claims_list.extend(fact_report["wrong_claims"])
+    target_terms = _build_target_subject_terms(brand_name, hosts=hosts, aliases=aliases)
+
     if wrong_claims is not None:
         _require(isinstance(wrong_claims, list), "wrong_claims must be a list")
         for w_idx, wc in enumerate(wrong_claims):
             _require(isinstance(wc, dict), f"wrong_claims[{w_idx}] must be an object")
-            if wc.get("is_regex"):
-                raise ValueError(_MCP_REGEX_DISALLOWED_MSG)
-        claims_list.extend(wrong_claims)
+            normalized_wc = dict(wc)
+            rid = str(normalized_wc.get("rule_id") or normalized_wc.get("rule") or "").strip()
+            builtin_pat = _BUILTIN_RULE_PATTERNS_BY_ID.get(rid)
+            caller_pat = str(normalized_wc.get("pattern") or "")
+            if normalized_wc.get("is_regex"):
+                if builtin_pat is not None and (not caller_pat or caller_pat == builtin_pat):
+                    normalized_wc["rule_id"] = rid
+                    normalized_wc["pattern"] = builtin_pat
+                    normalized_wc["is_regex"] = True
+                else:
+                    raise ValueError(_MCP_REGEX_DISALLOWED_MSG)
+            elif (
+                builtin_pat is not None
+                and not caller_pat
+                and not str(normalized_wc.get("matched_text") or "").strip()
+                and normalized_wc.get("is_regex") is not False
+            ):
+                normalized_wc["rule_id"] = rid
+                normalized_wc["pattern"] = builtin_pat
+                normalized_wc["is_regex"] = True
+            claims_list.append(normalized_wc)
 
     raw_pages = _normalize_cited_pages(cited_pages)
     norm_to_content: dict[str, str] = {}
@@ -1378,21 +1644,36 @@ def trace_wrong_claims_mcp(
             nk = _norm_trace_url_key(u_str)
             page_text = _get_page_text(u_str)
 
-            is_lookalike_url = bool(
-                confused_domain and (_host_matches(u_str, [confused_domain]) or confused_domain in u_str.casefold())
-            )
+            is_lookalike_url = bool(confused_domain and _host_matches(u_str, [confused_domain]))
             if page_text is None and not is_lookalike_url:
                 untraced_urls.add(u_str)
                 continue
 
             inspected_urls.add(nk)
             excerpt: str | None = None
+            is_entity_confusion_rule = rule_id.startswith("entity_confusion_")
+            scope_targets = () if is_entity_confusion_rule else target_terms
+            scope_comps = () if is_entity_confusion_rule else competitor_terms
             if page_text is not None:
                 m = None
                 if pattern:
-                    m = _find_claim_match(page_text, pattern, is_regex=is_regex, negation_aware=neg_aware)
+                    m = _find_claim_match(
+                        page_text,
+                        pattern,
+                        is_regex=is_regex,
+                        negation_aware=neg_aware,
+                        target_terms=scope_targets,
+                        competitor_terms=scope_comps,
+                    )
                 if m is None and matched_text and matched_text != pattern:
-                    m = _find_claim_match(page_text, matched_text, is_regex=False, negation_aware=neg_aware)
+                    m = _find_claim_match(
+                        page_text,
+                        matched_text,
+                        is_regex=False,
+                        negation_aware=neg_aware,
+                        target_terms=scope_targets,
+                        competitor_terms=scope_comps,
+                    )
                 if m is not None:
                     excerpt = _extract_snippet(page_text, m.start(), m.end(), radius=100)
             if excerpt is None and is_lookalike_url:
@@ -1487,6 +1768,35 @@ def _normalize_citation_url(url: str) -> str:
     return raw.rstrip("/")
 
 
+def _extract_snapshot_brand_meta(
+    snapshot: Any,
+) -> tuple[str, list[str], list[str]]:
+    if not isinstance(snapshot, dict):
+        return "", [], []
+    brand = str(snapshot.get("brand") or "").strip()
+    hosts: list[str] = []
+    aliases: list[str] = []
+    target = snapshot.get("target")
+    if isinstance(target, dict):
+        if not brand and target.get("brand"):
+            brand = str(target["brand"]).strip()
+        if target.get("domain"):
+            d = str(target["domain"]).strip().casefold()
+            if d and d not in hosts:
+                hosts.append(d)
+        if isinstance(target.get("brand_hosts"), list):
+            for h in target["brand_hosts"]:
+                hs = str(h).strip().casefold()
+                if hs and hs not in hosts:
+                    hosts.append(hs)
+        if isinstance(target.get("aliases"), list):
+            for a in target["aliases"]:
+                as_ = str(a).strip()
+                if as_ and as_ not in aliases:
+                    aliases.append(as_)
+    return brand, hosts, aliases
+
+
 def _extract_surface_rows(
     snapshot: Any,
     *,
@@ -1496,29 +1806,57 @@ def _extract_surface_rows(
     competitors: list[Any] | tuple[Any, ...] = (),
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     snap_brand = str(brand or "").strip()
+    eff_hosts = list(brand_hosts)
+    eff_aliases = list(brand_aliases)
     rows_raw: list[dict[str, Any]] = []
+    is_fanout_report = False
+    fanout_funnel_citations: list[str] = []
+    fanout_top_ranked: bool | None = None
 
     if isinstance(snapshot, list):
         rows_raw = snapshot
     elif isinstance(snapshot, dict):
-        if not snap_brand and snapshot.get("brand"):
-            snap_brand = str(snapshot["brand"]).strip()
+        meta_brand, meta_hosts, meta_aliases = _extract_snapshot_brand_meta(snapshot)
+        if not snap_brand and meta_brand:
+            snap_brand = meta_brand
+        for h in meta_hosts:
+            if h not in eff_hosts:
+                eff_hosts.append(h)
+        for a in meta_aliases:
+            if a not in eff_aliases:
+                eff_aliases.append(a)
+
+        is_fanout_report = isinstance(snapshot.get("funnel"), dict) and isinstance(snapshot.get("traces"), list)
+        if is_fanout_report:
+            raw_fc = snapshot["funnel"].get("cited_urls")
+            if isinstance(raw_fc, list):
+                fanout_funnel_citations = [str(u) for u in raw_fc if isinstance(u, str) and u.strip()]
+            cls = snapshot.get("classification")
+            if isinstance(cls, dict) and isinstance(cls.get("top_ranked_in_answers"), bool):
+                fanout_top_ranked = cls["top_ranked_in_answers"]
+
         if isinstance(snapshot.get("answers"), list):
             rows_raw = snapshot["answers"]
+        elif isinstance(snapshot.get("scored_runs"), list):
+            rows_raw = snapshot["scored_runs"]
         elif isinstance(snapshot.get("runs"), list):
             rows_raw = snapshot["runs"]
+        elif isinstance(snapshot.get("traces"), list):
+            rows_raw = snapshot["traces"]
         elif isinstance(snapshot.get("prompts"), list):
             rows_raw = snapshot["prompts"]
         elif isinstance(snapshot.get("prompt_consensus"), list):
             rows_raw = snapshot["prompt_consensus"]
         else:
             raise ValueError(
-                "Snapshot must contain 'answers', 'runs', 'prompts', or 'prompt_consensus' list"
+                "Snapshot must contain 'answers', 'scored_runs', 'runs', 'traces', 'prompts', or 'prompt_consensus' list"
             )
     else:
         raise ValueError("Snapshot must be a JSON object or list of prompt records")
 
     _require(len(rows_raw) <= _MAX_SNAPSHOT_ROWS, f"snapshot exceeds maximum of {_MAX_SNAPSHOT_ROWS} rows")
+    target_keys = {t.casefold() for t in _build_target_subject_terms(snap_brand, hosts=eff_hosts, aliases=eff_aliases)}
+
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     display_prompt: dict[str, str] = {}
 
@@ -1532,16 +1870,20 @@ def _extract_surface_rows(
 
     out: dict[str, dict[str, Any]] = {}
     for pkey, items in grouped.items():
-        mention_votes: list[bool] = []
-        rec_votes: list[bool] = []
+        total_weight = 0
+        mention_hits_total = 0.0
+        rec_hits_total = 0.0
         brands_set: set[str] = set()
         citations_set: set[str] = set()
 
         for row in items:
             row_brands: set[str] = set()
+            row_rec_brands: set[str] = set()
+            row_has_urls = False
             for url_field in ("cited_urls", "citations", "urls", "sources"):
                 raw_urls = row.get(url_field)
                 if isinstance(raw_urls, list):
+                    row_has_urls = True
                     for u in raw_urls:
                         if isinstance(u, str):
                             nu = _normalize_citation_url(u)
@@ -1552,73 +1894,129 @@ def _extract_surface_rows(
                             if nu:
                                 citations_set.add(nu)
 
+            if is_fanout_report and not row_has_urls and len(rows_raw) == 1 and fanout_funnel_citations:
+                for u in fanout_funnel_citations:
+                    nu = _normalize_citation_url(u)
+                    if nu:
+                        citations_set.add(nu)
+
             for bfield in ("brands", "mentioned_brands", "recommended_brands", "entities"):
                 raw_b = row.get(bfield)
                 if isinstance(raw_b, list):
                     for b in raw_b:
                         if isinstance(b, str) and b.strip():
-                            row_brands.add(b.strip().casefold())
+                            bc = b.strip().casefold()
+                            row_brands.add(bc)
+                            if bfield == "recommended_brands":
+                                row_rec_brands.add(bc)
                         elif isinstance(b, dict) and b.get("name"):
+                            bc = str(b["name"]).strip().casefold()
                             if b.get("mentioned", True):
-                                row_brands.add(str(b["name"]).strip().casefold())
+                                row_brands.add(bc)
+                            if b.get("recommended") is True or bfield == "recommended_brands":
+                                row_rec_brands.add(bc)
 
             if "link_rate_pct" in row:
                 _parse_finite_pct(row["link_rate_pct"], "snapshot.link_rate_pct")
 
-            if "answer" in row and snap_brand:
+            raw_runs = row.get("runs")
+            if raw_runs is not None:
+                if isinstance(raw_runs, bool) or not isinstance(raw_runs, int) or raw_runs < 1:
+                    raise ValueError("snapshot.runs must be a positive integer")
+                row_runs = raw_runs
+            else:
+                row_runs = 1
+
+            has_answer_field = ("answer" in row and row.get("answer") is not None) or (
+                "answer_text" in row and row.get("answer_text") is not None
+            )
+            raw_answer = row.get("answer") if row.get("answer") is not None else row.get("answer_text")
+
+            if has_answer_field and snap_brand:
                 sigs = extract_entity_signals(
-                    str(row.get("answer") or ""),
+                    str(raw_answer or ""),
                     brand=snap_brand,
-                    brand_hosts=brand_hosts,
-                    brand_aliases=brand_aliases,
+                    brand_hosts=eff_hosts,
+                    brand_aliases=eff_aliases,
                     competitors=competitors,
                     strict_single_word_case=True,
                 )
                 target_sig = sigs[0]
                 m_val = bool(row["mentioned"]) if isinstance(row.get("mentioned"), bool) else target_sig["mentioned"]
-                r_val = (
-                    bool(row["recommended"]) if isinstance(row.get("recommended"), bool) else target_sig["recommended"]
-                )
+                if isinstance(row.get("recommended"), bool):
+                    r_val = row["recommended"]
+                elif row_rec_brands and any(tk in row_rec_brands for tk in target_keys):
+                    r_val = True
+                else:
+                    r_val = target_sig["recommended"]
                 for sig in sigs:
                     if sig["mentioned"]:
                         row_brands.add(sig["name"].casefold())
-                mention_votes.append(m_val)
-                rec_votes.append(r_val)
+                m_hits = float(row_runs) if m_val else 0.0
+                r_hits = float(row_runs) if r_val else 0.0
             else:
+                is_fanout_summary_row = (
+                    "bucket" in row or "brand_cited_count" in row or "cited_but_not_top_ranked" in row
+                )
                 if isinstance(row.get("mentioned"), bool):
-                    m_val = row["mentioned"]
+                    m_hits = float(row_runs) if row["mentioned"] else 0.0
                 elif isinstance(row.get("brand_mentioned"), bool):
-                    m_val = row["brand_mentioned"]
+                    m_hits = float(row_runs) if row["brand_mentioned"] else 0.0
+                elif "mention_hits" in row and not isinstance(row.get("mention_hits"), bool) and isinstance(
+                    row.get("mention_hits"), (int, float)
+                ):
+                    m_hits = _parse_finite_pct(row["mention_hits"], "snapshot.mention_hits")
                 elif "mention_rate_pct" in row:
-                    m_val = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") >= 50.0
+                    pct = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct")
+                    m_hits = row_runs * (pct / 100.0)
+                elif is_fanout_summary_row:
+                    cited_cnt = row.get("brand_cited_count")
+                    fanout_mentioned = (
+                        (isinstance(cited_cnt, int) and not isinstance(cited_cnt, bool) and cited_cnt > 0)
+                        or str(row.get("bucket") or "").upper() == "CITED"
+                    )
+                    m_hits = float(row_runs) if fanout_mentioned else 0.0
                 else:
-                    m_val = bool(snap_brand and snap_brand.casefold() in row_brands)
+                    m_bool = bool(target_keys and (target_keys & row_brands))
+                    m_hits = float(row_runs) if m_bool else 0.0
 
                 if isinstance(row.get("recommended"), bool):
-                    r_val = row["recommended"]
+                    r_hits = float(row_runs) if row["recommended"] else 0.0
                 elif isinstance(row.get("brand_recommended"), bool):
-                    r_val = row["brand_recommended"]
+                    r_hits = float(row_runs) if row["brand_recommended"] else 0.0
+                elif "recommended_hits" in row and not isinstance(row.get("recommended_hits"), bool) and isinstance(
+                    row.get("recommended_hits"), (int, float)
+                ):
+                    r_hits = _parse_finite_pct(row["recommended_hits"], "snapshot.recommended_hits")
                 elif "recommended_rate_pct" in row:
-                    r_val = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") >= 50.0
+                    pct = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct")
+                    r_hits = row_runs * (pct / 100.0)
+                elif row_rec_brands:
+                    r_bool = bool(target_keys and (target_keys & row_rec_brands))
+                    r_hits = float(row_runs) if r_bool else 0.0
+                elif is_fanout_summary_row:
+                    fanout_rec = (
+                        m_hits > 0.0
+                        and row.get("cited_but_not_top_ranked") is False
+                        and fanout_top_ranked is True
+                    )
+                    r_hits = float(row_runs) if fanout_rec else 0.0
                 else:
-                    r_val = False
+                    r_hits = 0.0
 
-                if m_val and snap_brand:
+                if m_hits > 0.0 and snap_brand:
                     row_brands.add(snap_brand.casefold())
-                mention_votes.append(m_val)
-                rec_votes.append(r_val)
 
+            total_weight += row_runs
+            mention_hits_total += m_hits
+            rec_hits_total += r_hits
             brands_set.update(row_brands)
 
-        mentioned_consensus = (
-            (sum(1 for v in mention_votes if v) / len(mention_votes)) >= 0.5 if mention_votes else False
-        )
-        recommended_consensus = (
-            (sum(1 for v in rec_votes if v) / len(rec_votes)) >= 0.5 if rec_votes else False
-        )
+        mentioned_consensus = (mention_hits_total / total_weight) >= (0.5 - 1e-9) if total_weight else False
+        recommended_consensus = (rec_hits_total / total_weight) >= (0.5 - 1e-9) if total_weight else False
         out[pkey] = {
             "prompt": display_prompt[pkey],
-            "runs": len(items),
+            "runs": total_weight,
             "mentioned": mentioned_consensus,
             "recommended": recommended_consensus,
             "brands": brands_set,
@@ -1637,15 +2035,28 @@ def compare_surfaces_mcp(
     competitors: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Compare automated API runs against signed-in consumer-app / fanout snapshots on matching prompts offline."""
-    inferred_brand = brand
-    if not inferred_brand:
-        if isinstance(api_snapshot, dict) and api_snapshot.get("brand"):
-            inferred_brand = str(api_snapshot["brand"]).strip()
-        elif isinstance(app_snapshot, dict) and app_snapshot.get("brand"):
-            inferred_brand = str(app_snapshot["brand"]).strip()
+    api_meta_brand, api_meta_hosts, api_meta_aliases = _extract_snapshot_brand_meta(api_snapshot)
+    app_meta_brand, app_meta_hosts, app_meta_aliases = _extract_snapshot_brand_meta(app_snapshot)
 
-    hosts = tuple(brand_hosts or ())
-    aliases = tuple(brand_aliases or ())
+    inferred_brand = str(brand or "").strip() or api_meta_brand or app_meta_brand
+    _require(
+        bool(inferred_brand),
+        "Target brand is required; pass 'brand' or include 'brand' (or 'target.brand') in a snapshot.",
+    )
+
+    merged_hosts: list[str] = []
+    for h in [*(brand_hosts or ()), *api_meta_hosts, *app_meta_hosts]:
+        hc = str(h).strip().casefold()
+        if hc and hc not in merged_hosts:
+            merged_hosts.append(hc)
+    merged_aliases: list[str] = []
+    for a in [*(brand_aliases or ()), *api_meta_aliases, *app_meta_aliases]:
+        ac = str(a).strip()
+        if ac and ac not in merged_aliases:
+            merged_aliases.append(ac)
+
+    hosts = tuple(merged_hosts)
+    aliases = tuple(merged_aliases)
     comps = tuple(competitors or ())
 
     api_brand, api_map = _extract_surface_rows(
@@ -1933,6 +2344,70 @@ def _has_noindex_directive(robots_meta: Any, x_robots_tag: Any) -> bool:
     return bool(_NOINDEX_RE.search(combined))
 
 
+_RECOGNIZED_CITED_SOURCE_KEYS = frozenset(
+    {
+        "url",
+        "uri",
+        "cited_urls",
+        "citations",
+        "third_party_cited_urls",
+        "urls",
+        "sources",
+        "links",
+        "funnel",
+        "scored_runs",
+        "answers",
+        "runs",
+        "traces",
+        "per_trace",
+        "prompt_consensus",
+        "results",
+        "entries",
+        "drift_findings",
+        "wrong_claims",
+        "correction_targets",
+        "claim_sources",
+        "items",
+        "annotations",
+        "grounding_chunks",
+        "top_cited_pages",
+        "url_citation",
+        "web",
+    }
+)
+
+
+def _collect_wrong_claims_citations(
+    claims: list[Any],
+    default_engine: str = "",
+) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    seen_per_answer: set[tuple[Any, str, str, str]] = set()
+    for c_idx, claim in enumerate(claims):
+        if not isinstance(claim, dict):
+            continue
+        eng = str(claim.get("engine") or default_engine or "").strip()
+        prompt = str(claim.get("prompt") or "")
+        ans_id = claim.get("index", c_idx)
+        raw_list = claim.get("cited_urls")
+        if not isinstance(raw_list, (list, tuple)):
+            raw_list = claim.get("third_party_cited_urls")
+        if not isinstance(raw_list, (list, tuple)):
+            continue
+        for u in raw_list:
+            if not isinstance(u, str):
+                continue
+            text = u.strip()
+            if not text.lower().startswith(("http://", "https://")):
+                continue
+            dedup_key = (ans_id, eng, prompt, _cited_lookup_key(text))
+            if dedup_key in seen_per_answer:
+                continue
+            seen_per_answer.add(dedup_key)
+            out.append((text, eng, 1))
+    return out
+
+
 def _collect_source_citations(source: Any, default_engine: str = "") -> list[tuple[str, str, int]]:
     out: list[tuple[str, str, int]] = []
     if source is None:
@@ -1951,6 +2426,24 @@ def _collect_source_citations(source: Any, default_engine: str = "") -> list[tup
 
     engine = str(source.get("engine") or default_engine or "").strip()
 
+    # 1. Explicit fan-out report handling (funnel.cited_urls) with zero double counting
+    if isinstance(source.get("funnel"), dict):
+        traces_val = source.get("traces")
+        if isinstance(traces_val, list) and any(
+            isinstance(t, dict)
+            and (
+                (isinstance(t.get("cited_urls"), list) and t["cited_urls"])
+                or (isinstance(t.get("citations"), list) and t["citations"])
+            )
+            for t in traces_val
+        ):
+            return _collect_source_citations(traces_val, default_engine=engine)
+        funnel_cited = source["funnel"].get("cited_urls")
+        if isinstance(funnel_cited, (list, tuple)):
+            return _collect_source_citations(funnel_cited, default_engine=engine)
+        return out
+
+    # 2. Direct single-URL object
     direct_url = source.get("url") or source.get("uri")
     if isinstance(direct_url, str) and direct_url.strip().lower().startswith(("http://", "https://")):
         raw_count = source.get("citation_count", source.get("drift_citations", 1))
@@ -1971,20 +2464,59 @@ def _collect_source_citations(source: Any, default_engine: str = "") -> list[tup
         else:
             out.append((direct_url.strip(), engine, weight))
 
-    for key in ("cited_urls", "citations", "third_party_cited_urls", "urls", "sources", "links"):
+    # 3. Authoritative per-run / per-trace containers take strict precedence over derived summaries
+    if isinstance(source.get("scored_runs"), list):
+        out.extend(_collect_source_citations(source["scored_runs"], default_engine=engine))
+        return out
+
+    tier1_present = [k for k in ("answers", "runs", "traces", "per_trace") if isinstance(source.get(k), list)]
+    if tier1_present:
+        for k in tier1_present:
+            out.extend(_collect_source_citations(source[k], default_engine=engine))
+        return out
+
+    if isinstance(source.get("prompt_consensus"), list) and any(
+        isinstance(row, dict) and isinstance(row.get("cited_urls"), list) and row["cited_urls"]
+        for row in source["prompt_consensus"]
+    ):
+        out.extend(_collect_source_citations(source["prompt_consensus"], default_engine=engine))
+        return out
+
+    # 4. Direct URL list fields on a single record (prefer cited_urls over third_party_cited_urls subset)
+    has_full_cited = isinstance(source.get("cited_urls"), (list, tuple))
+    url_list_keys = (
+        ("cited_urls", "citations", "urls", "sources", "links")
+        if has_full_cited
+        else ("cited_urls", "citations", "third_party_cited_urls", "urls", "sources", "links")
+    )
+    for key in url_list_keys:
         val = source.get(key)
         if isinstance(val, (list, tuple)):
             for item in val:
                 out.extend(_collect_source_citations(item, default_engine=engine))
 
+    # 5. Strict precedence between detailed drift/claim findings and their aggregates (no double-counting)
+    has_findings_containers = any(
+        isinstance(source.get(k), (list, tuple))
+        for k in ("drift_findings", "wrong_claims", "correction_targets", "claim_sources")
+    )
+    if has_findings_containers:
+        df = source.get("drift_findings")
+        wc = source.get("wrong_claims")
+        ct = source.get("correction_targets")
+        cs = source.get("claim_sources")
+        if isinstance(df, (list, tuple)) and df:
+            out.extend(_collect_source_citations(df, default_engine=engine))
+        elif isinstance(wc, (list, tuple)) and wc:
+            out.extend(_collect_wrong_claims_citations(list(wc), default_engine=engine))
+        elif isinstance(ct, (list, tuple)) and ct:
+            out.extend(_collect_source_citations(ct, default_engine=engine))
+        elif isinstance(cs, (list, tuple)) and cs:
+            out.extend(_collect_source_citations(cs, default_engine=engine))
+
     for container_key in (
-        "answers",
-        "traces",
-        "per_trace",
         "results",
         "entries",
-        "drift_findings",
-        "correction_targets",
         "items",
         "annotations",
         "grounding_chunks",
@@ -2022,6 +2554,10 @@ def _normalize_cited_input(
     raw_variants: dict[str, set[str]] = defaultdict(set)
 
     if isinstance(cited_urls, dict):
+        _require(
+            any(k in _RECOGNIZED_CITED_SOURCE_KEYS for k in cited_urls),
+            "Unsupported cited_urls object format; expected a URL list, brand-audit report, or fan-out report",
+        )
         collected = _collect_source_citations(cited_urls)
         for raw_url, eng, weight in collected:
             norm = _normalize_cited_url(raw_url)
@@ -2116,6 +2652,29 @@ def _normalize_cited_input(
     ]
 
 
+def _parse_crawl_status_code(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid HTTP status_code: {raw!r}")
+    if isinstance(raw, int):
+        if raw == 0 or 100 <= raw <= 599:
+            return raw
+        raise ValueError(f"Invalid HTTP status_code: {raw!r}")
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        if s == "0":
+            return 0
+        if re.fullmatch(r"\d{3}", s):
+            code = int(s)
+            if 100 <= code <= 599:
+                return code
+        raise ValueError(f"Invalid HTTP status_code: {raw!r}")
+    raise ValueError(f"Invalid HTTP status_code: {raw!r}")
+
+
 def _count_redirect_hops(record: dict[str, Any], original_url: str) -> int:
     raw_hops = record.get("redirect_hops")
     if isinstance(raw_hops, int) and not isinstance(raw_hops, bool) and raw_hops >= 0:
@@ -2126,12 +2685,18 @@ def _count_redirect_hops(record: dict[str, Any], original_url: str) -> int:
     if not isinstance(chain, (list, tuple)) or not chain:
         return 0
     if all(isinstance(item, dict) for item in chain):
-        return sum(
-            1
-            for item in chain
-            if isinstance(item.get("status", item.get("status_code")), int)
-            and 300 <= int(item.get("status", item.get("status_code"))) < 400
-        )
+        hops = 0
+        for item in chain:
+            raw_st = item.get("status", item.get("status_code"))
+            if raw_st is None:
+                continue
+            try:
+                st = _parse_crawl_status_code(raw_st)
+            except ValueError:
+                st = None
+            if st is not None and 300 <= st < 400:
+                hops += 1
+        return hops
     if all(isinstance(item, str) for item in chain):
         if _cited_lookup_key(chain[0]) == _cited_lookup_key(original_url):
             return max(0, len(chain) - 1)
@@ -2139,10 +2704,33 @@ def _count_redirect_hops(record: dict[str, Any], original_url: str) -> int:
     return 0
 
 
-def _index_crawl_pages(crawl_pages: Any) -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
+def _exact_crawl_key(raw_url: str) -> str:
+    text = str(raw_url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return text
+    if not parsed.scheme or not parsed.hostname:
+        return text
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        return text
+    netloc = f"{host}:{port}" if (port is not None and port != (443 if scheme == "https" else 80)) else host
+    return urlunsplit((scheme, netloc, parsed.path, parsed.query, ""))
+
+
+def _index_crawl_pages(crawl_pages: Any) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    exact_index: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    norm_index: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if isinstance(crawl_pages, dict):
-        if isinstance(crawl_pages.get("pages"), list) and "://" not in "pages":
+        if isinstance(crawl_pages.get("pages"), (list, dict)):
             if len(crawl_pages) == 1 or not any("://" in str(k) for k in crawl_pages):
                 return _index_crawl_pages(crawl_pages["pages"])
         _require(len(crawl_pages) <= _MAX_CRAWL_PAGES, f"crawl_pages exceeds maximum of {_MAX_CRAWL_PAGES} entries")
@@ -2155,9 +2743,10 @@ def _index_crawl_pages(crawl_pages: Any) -> dict[str, dict[str, Any]]:
                 )
             item = dict(rec)
             item.setdefault("url", str(raw_url))
-            key = _cited_lookup_key(str(item["url"]))
-            index[key] = item
-        return index
+            item_url = str(item["url"])
+            exact_index[_exact_crawl_key(item_url)].append(item)
+            norm_index[_cited_lookup_key(item_url)].append(item)
+        return exact_index, norm_index
     _require(isinstance(crawl_pages, (list, tuple)), "crawl_pages must be a list or dict")
     _require(len(crawl_pages) <= _MAX_CRAWL_PAGES, f"crawl_pages exceeds maximum of {_MAX_CRAWL_PAGES} entries")
     for idx, rec in enumerate(crawl_pages):
@@ -2169,8 +2758,143 @@ def _index_crawl_pages(crawl_pages: Any) -> dict[str, dict[str, Any]]:
             )
         raw_url = str(rec.get("url") or "").strip()
         _require(bool(raw_url), f"crawl_pages[{idx}].url must be non-empty")
-        index[_cited_lookup_key(raw_url)] = dict(rec)
-    return index
+        item = dict(rec)
+        exact_index[_exact_crawl_key(raw_url)].append(item)
+        norm_index[_cited_lookup_key(raw_url)].append(item)
+    return exact_index, norm_index
+
+
+_HEALTH_PRIORITY = {"dead": 0, "blocked": 1, "issues": 2, "healthy": 3, "unchecked": 4}
+
+
+def _evaluate_crawl_record(
+    url: str,
+    entry: dict[str, Any],
+    page_rec: dict[str, Any],
+) -> tuple[dict[str, Any], bool, bool]:
+    robots_meta = page_rec.get("robots_meta")
+    x_robots_tag = page_rec.get("x_robots_tag")
+    canonical_url = page_rec.get("canonical_url", page_rec.get("canonical"))
+    final_url = str(page_rec.get("final_url") or url).strip() or url
+    if isinstance(page_rec.get("html"), str) and page_rec["html"].strip():
+        parsed_html = _extract_head_signals(page_rec["html"], final_url)
+        if not robots_meta:
+            robots_meta = parsed_html["robots_meta"]
+        if not canonical_url:
+            canonical_url = parsed_html["canonical_url"]
+
+    status_raw = page_rec.get("status_code", page_rec.get("status"))
+    status_code = _parse_crawl_status_code(status_raw)
+
+    error_msg = str(page_rec.get("error") or "").strip() or None
+    robots_allowed = page_rec.get("robots_allowed")
+    redirect_hops = _count_redirect_hops(page_rec, url)
+
+    url_findings: list[dict[str, Any]] = []
+
+    def _add_finding(code: str, severity: str, message: str, fix: str) -> None:
+        url_findings.append(
+            {
+                "code": code,
+                "severity": severity,
+                "url": url,
+                "citation_count": entry["citation_count"],
+                "engines": entry["engines"],
+                "message": message,
+                "fix": fix,
+            }
+        )
+
+    is_dead = False
+    is_blocked = False
+
+    if error_msg:
+        is_dead = True
+        _add_finding(
+            "cited_url_dead",
+            "high",
+            f"Cited URL {url} failed to fetch ({error_msg}).",
+            "Restore the URL or serve a direct 301 redirect to the canonical live equivalent.",
+        )
+    elif status_code in _BLOCKED_STATUSES:
+        is_blocked = True
+        _add_finding(
+            "cited_url_blocked_or_auth",
+            "high",
+            f"Cited URL {url} returned HTTP {status_code} (blocked/auth/rate-limited).",
+            "Allow public AI crawlers and retrieval bots to fetch this cited page without 401/403/429/451 blocks.",
+        )
+    elif status_code in _DEAD_STATUSES or (status_code is not None and 400 <= status_code < 600):
+        is_dead = True
+        _add_finding(
+            "cited_url_dead",
+            "high",
+            f"Cited URL {url} returned HTTP {status_code}.",
+            "Restore the page (200 OK) or add a single-hop 301 redirect to the canonical replacement page.",
+        )
+
+    if _has_noindex_directive(robots_meta, x_robots_tag):
+        _add_finding(
+            "cited_url_noindex",
+            "medium",
+            f"Cited URL {url} emits a noindex/none robots directive.",
+            "Remove noindex/none from meta robots and X-Robots-Tag so AI search engines keep indexing this cited page.",
+        )
+
+    if robots_allowed is False:
+        _add_finding(
+            "cited_url_robots_disallowed",
+            "medium",
+            f"Cited URL {url} is disallowed by robots.txt.",
+            "Update robots.txt to permit discovery bots to crawl this actively cited URL.",
+        )
+
+    if isinstance(canonical_url, str) and canonical_url.strip():
+        raw_canon = canonical_url.strip()
+        resolved_canon = _safe_urljoin(final_url, raw_canon) or raw_canon
+        canon_norm = _cited_lookup_key(resolved_canon)
+        expected_norm = _cited_lookup_key(final_url)
+        if canon_norm and expected_norm and canon_norm != expected_norm:
+            _add_finding(
+                "cited_url_canonical_mismatch",
+                "medium",
+                f"Cited URL {url} declares canonical {raw_canon} (differs from {final_url}).",
+                "Align rel=canonical with the cited URL or 301 redirect the cited URL to the canonical target.",
+            )
+
+    if redirect_hops >= 2:
+        _add_finding(
+            "cited_url_redirect_chain",
+            "low",
+            f"Cited URL {url} traverses {redirect_hops} redirect hops before reaching {final_url}.",
+            "Collapse multi-hop redirects into a single direct 301 redirect to the final URL.",
+        )
+
+    if url_findings:
+        health = "dead" if is_dead else ("blocked" if is_blocked else "issues")
+        checked_via = "crawl_pages"
+    elif status_code is None:
+        health = "unchecked"
+        checked_via = "unchecked"
+    else:
+        health = "healthy"
+        checked_via = "crawl_pages"
+
+    record_out = {
+        "url": url,
+        "final_url": final_url,
+        "citation_count": entry["citation_count"],
+        "engines": entry["engines"],
+        "status_code": status_code,
+        "checked_via": checked_via,
+        "health": health,
+        "redirect_hops": redirect_hops,
+        "canonical_url": canonical_url.strip() if isinstance(canonical_url, str) and canonical_url.strip() else None,
+        "robots_allowed": robots_allowed if isinstance(robots_allowed, bool) else None,
+        "error": error_msg,
+        "findings": url_findings,
+    }
+    return record_out, is_dead, is_blocked
 
 
 def audit_dead_cited_urls_mcp(
@@ -2180,7 +2904,7 @@ def audit_dead_cited_urls_mcp(
 ) -> dict[str, Any]:
     """Audit AI-cited URLs offline against crawl_pages for dead, blocked, noindex, robots, canonical, and redirect issues."""
     entries = _normalize_cited_input(cited_urls, domains=domains)
-    crawl_index = _index_crawl_pages(crawl_pages)
+    exact_index, norm_index = _index_crawl_pages(crawl_pages)
 
     results: list[dict[str, Any]] = []
     flat_findings: list[dict[str, Any]] = []
@@ -2195,9 +2919,25 @@ def audit_dead_cited_urls_mcp(
     for entry in entries:
         url = entry["url"]
         key = _cited_lookup_key(url)
-        page_rec = crawl_index.get(key)
 
-        if page_rec is None:
+        exact_candidates: list[dict[str, Any]] = []
+        raw_urls = entry.get("raw_urls") or [url]
+        all_raw_exact = bool(raw_urls)
+        for raw_u in raw_urls:
+            ek = _exact_crawl_key(raw_u)
+            if ek in exact_index:
+                exact_candidates.extend(exact_index[ek])
+            else:
+                all_raw_exact = False
+
+        if all_raw_exact and exact_candidates:
+            candidates = exact_candidates
+        elif exact_candidates:
+            candidates = exact_candidates
+        else:
+            candidates = norm_index.get(key, [])
+
+        if not candidates:
             unchecked_count += 1
             results.append(
                 {
@@ -2217,134 +2957,33 @@ def audit_dead_cited_urls_mcp(
             )
             continue
 
-        robots_meta = page_rec.get("robots_meta")
-        x_robots_tag = page_rec.get("x_robots_tag")
-        canonical_url = page_rec.get("canonical_url", page_rec.get("canonical"))
-        final_url = str(page_rec.get("final_url") or url).strip() or url
-        if isinstance(page_rec.get("html"), str) and page_rec["html"].strip():
-            parsed_html = _extract_head_signals(page_rec["html"], final_url)
-            if not robots_meta:
-                robots_meta = parsed_html["robots_meta"]
-            if not canonical_url:
-                canonical_url = parsed_html["canonical_url"]
-
-        status_raw = page_rec.get("status_code", page_rec.get("status"))
-        status_code: int | None = (
-            status_raw if (isinstance(status_raw, int) and not isinstance(status_raw, bool)) else None
+        evaluated = [_evaluate_crawl_record(url, entry, rec) for rec in candidates]
+        evaluated.sort(
+            key=lambda item: (
+                _HEALTH_PRIORITY.get(item[0]["health"], 9),
+                -len(item[0]["findings"]),
+                item[0]["status_code"] if item[0]["status_code"] is not None else 999,
+                item[0]["final_url"],
+            )
         )
+        chosen, is_dead, is_blocked = evaluated[0]
 
-        error_msg = str(page_rec.get("error") or "").strip() or None
-        robots_allowed = page_rec.get("robots_allowed")
-        redirect_hops = _count_redirect_hops(page_rec, url)
-
-        url_findings: list[dict[str, Any]] = []
-
-        def _add_finding(code: str, severity: str, message: str, fix: str) -> None:
-            finding = {
-                "code": code,
-                "severity": severity,
-                "url": url,
-                "citation_count": entry["citation_count"],
-                "engines": entry["engines"],
-                "message": message,
-                "fix": fix,
-            }
-            url_findings.append(finding)
+        for finding in chosen["findings"]:
             flat_findings.append(finding)
-            finding_counts[code] += 1
-
-        is_dead = False
-        is_blocked = False
-
-        if error_msg:
-            is_dead = True
-            _add_finding(
-                "cited_url_dead",
-                "high",
-                f"Cited URL {url} failed to fetch ({error_msg}).",
-                "Restore the URL or serve a direct 301 redirect to the canonical live equivalent.",
-            )
-        elif status_code in _BLOCKED_STATUSES:
-            is_blocked = True
-            _add_finding(
-                "cited_url_blocked_or_auth",
-                "high",
-                f"Cited URL {url} returned HTTP {status_code} (blocked/auth/rate-limited).",
-                "Allow public AI crawlers and retrieval bots to fetch this cited page without 401/403/429/451 blocks.",
-            )
-        elif status_code in _DEAD_STATUSES or (status_code is not None and 400 <= status_code < 600):
-            is_dead = True
-            _add_finding(
-                "cited_url_dead",
-                "high",
-                f"Cited URL {url} returned HTTP {status_code}.",
-                "Restore the page (200 OK) or add a single-hop 301 redirect to the canonical replacement page.",
-            )
-
-        if _has_noindex_directive(robots_meta, x_robots_tag):
-            _add_finding(
-                "cited_url_noindex",
-                "medium",
-                f"Cited URL {url} emits a noindex/none robots directive.",
-                "Remove noindex/none from meta robots and X-Robots-Tag so AI search engines keep indexing this cited page.",
-            )
-
-        if robots_allowed is False:
-            _add_finding(
-                "cited_url_robots_disallowed",
-                "medium",
-                f"Cited URL {url} is disallowed by robots.txt.",
-                "Update robots.txt to permit discovery bots to crawl this actively cited URL.",
-            )
-
-        if isinstance(canonical_url, str) and canonical_url.strip():
-            raw_canon = canonical_url.strip()
-            resolved_canon = _safe_urljoin(final_url, raw_canon) or raw_canon
-            canon_norm = _cited_lookup_key(resolved_canon)
-            expected_norm = _cited_lookup_key(final_url)
-            if canon_norm and expected_norm and canon_norm != expected_norm:
-                _add_finding(
-                    "cited_url_canonical_mismatch",
-                    "medium",
-                    f"Cited URL {url} declares canonical {raw_canon} (differs from {final_url}).",
-                    "Align rel=canonical with the cited URL or 301 redirect the cited URL to the canonical target.",
-                )
-
-        if redirect_hops >= 2:
-            _add_finding(
-                "cited_url_redirect_chain",
-                "low",
-                f"Cited URL {url} traverses {redirect_hops} redirect hops before reaching {final_url}.",
-                "Collapse multi-hop redirects into a single direct 301 redirect to the final URL.",
-            )
+            finding_counts[finding["code"]] += 1
 
         if is_dead:
             dead_count += 1
         if is_blocked:
             blocked_count += 1
-        if url_findings:
+        if chosen["findings"]:
             issue_count += 1
-            health = "dead" if is_dead else ("blocked" if is_blocked else "issues")
+        elif chosen["health"] == "unchecked":
+            unchecked_count += 1
         else:
             healthy_count += 1
-            health = "healthy"
 
-        results.append(
-            {
-                "url": url,
-                "final_url": final_url,
-                "citation_count": entry["citation_count"],
-                "engines": entry["engines"],
-                "status_code": status_code,
-                "checked_via": "crawl_pages",
-                "health": health,
-                "redirect_hops": redirect_hops,
-                "canonical_url": canonical_url.strip() if isinstance(canonical_url, str) and canonical_url.strip() else None,
-                "robots_allowed": robots_allowed if isinstance(robots_allowed, bool) else None,
-                "error": error_msg,
-                "findings": url_findings,
-            }
-        )
+        results.append(chosen)
 
     flat_findings.sort(
         key=lambda f: (

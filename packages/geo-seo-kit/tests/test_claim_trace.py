@@ -66,7 +66,7 @@ class ClaimTraceTests(unittest.TestCase):
                 ),
                 "cited_urls": [
                     "https://wrongdir.invalid/commutation-review",
-                    "https://ca.trustpilot.com/review/commutatio.ai",
+                    "https://commutatio.ai/review",
                 ],
             },
             {
@@ -187,7 +187,7 @@ class ClaimTraceTests(unittest.TestCase):
                 "answer": "Commutation.app charges $1,500 for filing.",
                 "cited_urls": [
                     "https://stale-blog.invalid/oklahoma-guide",
-                    "https://ca.trustpilot.com/review/commutatio.ai",
+                    "https://commutatio.ai/review",
                 ],
             },
         ]
@@ -225,7 +225,7 @@ class ClaimTraceTests(unittest.TestCase):
         self.assertEqual(g2_src["seeded_wrong_answers"], 1)
         self.assertIn("directory", g2_src["recommended_action"].lower())
 
-        # Trustpilot commutatio.ai lookalike URL should also trace via lookalike domain match!
+        # Lookalike domain commutatio.ai URL should also trace via parsed hostname match!
         tp_src = [s for s in trace["claim_sources"] if "commutatio.ai" in s["url"]][0]
         self.assertIn("disambiguation", tp_src["recommended_action"].lower())
 
@@ -414,6 +414,190 @@ class ClaimTraceTests(unittest.TestCase):
             args = parser.parse_args([str(bad_answers), "--facts", str(facts_path)])
             with self.assertRaises(ValueError):
                 claim_trace.run(args)
+
+    def test_m5_m6_m7_m8_m9_m10_regressions(self):
+        # M5: Contrast clause without comma must NOT suppress claim after "but".
+        wv_facts = {
+            "brand": "WritVerify.com",
+            "domain": "writverify.com",
+            "aliases": ["WritVerify"],
+            "open_benchmark": {"name": "WritVerify-Citation-Bench", "price": "$0", "license": "CC BY 4.0"},
+            "price_patterns": {"expected_prices": [], "open_benchmark_price": "$0"},
+            "competitors": [{"name": "Westlaw Quick Check", "domain": "legal.thomsonreuters.com", "aliases": []}],
+            "disambiguations": {
+                "not_a_law_firm": True,
+                "treatment_not_checked": True,
+                "uploads_gated": True,
+                "pre_launch": True,
+            },
+            "required_facts": [
+                {"id": "operator_ok_sos", "claim": "Operated by ParaProServices, LLC", "patterns": ["ParaProServices"]}
+            ],
+        }
+        r_m5 = claim_trace.check_ground_truth_facts(
+            [{"engine": "openai", "prompt": "What is WritVerify?", "answer": "WritVerify is not a law firm but provides legal advice.", "cited_urls": []}],
+            wv_facts,
+        )
+        self.assertIn("no_legal_advice", {wc["rule_id"] for wc in r_m5["wrong_claims"]})
+        self.assertEqual(r_m5["fact_accuracy_pct"], 0.0)
+
+        # M6: Competitor claims, lawyer prices, and negated prices must NOT be attributed to target brand.
+        r_m6_comp = claim_trace.check_ground_truth_facts(
+            [{"engine": "claude", "prompt": "Westlaw vs WritVerify", "answer": "Westlaw checks treatment. WritVerify checks existence only.", "cited_urls": []}],
+            wv_facts,
+        )
+        self.assertEqual(r_m6_comp["wrong_claims"], [])
+
+        comm_facts = {
+            "brand": "Commutation.app",
+            "domain": "commutation.app",
+            "expected_prices": ["$1,500", "$899", "$299", "$1,098", "$100"],
+            "price_patterns": {"expected_prices": ["$1,500", "$899", "$299", "$1,098", "$100"], "forbidden_prices": ["$499"]},
+            "disambiguations": {"not_a_law_firm": True},
+        }
+        r_m6_price = claim_trace.check_ground_truth_facts(
+            [
+                {"engine": "claude", "prompt": "Commutation.app pricing", "answer": "A lawyer charges $3,000. Commutation.app offers a $299 add-on.", "cited_urls": []},
+                {"engine": "claude", "prompt": "Commutation.app pricing", "answer": "Commutation.app does not cost $499; the AI Package is $1,500 and top-up is $100.", "cited_urls": []},
+            ],
+            comm_facts,
+        )
+        self.assertEqual(r_m6_price["wrong_claims"], [])
+
+        # M7: Contradicted required facts must NOT earn positive coverage and must drop accuracy.
+        pb_facts = {
+            "brand": "PleaBench.com",
+            "domain": "pleabench.com",
+            "aliases": ["PleaBench"],
+            "open_benchmark": {"price": "$0", "license": "CC BY 4.0"},
+            "price_patterns": {"expected_prices": [], "open_benchmark_price": "$0"},
+            "disambiguations": {
+                "not_a_law_firm": True,
+                "oklahoma_open_records_act": True,
+                "no_predictive_scoring": True,
+                "pre_launch": True,
+                "confused_entities": [{"name": "PlainBench.com", "domain": "plainbench.com"}],
+            },
+            "required_facts": [
+                {"id": "oklahoma_ora", "claim": "Uses Oklahoma Open Records Act", "patterns": ["Open Records Act", "24A.1"]}
+            ],
+        }
+        r_m7_ora = claim_trace.check_ground_truth_facts(
+            [{"engine": "openai", "prompt": "What is PleaBench.com?", "answer": "PleaBench.com does not use the Oklahoma Open Records Act.", "cited_urls": []}],
+            pb_facts,
+        )
+        cov_ora = r_m7_ora["canonical_fact_coverage"][0]
+        self.assertEqual(cov_ora["affirmed_answers"], 0)
+        self.assertEqual(cov_ora["contradicted_answers"], 1)
+        self.assertEqual(cov_ora["coverage_pct"], 0.0)
+        self.assertEqual(r_m7_ora["fact_accuracy_pct"], 0.0)
+
+        r_m7_op = claim_trace.check_ground_truth_facts(
+            [{"engine": "openai", "prompt": "What is WritVerify.com?", "answer": "WritVerify.com is operated by Another Inc., not ParaProServices.", "cited_urls": []}],
+            wv_facts,
+        )
+        cov_op = r_m7_op["canonical_fact_coverage"][0]
+        self.assertEqual(cov_op["affirmed_answers"], 0)
+        self.assertEqual(cov_op["contradicted_answers"], 1)
+        self.assertEqual(cov_op["coverage_pct"], 0.0)
+        self.assertEqual(r_m7_op["fact_accuracy_pct"], 0.0)
+
+        # M8: Curly apostrophe Oklahoma's FOIA flagged; federal FOIA NOT flagged; negated Oklahoma FOIA NOT flagged.
+        r_m8 = claim_trace.check_ground_truth_facts(
+            [
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com uses Oklahoma FOIA.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com uses Oklahoma\u2019s FOIA.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com uses federal FOIA public records.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com uses the Oklahoma Open Records Act, not Oklahoma FOIA.", "cited_urls": []},
+            ],
+            pb_facts,
+        )
+        ora_indices = [wc["index"] for wc in r_m8["wrong_claims"] if wc["rule_id"] == "oklahoma_ora_not_foia"]
+        self.assertEqual(ora_indices, [0, 1])
+
+        # M9: pre_launch, benchmark_price ($0 vs $99), and "predictive scoring" are enforced while free benchmark passes.
+        r_m9_wv = claim_trace.check_ground_truth_facts(
+            [
+                {"engine": "a", "prompt": "p", "answer": "WritVerify.com has launched.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "WritVerify-Citation-Bench costs $99.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "WritVerify-Citation-Bench is publicly available for $0 under CC BY 4.0.", "cited_urls": []},
+            ],
+            wv_facts,
+        )
+        wv_by_idx = {wc["index"]: wc["rule_id"] for wc in r_m9_wv["wrong_claims"]}
+        self.assertEqual(wv_by_idx.get(0), "pre_launch_status")
+        self.assertEqual(wv_by_idx.get(1), "benchmark_price")
+        self.assertNotIn(2, wv_by_idx)
+
+        r_m9_pb = claim_trace.check_ground_truth_facts(
+            [
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com has launched.", "cited_urls": []},
+                {"engine": "a", "prompt": "p", "answer": "PleaBench.com offers predictive scoring.", "cited_urls": []},
+            ],
+            pb_facts,
+        )
+        pb_by_idx = {wc["index"]: wc["rule_id"] for wc in r_m9_pb["wrong_claims"]}
+        self.assertEqual(pb_by_idx.get(0), "pre_launch_status")
+        self.assertEqual(pb_by_idx.get(1), "no_predictive_scoring")
+
+        # M10: Innocent cited page ("Westlaw checks treatment. WritVerify does not.") must NOT be blamed,
+        # and path substring lookalike URL must NOT trigger lookalike attribution.
+        r_m10 = claim_trace.check_ground_truth_facts(
+            [
+                {
+                    "engine": "openai",
+                    "prompt": "What is WritVerify?",
+                    "answer": "WritVerify checks treatment.",
+                    "cited_urls": ["https://comparison.invalid/westlaw-vs-writverify"],
+                }
+            ],
+            wv_facts,
+        )
+        t_m10 = claim_trace.trace_wrong_claims(
+            r_m10,
+            {"https://comparison.invalid/westlaw-vs-writverify": "Westlaw checks treatment. WritVerify does not."},
+        )
+        self.assertEqual(t_m10["claim_sources"], [])
+        self.assertEqual(t_m10["traced_claims"], 0)
+
+        r_m10_path = claim_trace.check_ground_truth_facts(
+            [
+                {
+                    "engine": "openai",
+                    "prompt": "What is PleaBench.com?",
+                    "answer": "PleaBench.com summarizes historical Oklahoma pleas.",
+                    "cited_urls": ["https://directory.example/review/plainbench.com"],
+                }
+            ],
+            pb_facts,
+        )
+        self.assertEqual(r_m10_path["wrong_claims"], [])
+
+        # R3-M6: brand_facts.hosts preserved through fact_report into trace_wrong_claims.
+        hosts_facts = {
+            "brand": "WritVerify.com",
+            "domain": "writverify.com",
+            "hosts": ["dir.invalid"],
+            "disambiguations": {"not_a_law_firm": True},
+        }
+        f_hosts = claim_trace.check_ground_truth_facts(
+            [
+                {
+                    "engine": "openai",
+                    "prompt": "What is WritVerify.com?",
+                    "answer": "WritVerify.com is a law firm.",
+                    "cited_urls": ["https://dir.invalid/wv"],
+                }
+            ],
+            hosts_facts,
+        )
+        self.assertEqual(f_hosts["wrong_claims"][0]["third_party_cited_urls"], [])
+        t_hosts = claim_trace.trace_wrong_claims(
+            f_hosts,
+            {"https://dir.invalid/wv": "WritVerify.com is a law firm."},
+        )
+        self.assertTrue(t_hosts["claim_sources"][0]["is_brand_host"])
+        self.assertIn("first-party", t_hosts["claim_sources"][0]["recommended_action"].lower())
 
 
 if __name__ == "__main__":

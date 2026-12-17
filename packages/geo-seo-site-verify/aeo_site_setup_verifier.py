@@ -886,22 +886,32 @@ def _schema_str_values(raw):
     items = raw if isinstance(raw, list) else [raw]
     out = []
     for item in items:
-        if isinstance(item, str) and item.strip():
+        if isinstance(item, dict) and isinstance(item.get("@value"), str):
+            val = item["@value"].strip()
+        elif isinstance(item, str):
             val = item.strip()
-            if val not in out:
-                out.append(val)
+        else:
+            continue
+        if val and val not in out:
+            out.append(val)
     return out
 
 
-def schema_date_records(obj, inherited=False):
-    """Yield Schema.org JSON-LD node datePublished/dateModified records."""
+def schema_date_records(obj, inherited=None):
+    """Yield Schema.org JSON-LD node datePublished/dateModified records.
+
+    Distinguishes unspecified context (None) from an explicitly inherited
+    foreign @context/@vocab (False) so nested @graph nodes under a non-Schema.org
+    vocabulary are ignored while explicit Schema.org or bare JSON-LD fragments
+    are evaluated consistently.
+    """
     if isinstance(obj, list):
         for part in obj:
             yield from schema_date_records(part, inherited)
     elif isinstance(obj, dict):
         if "@context" in obj:
             inherited = _is_schema_context(obj.get("@context"))
-        if inherited:
+        if inherited is not False:
             published = _schema_str_values(obj.get("datePublished"))
             modified = _schema_str_values(obj.get("dateModified"))
             if published or modified:
@@ -1135,13 +1145,12 @@ class Page(HTMLParser):
                 self.types.update(schema_types(obj))
                 for rec in schema_date_records(obj):
                     for d_pub in rec["datePublished"]:
-                        if d_pub not in self.schema_date_published and len(self.schema_date_published) < 50:
+                        if d_pub not in self.schema_date_published:
                             self.schema_date_published.append(d_pub)
                     for d_mod in rec["dateModified"]:
-                        if d_mod not in self.schema_date_modified and len(self.schema_date_modified) < 50:
+                        if d_mod not in self.schema_date_modified:
                             self.schema_date_modified.append(d_mod)
-                    if len(self.schema_date_pairs) < 50:
-                        self.schema_date_pairs.append(rec)
+                    self.schema_date_pairs.append(rec)
             except (ValueError, RecursionError):
                 self.invalid += 1
             self.script = None
@@ -1169,9 +1178,9 @@ class Page(HTMLParser):
             "invalid_json_ld": self.invalid + int(self.script is not None),
             "schema_types": sorted(self.types)[:50],
             "schema_dates": {
-                "datePublished": self.schema_date_published[:50],
-                "dateModified": self.schema_date_modified[:50],
-                "pairs": self.schema_date_pairs[:50],
+                "datePublished": self.schema_date_published,
+                "dateModified": self.schema_date_modified,
+                "pairs": self.schema_date_pairs,
             },
             "ssr": {
                 "visible_word_estimate": self.words,
@@ -1350,8 +1359,47 @@ def _sitemap_same_host_urls(r, host, *, allow_private=False, expected_scheme=Non
     return urls if kind == "urlset" else []
 
 
-def _expand_sitemap_urls(site, sitemap_url, *, max_children=10, max_urls=500):
+def _merge_lastmod_maps(target, incoming):
+    for norm_url, raw_d in (incoming or {}).items():
+        cal, dt = _parse_iso_calendar_date(raw_d)
+        if cal is None:
+            continue
+        dt_rank = (
+            dt.timestamp()
+            if dt is not None and dt.tzinfo is not None
+            else (dt.replace(tzinfo=timezone.utc).timestamp() if dt is not None else float("-inf"))
+        )
+        prev_raw = target.get(norm_url)
+        if prev_raw is None:
+            target[norm_url] = raw_d
+            continue
+        prev_cal, prev_dt = _parse_iso_calendar_date(prev_raw)
+        if prev_cal is None:
+            target[norm_url] = raw_d
+            continue
+        prev_rank = (
+            prev_dt.timestamp()
+            if prev_dt is not None and prev_dt.tzinfo is not None
+            else (prev_dt.replace(tzinfo=timezone.utc).timestamp() if prev_dt is not None else float("-inf"))
+        )
+        if (cal, dt_rank, raw_d) > (prev_cal, prev_rank, prev_raw):
+            target[norm_url] = raw_d
+
+
+def _expand_sitemap_urls(
+    site,
+    sitemap_url,
+    *,
+    max_children=10,
+    max_urls=500,
+    lastmod_by_url=None,
+    sitemap_reports=None,
+):
     resp = site.fetch(sitemap_url)
+    if sitemap_reports is not None:
+        sm_rep = sitemap(resp)
+        sm_rep["url"] = sitemap_url
+        sitemap_reports.append(sm_rep)
     kind, locs, truncated = _parse_sitemap_locs(
         resp,
         site.host,
@@ -1362,6 +1410,8 @@ def _expand_sitemap_urls(site, sitemap_url, *, max_children=10, max_urls=500):
     if kind is None:
         return [], False
     if kind == "urlset":
+        if lastmod_by_url is not None:
+            _merge_lastmod_maps(lastmod_by_url, sitemap_lastmod_map(resp))
         return locs, not truncated
     # Bounded depth-1 expansion for <sitemapindex>
     urls = []
@@ -1371,6 +1421,10 @@ def _expand_sitemap_urls(site, sitemap_url, *, max_children=10, max_urls=500):
             complete = False
             break
         child_resp = site.fetch(child_url)
+        if sitemap_reports is not None:
+            c_rep = sitemap(child_resp)
+            c_rep["url"] = child_url
+            sitemap_reports.append(c_rep)
         ckind, clocs, ctrunc = _parse_sitemap_locs(
             child_resp,
             site.host,
@@ -1381,6 +1435,8 @@ def _expand_sitemap_urls(site, sitemap_url, *, max_children=10, max_urls=500):
         if ckind != "urlset" or ctrunc:
             complete = False
         if ckind == "urlset":
+            if lastmod_by_url is not None:
+                _merge_lastmod_maps(lastmod_by_url, sitemap_lastmod_map(child_resp))
             urls.extend(clocs)
     return urls, complete
 
@@ -1516,13 +1572,20 @@ def crawl(
     broken_sitemap_urls = []
     sitemap_robots_disallowed = []
     sitemap_complete = True
+    sitemap_lastmod_by_url = {}
+    sitemap_reports = []
     if (check_orphans or check_sitemap_urls) and not site.stopped:
         sitemap_url = (
             site.policy.sitemap_urls[0]
             if site.policy and site.policy.sitemap_urls
             else site.root + "/sitemap.xml"
         )
-        sm_urls, sitemap_complete = _expand_sitemap_urls(site, sitemap_url)
+        sm_urls, sitemap_complete = _expand_sitemap_urls(
+            site,
+            sitemap_url,
+            lastmod_by_url=sitemap_lastmod_by_url,
+            sitemap_reports=sitemap_reports,
+        )
         unique_sm = sorted(set(sm_urls))
         if check_orphans:
             orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
@@ -1571,19 +1634,32 @@ def crawl(
         "ignored_links": ignored,
         "ssr_review_count": sum(p.get("ssr", {}).get("review", False) for p in pages),
     }
-    report["freshness_integrity"] = audit_freshness_integrity(pages=pages)
+    primary_sm_report = sitemap_reports[0] if sitemap_reports else None
+    report["freshness_integrity"] = audit_freshness_integrity(
+        sitemap_report=primary_sm_report,
+        pages=pages,
+        sitemap_lastmod_by_url=sitemap_lastmod_by_url or None,
+    )
     report["findings"] = _crawl_findings(report)
     return report
 
 
+_W3C_DT_RE = re.compile(
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
+_ISO_DT_RE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?"
+)
+
+
 def valid_date(value):
+    if not isinstance(value, str):
+        return False
     try:
         if re.fullmatch(r"\d{4}-\d\d-\d\d", value):
             date.fromisoformat(value)
-        elif re.fullmatch(
-            r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)", value
-        ):
-            datetime.fromisoformat(value)
+        elif _W3C_DT_RE.fullmatch(value):
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
         else:
             return False
         return True
@@ -1591,32 +1667,59 @@ def valid_date(value):
         return False
 
 
-def _parse_iso_calendar_date(value):
-    """Parse an ISO-8601 date or datetime string into (calendar_date_utc, dt_or_none)."""
+def _parse_iso_with_local(value):
+    """Parse an ISO-8601 date or datetime into (utc_calendar_date, dt_or_none, local_calendar_date)."""
     if not isinstance(value, str):
-        return None, None
+        return None, None, None
     text = value.strip()
     if not text:
-        return None, None
+        return None, None, None
     try:
         if re.fullmatch(r"\d{4}-\d\d-\d\d", text):
-            return date.fromisoformat(text), None
-        if re.fullmatch(
-            r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?",
-            text,
-        ):
+            d = date.fromisoformat(text)
+            return d, None, d
+        if _ISO_DT_RE.fullmatch(text):
             iso = text[:-1] + "+00:00" if text.endswith("Z") else text
             dt = datetime.fromisoformat(iso)
+            local_d = dt.date()
             if dt.tzinfo is not None:
                 dt_utc = dt.astimezone(timezone.utc)
-                return dt_utc.date(), dt_utc
-            return dt.date(), dt
+                return dt_utc.date(), dt_utc, local_d
+            return local_d, dt, local_d
     except ValueError:
-        return None, None
-    return None, None
+        return None, None, None
+    return None, None, None
+
+
+def _parse_iso_calendar_date(value):
+    """Parse an ISO-8601 date or datetime string into (calendar_date_utc, dt_or_none)."""
+    cal, dt, _ = _parse_iso_with_local(value)
+    return cal, dt
+
+
+def _is_date_order_inverted(pub_raw, mod_raw):
+    """Return True only when dateModified definitively precedes datePublished.
+
+    Mixed date-only vs timezone-aware timestamps are compared conservatively
+    across both local and UTC calendar dates so same-day offsets crossing UTC
+    midnight do not produce false-positive inversions.
+    """
+    pub_utc, pub_dt, pub_local = _parse_iso_with_local(pub_raw)
+    mod_utc, mod_dt, mod_local = _parse_iso_with_local(mod_raw)
+    if pub_utc is None or mod_utc is None or pub_local is None or mod_local is None:
+        return False
+    if pub_dt is not None and mod_dt is not None:
+        if (pub_dt.tzinfo is None) == (mod_dt.tzinfo is None):
+            return mod_dt < pub_dt
+        return mod_local < pub_local and mod_utc < pub_utc
+    if pub_dt is None and mod_dt is None:
+        return mod_utc < pub_utc
+    return mod_local < pub_local and mod_utc < pub_utc
 
 
 def _today_utc(reference_date=None):
+    if reference_date is None:
+        return datetime.now(timezone.utc).date()
     if isinstance(reference_date, datetime):
         return (
             reference_date.astimezone(timezone.utc).date()
@@ -1625,10 +1728,28 @@ def _today_utc(reference_date=None):
         )
     if isinstance(reference_date, date):
         return reference_date
-    return datetime.now(timezone.utc).date()
+    if isinstance(reference_date, str):
+        text = reference_date.strip()
+        if not text:
+            raise ValueError("Invalid reference_date: empty string (expected YYYY-MM-DD)")
+        cal, _ = _parse_iso_calendar_date(text)
+        if cal is None:
+            raise ValueError(f"Invalid reference_date: {reference_date!r} (expected YYYY-MM-DD)")
+        return cal
+    raise ValueError(f"Unsupported reference_date type: {type(reference_date).__name__}")
 
 
-def sitemap_lastmod_map(r, *, max_urls=2000):
+def _safe_norm_url(url):
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        return _norm_canonical_url(raw)
+    except ValueError:
+        return raw
+
+
+def sitemap_lastmod_map(r, *, max_urls=None):
     """Return {normalized_url: raw_lastmod} for valid <urlset> entries in a sitemap Response."""
     if not r.ok:
         return {}
@@ -1640,16 +1761,29 @@ def sitemap_lastmod_map(r, *, max_urls=2000):
         if tree.tag.split("}")[-1] != "urlset":
             return {}
         mapping = {}
+        best_rank = {}
         for node in tree.findall("{*}url"):
-            if len(mapping) >= max_urls:
+            if max_urls is not None and len(mapping) >= max_urls:
                 break
             loc = (node.findtext("{*}loc") or "").strip()
             lastmod = (node.findtext("{*}lastmod") or "").strip()
             if loc and lastmod and valid_date(lastmod):
+                cal, dt = _parse_iso_calendar_date(lastmod)
+                if cal is None:
+                    continue
                 try:
-                    mapping[_norm_canonical_url(loc)] = lastmod
+                    norm_loc = _norm_canonical_url(loc)
                 except ValueError:
                     continue
+                dt_rank = (
+                    dt.timestamp()
+                    if dt is not None and dt.tzinfo is not None
+                    else (dt.replace(tzinfo=timezone.utc).timestamp() if dt is not None else float("-inf"))
+                )
+                rank = (cal, dt_rank, lastmod)
+                if norm_loc not in best_rank or rank > best_rank[norm_loc]:
+                    best_rank[norm_loc] = rank
+                    mapping[norm_loc] = lastmod
         return mapping
     except (ET.ParseError, ValueError, LookupError):
         return {}
@@ -1673,8 +1807,10 @@ def sitemap(r, *, reference_date=None):
         nodes = tree.findall("{*}" + entry)
         dates = []
         valid_dates = []
-        calendar_dates = []
+        url_best_lastmod = {}
+        anonymous_calendar_dates = []
         future_entries = []
+        seen_future = set()
         locations = 0
         for n in nodes:
             loc = (n.findtext("{*}loc") or "").strip()
@@ -1684,18 +1820,33 @@ def sitemap(r, *, reference_date=None):
             dates.append(raw_d)
             if raw_d and valid_date(raw_d):
                 valid_dates.append(raw_d)
-                cal_date, _ = _parse_iso_calendar_date(raw_d)
+                cal_date, dt = _parse_iso_calendar_date(raw_d)
                 if cal_date is not None:
                     cal_str = cal_date.isoformat()
-                    calendar_dates.append(cal_str)
+                    dt_rank = (
+                        dt.timestamp()
+                        if dt is not None and dt.tzinfo is not None
+                        else (dt.replace(tzinfo=timezone.utc).timestamp() if dt is not None else float("-inf"))
+                    )
+                    if loc:
+                        norm_loc = _safe_norm_url(loc)
+                        prev = url_best_lastmod.get(norm_loc)
+                        if prev is None or (cal_date, dt_rank, raw_d) > prev:
+                            url_best_lastmod[norm_loc] = (cal_date, dt_rank, raw_d)
+                    else:
+                        anonymous_calendar_dates.append(cal_str)
                     if cal_date > future_cutoff:
-                        future_entries.append(
-                            {
-                                "url": loc or None,
-                                "lastmod": raw_d,
-                                "calendar_date": cal_str,
-                            }
-                        )
+                        sig = (_safe_norm_url(loc) if loc else "", raw_d)
+                        if sig not in seen_future:
+                            seen_future.add(sig)
+                            future_entries.append(
+                                {
+                                    "url": loc or None,
+                                    "lastmod": raw_d,
+                                    "calendar_date": cal_str,
+                                }
+                            )
+        calendar_dates = [item[0].isoformat() for item in url_best_lastmod.values()] + anonymous_calendar_dates
         uniform_lastmod = False
         uniform_date = None
         uniform_share_pct = None
@@ -1714,12 +1865,14 @@ def sitemap(r, *, reference_date=None):
             locations=locations,
             lastmod=sum(map(bool, dates)),
             valid_lastmod=len(valid_dates),
+            distinct_lastmod_urls=len(calendar_dates),
             uniform_lastmod_suspected=uniform_lastmod,
             uniform_lastmod_date=uniform_date,
             uniform_lastmod_share_pct=uniform_share_pct,
             uniform_lastmod_matching=uniform_matching,
             future_lastmod_count=len(future_entries),
             future_lastmod_samples=future_entries[:20],
+            future_lastmod_truncated=len(future_entries) > 20,
         )
         if not nodes or report["locations"] != len(nodes):
             report["error"] = "missing sitemap entries or locations"
@@ -1790,21 +1943,8 @@ def _page_freshness_findings(
         pubs = pair.get("datePublished") or []
         mods = pair.get("dateModified") or []
         for pub_raw in pubs:
-            pub_date, pub_dt = _parse_iso_calendar_date(pub_raw)
-            if pub_date is None:
-                continue
             for mod_raw in mods:
-                mod_date, mod_dt = _parse_iso_calendar_date(mod_raw)
-                if mod_date is None:
-                    continue
-                is_earlier = mod_date < pub_date or (
-                    mod_date == pub_date
-                    and pub_dt is not None
-                    and mod_dt is not None
-                    and (pub_dt.tzinfo is None) == (mod_dt.tzinfo is None)
-                    and mod_dt < pub_dt
-                )
-                if is_earlier:
+                if _is_date_order_inverted(pub_raw, mod_raw):
                     sig = (pub_raw, mod_raw)
                     if sig in seen_order:
                         continue
@@ -1825,7 +1965,32 @@ def _page_freshness_findings(
                         }
                     )
 
-    sm_raw = page.get("sitemap_lastmod")
+    inline_sm_raw = str(page.get("sitemap_lastmod") or "").strip()
+    if inline_sm_raw:
+        inline_sm_cal, _ = _parse_iso_calendar_date(inline_sm_raw)
+        if inline_sm_cal is not None and inline_sm_cal > future_cutoff:
+            sig = ("sitemap:lastmod", inline_sm_raw)
+            if sig not in seen_future:
+                seen_future.add(sig)
+                findings.append(
+                    {
+                        "code": "freshness_future_date",
+                        "severity": "high",
+                        "url": page_url or "/sitemap.xml",
+                        "field": "sitemap:lastmod",
+                        "value": inline_sm_raw,
+                        "parsed_date": inline_sm_cal.isoformat(),
+                        "reference_date_utc": today_utc.isoformat(),
+                        "guideline": QRG_FRESHNESS_REF,
+                        "message": (
+                            f"Sitemap <lastmod> {inline_sm_raw} for {page_url or 'sitemap entry'} "
+                            f"is in the future (> {future_cutoff.isoformat()} UTC; {QRG_FRESHNESS_REF})."
+                        ),
+                        "fix": "Correct future-dated <lastmod> timestamps to actual past or current UTC modification dates.",
+                    }
+                )
+
+    sm_raw = inline_sm_raw or None
     if not sm_raw and norm_lastmod_map and page_url:
         try:
             sm_raw = norm_lastmod_map.get(_norm_canonical_url(page_url))
@@ -1875,7 +2040,7 @@ def _sitemap_freshness_findings(sitemap_report, *, reference_date=None):
 
     if sitemap_report.get("uniform_lastmod_suspected"):
         matching = sitemap_report.get("uniform_lastmod_matching")
-        total = sitemap_report.get("valid_lastmod")
+        total = sitemap_report.get("distinct_lastmod_urls") or sitemap_report.get("valid_lastmod")
         share_pct = sitemap_report.get("uniform_lastmod_share_pct")
         top_date = sitemap_report.get("uniform_lastmod_date")
         detail = (
@@ -1953,7 +2118,43 @@ def audit_freshness_integrity(
             except ValueError:
                 norm_map[k.strip()] = v.strip()
 
-    findings = _sitemap_freshness_findings(sitemap_report, reference_date=today_utc)
+    sitemap_valid = None
+    sitemap_error = None
+    if isinstance(sitemap_report, dict):
+        if sitemap_report.get("error") or sitemap_report.get("status") != 200:
+            sitemap_valid = False
+            sitemap_error = sitemap_report.get("error") or f"HTTP {sitemap_report.get('status')}"
+        else:
+            sitemap_valid = True
+
+    findings = []
+    seen_sigs = set()
+
+    def _finding_sig(item):
+        return (
+            item.get("code"),
+            _safe_norm_url(item.get("url") or ""),
+            item.get("field"),
+            item.get("value"),
+            item.get("datePublished"),
+            item.get("dateModified"),
+        )
+
+    sitemap_findings = _sitemap_freshness_findings(sitemap_report, reference_date=today_utc)
+    for ff in sitemap_findings:
+        sig = _finding_sig(ff)
+        if sig not in seen_sigs:
+            seen_sigs.add(sig)
+            findings.append(ff)
+
+    sitemap_future_emitted = sum(1 for f in findings if f["code"] == "freshness_future_date")
+    sitemap_future_reported = (
+        max(sitemap_future_emitted, int(sitemap_report.get("future_lastmod_count") or 0))
+        if sitemap_valid is True and isinstance(sitemap_report, dict)
+        else sitemap_future_emitted
+    )
+    omitted_sitemap_future = max(0, sitemap_future_reported - sitemap_future_emitted)
+
     seen_urls = set()
     for page in pages or ():
         if not isinstance(page, dict):
@@ -1963,21 +2164,45 @@ def audit_freshness_integrity(
             continue
         if final_url:
             seen_urls.add(final_url)
-        findings.extend(
-            _page_freshness_findings(
-                page,
-                norm_lastmod_map=norm_map,
-                reference_date=today_utc,
-                mismatch_threshold_days=mismatch_threshold_days,
-            )
+        page_findings = _page_freshness_findings(
+            page,
+            norm_lastmod_map=norm_map,
+            reference_date=today_utc,
+            mismatch_threshold_days=mismatch_threshold_days,
         )
+        for pf in page_findings:
+            sig = _finding_sig(pf)
+            if sig in seen_sigs:
+                continue
+            # If sitemap already counted this exact (url, lastmod) beyond the 20 display samples,
+            # avoid double-counting against omitted_sitemap_future.
+            if (
+                pf.get("code") == "freshness_future_date"
+                and pf.get("field") == "sitemap:lastmod"
+                and sitemap_valid is True
+                and omitted_sitemap_future > 0
+                and norm_map.get(_safe_norm_url(pf.get("url") or "")) == pf.get("value")
+            ):
+                omitted_sitemap_future -= 1
+            seen_sigs.add(sig)
+            findings.append(pf)
+
+    total_future_count = (
+        sum(1 for f in findings if f["code"] == "freshness_future_date") + omitted_sitemap_future
+    )
+    truncated = omitted_sitemap_future > 0 or bool(
+        isinstance(sitemap_report, dict) and sitemap_report.get("future_lastmod_truncated")
+    )
 
     return {
-        "ok": not findings,
+        "ok": (not findings) and (sitemap_valid is not False),
+        "sitemap_valid": sitemap_valid,
+        **({"sitemap_error": sitemap_error} if sitemap_error is not None else {}),
+        "truncated": truncated,
         "reference_date_utc": today_utc.isoformat(),
         "guideline": QRG_FRESHNESS_REF,
         "uniform_lastmod_suspected": any(f["code"] == "sitemap_uniform_lastmod" for f in findings),
-        "future_date_count": sum(1 for f in findings if f["code"] == "freshness_future_date"),
+        "future_date_count": total_future_count,
         "date_order_invalid_count": sum(1 for f in findings if f["code"] == "schema_date_order_invalid"),
         "date_mismatch_count": sum(1 for f in findings if f["code"] == "schema_date_modified_mismatch"),
         "findings": findings,
@@ -2516,6 +2741,31 @@ def _crawl_findings(report):
                 "fix": "Verify these paths are intentionally blocked in robots.txt; do not assume disallowed pages are clean.",
             }
         )
+    freshness = report.get("freshness_integrity")
+    if isinstance(freshness, dict):
+        existing_sigs = {
+            (
+                f.get("code"),
+                _safe_norm_url(f.get("url") or ""),
+                f.get("field"),
+                f.get("value"),
+                f.get("datePublished"),
+                f.get("dateModified"),
+            )
+            for f in findings
+        }
+        for ff in freshness.get("findings") or []:
+            sig = (
+                ff.get("code"),
+                _safe_norm_url(ff.get("url") or ""),
+                ff.get("field"),
+                ff.get("value"),
+                ff.get("datePublished"),
+                ff.get("dateModified"),
+            )
+            if sig not in existing_sigs:
+                existing_sigs.add(sig)
+                findings.append(ff)
     return findings
 
 

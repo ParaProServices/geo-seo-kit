@@ -29,15 +29,21 @@ def _norm_url(url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}{query}"
 
 
+_W3C_DT_RE = re.compile(
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
+)
+_ISO_DT_RE = re.compile(
+    r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?"
+)
+
+
 def valid_w3c_date(value: str) -> bool:
     if not isinstance(value, str):
         return False
     try:
         if re.fullmatch(r"\d{4}-\d\d-\d\d", value):
             date.fromisoformat(value)
-        elif re.fullmatch(
-            r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)", value
-        ):
+        elif _W3C_DT_RE.fullmatch(value):
             datetime.fromisoformat(value.replace("Z", "+00:00"))
         else:
             return False
@@ -46,32 +52,64 @@ def valid_w3c_date(value: str) -> bool:
         return False
 
 
-def parse_iso_calendar_date(value: Any) -> tuple[date | None, datetime | None]:
-    """Parse an ISO-8601 date or datetime string into (calendar_date_utc, dt_or_none)."""
+def _parse_iso_with_local(value: Any) -> tuple[date | None, datetime | None, date | None]:
+    """Parse an ISO-8601 date or datetime into (utc_calendar_date, dt_or_none, local_calendar_date)."""
     if not isinstance(value, str):
-        return None, None
+        return None, None, None
     text = value.strip()
     if not text:
-        return None, None
+        return None, None, None
     try:
         if re.fullmatch(r"\d{4}-\d\d-\d\d", text):
-            return date.fromisoformat(text), None
-        if re.fullmatch(
-            r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?",
-            text,
-        ):
+            d = date.fromisoformat(text)
+            return d, None, d
+        if _ISO_DT_RE.fullmatch(text):
             iso = text[:-1] + "+00:00" if text.endswith("Z") else text
             dt = datetime.fromisoformat(iso)
+            local_d = dt.date()
             if dt.tzinfo is not None:
                 dt_utc = dt.astimezone(timezone.utc)
-                return dt_utc.date(), dt_utc
-            return dt.date(), dt
+                return dt_utc.date(), dt_utc, local_d
+            return local_d, dt, local_d
     except ValueError:
-        return None, None
-    return None, None
+        return None, None, None
+    return None, None, None
+
+
+def parse_iso_calendar_date(value: Any) -> tuple[date | None, datetime | None]:
+    """Parse an ISO-8601 date or datetime string into (calendar_date_utc, dt_or_none)."""
+    cal, dt, _ = _parse_iso_with_local(value)
+    return cal, dt
+
+
+def _is_date_order_inverted(pub_raw: str, mod_raw: str) -> bool:
+    """Return True only when dateModified definitively precedes datePublished.
+
+    Convention:
+    - Two timezone-aware datetimes are compared as exact UTC instants.
+    - Two naive datetimes are compared directly.
+    - Two date-only values (YYYY-MM-DD) are compared by calendar date.
+    - Mixed precision or mixed timezone-awareness (e.g., date-only vs offset-aware)
+      is compared conservatively: flagged only when dateModified precedes
+      datePublished in both local and UTC calendar dates so same-day offsets
+      crossing UTC midnight do not produce false positives.
+    """
+    pub_utc, pub_dt, pub_local = _parse_iso_with_local(pub_raw)
+    mod_utc, mod_dt, mod_local = _parse_iso_with_local(mod_raw)
+    if pub_utc is None or mod_utc is None or pub_local is None or mod_local is None:
+        return False
+    if pub_dt is not None and mod_dt is not None:
+        if (pub_dt.tzinfo is None) == (mod_dt.tzinfo is None):
+            return mod_dt < pub_dt
+        return mod_local < pub_local and mod_utc < pub_utc
+    if pub_dt is None and mod_dt is None:
+        return mod_utc < pub_utc
+    return mod_local < pub_local and mod_utc < pub_utc
 
 
 def _resolve_reference_date(reference_date: str | date | datetime | None) -> date:
+    if reference_date is None:
+        return datetime.now(timezone.utc).date()
     if isinstance(reference_date, datetime):
         return (
             reference_date.astimezone(timezone.utc).date()
@@ -80,12 +118,14 @@ def _resolve_reference_date(reference_date: str | date | datetime | None) -> dat
         )
     if isinstance(reference_date, date):
         return reference_date
-    if isinstance(reference_date, str) and reference_date.strip():
-        cal, _ = parse_iso_calendar_date(reference_date.strip())
+    if isinstance(reference_date, str):
+        text = reference_date.strip()
+        require(bool(text), f"Invalid reference_date: {reference_date!r} (expected YYYY-MM-DD)")
+        cal, _ = parse_iso_calendar_date(text)
         require(cal is not None, f"Invalid reference_date: {reference_date!r} (expected YYYY-MM-DD)")
         assert cal is not None
         return cal
-    return datetime.now(timezone.utc).date()
+    raise ValueError(f"Unsupported reference_date type: {type(reference_date).__name__}")
 
 
 def _is_schema_context(context: Any) -> bool:
@@ -106,14 +146,18 @@ def _str_values(raw: Any) -> list[str]:
     items = raw if isinstance(raw, list) else [raw]
     out: list[str] = []
     for item in items:
-        if isinstance(item, str) and item.strip():
+        if isinstance(item, dict) and isinstance(item.get("@value"), str):
+            val = item["@value"].strip()
+        elif isinstance(item, str):
             val = item.strip()
-            if val not in out:
-                out.append(val)
+        else:
+            continue
+        if val and val not in out:
+            out.append(val)
     return out
 
 
-def _extract_schema_date_records(obj: Any, inherited: bool = False) -> list[dict[str, Any]]:
+def _extract_schema_date_records(obj: Any, inherited: bool | None = None) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     if isinstance(obj, list):
         for part in obj:
@@ -121,7 +165,7 @@ def _extract_schema_date_records(obj: Any, inherited: bool = False) -> list[dict
     elif isinstance(obj, dict):
         if "@context" in obj:
             inherited = _is_schema_context(obj.get("@context"))
-        if inherited or "@context" not in obj:
+        if inherited is not False:
             pub = _str_values(obj.get("datePublished"))
             mod = _str_values(obj.get("dateModified"))
             if pub or mod:
@@ -171,7 +215,7 @@ def extract_dates_from_html(html: str) -> dict[str, Any]:
             obj = json.loads(text, parse_constant=invalid_constant)
         except (ValueError, RecursionError):
             continue
-        for rec in _extract_schema_date_records(obj, inherited=False):
+        for rec in _extract_schema_date_records(obj, inherited=None):
             for val in rec["datePublished"]:
                 if val not in published:
                     published.append(val)
@@ -246,8 +290,10 @@ def audit_freshness_integrity(
 
     findings: list[dict[str, Any]] = []
     lastmod_by_url: dict[str, str] = {}
+    url_best_lastmod: dict[str, tuple[date, float, str]] = {}
+    anonymous_calendar_dates: list[str] = []
     valid_lastmod_count = 0
-    calendar_dates: list[str] = []
+    seen_future_global: set[tuple[str, str, str]] = set()
 
     for entry in sm_entries:
         loc = entry["url"]
@@ -256,32 +302,47 @@ def audit_freshness_integrity(
             continue
         if not valid_w3c_date(raw_d):
             continue
-        cal, _ = parse_iso_calendar_date(raw_d)
+        cal, dt = parse_iso_calendar_date(raw_d)
         if cal is None:
             continue
         valid_lastmod_count += 1
-        calendar_dates.append(cal.isoformat())
+        dt_rank = (
+            dt.timestamp()
+            if dt is not None and dt.tzinfo is not None
+            else (dt.replace(tzinfo=timezone.utc).timestamp() if dt is not None else float("-inf"))
+        )
         if loc:
-            lastmod_by_url[_norm_url(loc)] = raw_d
+            norm_loc = _norm_url(loc)
+            prev = url_best_lastmod.get(norm_loc)
+            if prev is None or (cal, dt_rank, raw_d) > prev:
+                url_best_lastmod[norm_loc] = (cal, dt_rank, raw_d)
+                lastmod_by_url[norm_loc] = raw_d
+        else:
+            anonymous_calendar_dates.append(cal.isoformat())
         if cal > future_cutoff:
-            findings.append(
-                {
-                    "code": "freshness_future_date",
-                    "severity": "high",
-                    "url": loc or "/sitemap.xml",
-                    "field": "sitemap:lastmod",
-                    "value": raw_d,
-                    "parsed_date": cal.isoformat(),
-                    "reference_date_utc": today_utc.isoformat(),
-                    "guideline": QRG_FRESHNESS_REF,
-                    "message": (
-                        f"Sitemap <lastmod> {raw_d} for {loc or 'sitemap entry'} "
-                        f"is in the future (> {future_cutoff.isoformat()} UTC; {QRG_FRESHNESS_REF})."
-                    ),
-                    "fix": "Correct future-dated <lastmod> timestamps to actual past or current UTC modification dates.",
-                }
-            )
+            target_url = loc or "/sitemap.xml"
+            sig = (_norm_url(target_url) if loc else "/sitemap.xml", "sitemap:lastmod", raw_d)
+            if sig not in seen_future_global:
+                seen_future_global.add(sig)
+                findings.append(
+                    {
+                        "code": "freshness_future_date",
+                        "severity": "high",
+                        "url": target_url,
+                        "field": "sitemap:lastmod",
+                        "value": raw_d,
+                        "parsed_date": cal.isoformat(),
+                        "reference_date_utc": today_utc.isoformat(),
+                        "guideline": QRG_FRESHNESS_REF,
+                        "message": (
+                            f"Sitemap <lastmod> {raw_d} for {loc or 'sitemap entry'} "
+                            f"is in the future (> {future_cutoff.isoformat()} UTC; {QRG_FRESHNESS_REF})."
+                        ),
+                        "fix": "Correct future-dated <lastmod> timestamps to actual past or current UTC modification dates.",
+                    }
+                )
 
+    calendar_dates = [item[0].isoformat() for item in url_best_lastmod.values()] + anonymous_calendar_dates
     uniform_suspected = False
     uniform_date: str | None = None
     uniform_share_pct: float | None = None
@@ -335,7 +396,7 @@ def audit_freshness_integrity(
                 except (ValueError, RecursionError):
                     jobj = None
             if jobj is not None:
-                for rec in _extract_schema_date_records(jobj, inherited=True):
+                for rec in _extract_schema_date_records(jobj, inherited=None):
                     for v in rec["datePublished"]:
                         if v not in raw_published:
                             raw_published.append(v)
@@ -388,21 +449,8 @@ def audit_freshness_integrity(
         seen_order: set[tuple[str, str]] = set()
         for pair in pairs:
             for pub_raw in pair.get("datePublished") or ():
-                pub_date, pub_dt = parse_iso_calendar_date(pub_raw)
-                if pub_date is None:
-                    continue
                 for mod_raw in pair.get("dateModified") or ():
-                    mod_date, mod_dt = parse_iso_calendar_date(mod_raw)
-                    if mod_date is None:
-                        continue
-                    is_earlier = mod_date < pub_date or (
-                        mod_date == pub_date
-                        and pub_dt is not None
-                        and mod_dt is not None
-                        and (pub_dt.tzinfo is None) == (mod_dt.tzinfo is None)
-                        and mod_dt < pub_dt
-                    )
-                    if is_earlier:
+                    if _is_date_order_inverted(pub_raw, mod_raw):
                         sig = (pub_raw, mod_raw)
                         if sig in seen_order:
                             continue
@@ -423,7 +471,33 @@ def audit_freshness_integrity(
                             }
                         )
 
-        sm_raw = str(page.get("sitemap_lastmod") or "").strip()
+        inline_sm_raw = str(page.get("sitemap_lastmod") or "").strip()
+        if inline_sm_raw:
+            inline_sm_cal, _ = parse_iso_calendar_date(inline_sm_raw)
+            if inline_sm_cal is not None and inline_sm_cal > future_cutoff:
+                target_url = page_url or "/sitemap.xml"
+                sig = (_norm_url(target_url) if page_url else "/sitemap.xml", "sitemap:lastmod", inline_sm_raw)
+                if sig not in seen_future_global:
+                    seen_future_global.add(sig)
+                    findings.append(
+                        {
+                            "code": "freshness_future_date",
+                            "severity": "high",
+                            "url": target_url,
+                            "field": "sitemap:lastmod",
+                            "value": inline_sm_raw,
+                            "parsed_date": inline_sm_cal.isoformat(),
+                            "reference_date_utc": today_utc.isoformat(),
+                            "guideline": QRG_FRESHNESS_REF,
+                            "message": (
+                                f"Sitemap <lastmod> {inline_sm_raw} for {page_url or 'sitemap entry'} "
+                                f"is in the future (> {future_cutoff.isoformat()} UTC; {QRG_FRESHNESS_REF})."
+                            ),
+                            "fix": "Correct future-dated <lastmod> timestamps to actual past or current UTC modification dates.",
+                        }
+                    )
+
+        sm_raw = inline_sm_raw
         if not sm_raw and page_url:
             sm_raw = lastmod_by_url.get(_norm_url(page_url), "")
         if sm_raw and raw_modified:
@@ -463,6 +537,7 @@ def audit_freshness_integrity(
             "kind": sitemap_kind,
             "entries": len(sm_entries),
             "valid_lastmod": valid_lastmod_count,
+            "distinct_lastmod_urls": len(calendar_dates),
             "uniform_lastmod_suspected": uniform_suspected,
             "uniform_lastmod_date": uniform_date,
             "uniform_lastmod_share_pct": uniform_share_pct,

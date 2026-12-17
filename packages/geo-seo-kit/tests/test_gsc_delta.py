@@ -226,6 +226,305 @@ class GscDeltaTests(unittest.TestCase):
                 csv_rows = list(csv.DictReader(fh))
             self.assertEqual(len(csv_rows), 6)
 
+    def test_b1_decimal_position_threshold_avoids_float_subtraction_error(self):
+        # 4.1 - 2.6 == 1.4999999999999996 in binary float, but exact Decimal delta is 1.5
+        rows = [
+            {
+                "url": "https://example.invalid/loss-pos",
+                "clicks_before": 100,
+                "clicks_after": 90,
+                "impressions_before": 1000,
+                "impressions_after": 1000,
+                "position_before": 2.6,
+                "position_after": 4.1,
+            },
+            {
+                "url": "https://example.invalid/flat-clicks-pos-shift",
+                "clicks_before": 100,
+                "clicks_after": 100,
+                "impressions_before": 1000,
+                "impressions_after": 1000,
+                "position_before": 2.6,
+                "position_after": 4.1,
+            },
+        ]
+        rep = classify_gsc_delta(rows)
+        by_url = {p["url"]: p for p in rep["pages"]}
+        self.assertEqual(by_url["https://example.invalid/loss-pos"]["position_delta"], 1.5)
+        self.assertEqual(by_url["https://example.invalid/loss-pos"]["bucket"], "POSITION")
+        self.assertEqual(by_url["https://example.invalid/flat-clicks-pos-shift"]["position_delta"], 1.5)
+        self.assertEqual(by_url["https://example.invalid/flat-clicks-pos-shift"]["bucket"], "MIXED")
+
+    def test_b2_completed_incident_supersedes_builtin_rolling_update(self):
+        rows = [
+            {
+                "url": "https://example.invalid/a",
+                "clicks_before": 100,
+                "clicks_after": 80,
+                "impressions_before": 1000,
+                "impressions_after": 1000,
+                "position_before": 3.0,
+                "position_after": 3.1,
+            }
+        ]
+        completed_dec_core = [
+            {
+                "id": "dec-2026-core",
+                "external_desc": "December 2026 Core Update",
+                "begin": "2026-12-02T00:00:00Z",
+                "end": "2026-12-12T12:00:00Z",
+            }
+        ]
+        fake_resp = NetResponse(
+            url="https://status.search.google.com/incidents.json",
+            body=json.dumps(completed_dec_core),
+            hops=[{"url": "https://status.search.google.com/incidents.json", "status": 200}],
+        )
+        with patch("parapro_aeo.gsc_delta.network_fetch", return_value=fake_resp):
+            rep = classify_gsc_delta(
+                rows,
+                baseline_start="2026-12-13",
+                baseline_end="2026-12-14",
+                compare_start="2026-12-15",
+                compare_end="2026-12-16",
+                fetch_incidents=True,
+            )
+        dec_entries = [u for u in rep["timeline_overlay"]["known_updates"] if u["id"] == "dec-2026-core"]
+        self.assertEqual(len(dec_entries), 1)
+        self.assertEqual(dec_entries[0]["status"], "completed")
+        self.assertEqual(dec_entries[0]["end_date"], "2026-12-12")
+        self.assertIn("built_in", dec_entries[0]["source"])
+        self.assertIn("live_status_dashboard", dec_entries[0]["source"])
+        self.assertEqual(rep["timeline_overlay"]["updates_overlapping_baseline"], [])
+        self.assertEqual(rep["timeline_overlay"]["updates_overlapping_compare"], [])
+        self.assertEqual(rep["warnings"], [])
+        self.assertNotEqual(rep["recommended_actions"][0]["bucket"], "BASELINE_HYGIENE")
+
+        # Also verify matching by (category, start_date) when incoming uses a different external ID
+        diff_id_incident = [
+            {
+                "id": "google-incident-20261202",
+                "external_desc": "December 2026 Core Update",
+                "begin": "2026-12-02T00:00:00Z",
+                "end": "2026-12-12T12:00:00Z",
+            }
+        ]
+        rep_extra = classify_gsc_delta(
+            rows,
+            baseline_start="2026-12-13",
+            baseline_end="2026-12-14",
+            compare_start="2026-12-15",
+            compare_end="2026-12-16",
+            extra_incidents=diff_id_incident,
+        )
+        dec_extra = [u for u in rep_extra["timeline_overlay"]["known_updates"] if u["id"] == "dec-2026-core"]
+        self.assertEqual(len(dec_extra), 1)
+        self.assertEqual(dec_extra[0]["status"], "completed")
+        self.assertEqual(dec_extra[0]["end_date"], "2026-12-12")
+        self.assertEqual(dec_extra[0]["external_id"], "google-incident-20261202")
+        self.assertEqual(rep_extra["warnings"], [])
+
+    def test_b3_rejects_truncated_csv_extra_columns_and_incomplete_json(self):
+        truncated_csv = (
+            "url,clicks_before,clicks_after,impressions_before,impressions_after,position_before,position_after\n"
+            "https://example.invalid/,100,90\n"
+        )
+        with self.assertRaises(ValueError):
+            parse_gsc_delta_csv(truncated_csv)
+
+        extra_col_csv = (
+            "url,clicks_before,clicks_after,impressions_before,impressions_after,position_before,position_after\n"
+            "https://example.invalid/,100,90,1000,1000,3.0,3.0,EXTRA\n"
+        )
+        with self.assertRaises(ValueError):
+            parse_gsc_delta_csv(extra_col_csv)
+
+        # CLI must exit non-zero on truncated CSV and incomplete JSON
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            bad_csv = cwd / "truncated.csv"
+            bad_csv.write_text(truncated_csv, encoding="utf-8")
+            proc_csv = subprocess.run(
+                [sys.executable, "-B", "-m", "parapro_aeo", "gsc-delta", str(bad_csv)],
+                cwd=cwd,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"},
+            )
+            self.assertNotEqual(proc_csv.returncode, 0)
+
+            bad_json = cwd / "incomplete.json"
+            bad_json.write_text(json.dumps([{"url": "https://example.invalid/"}]), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_gsc_delta_file(bad_json)
+            proc_json = subprocess.run(
+                [sys.executable, "-B", "-m", "parapro_aeo", "gsc-delta", str(bad_json)],
+                cwd=cwd,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"},
+            )
+            self.assertNotEqual(proc_json.returncode, 0)
+
+    def test_m1_ctr_aio_requires_measured_ctr_decline(self):
+        rows = [
+            {
+                "url": "https://example.invalid/ctr-up",
+                "clicks_before": 100,
+                "clicks_after": 95,
+                "impressions_before": 1000,
+                "impressions_after": 900,
+                "position_before": 3.0,
+                "position_after": 3.0,
+            }
+        ]
+        rep = classify_gsc_delta(rows)
+        page = rep["pages"][0]
+        self.assertGreater(page["ctr_after_pct"], page["ctr_before_pct"])
+        self.assertEqual(page["bucket"], "MIXED")
+        self.assertNotEqual(page["bucket"], "CTR_AIO")
+        self.assertTrue(all(a["bucket"] != "CTR_AIO" for a in rep["recommended_actions"]))
+
+    def test_m2_zero_baseline_pct_is_none_and_new_visibility_not_flat(self):
+        gain_rows = [
+            {
+                "url": "https://example.invalid/new-clicks",
+                "clicks_before": 0,
+                "clicks_after": 10,
+                "impressions_before": 0,
+                "impressions_after": 200,
+                "position_before": 0.0,
+                "position_after": 6.5,
+            }
+        ]
+        gain_rep = classify_gsc_delta(gain_rows)
+        self.assertIsNone(gain_rep["pages"][0]["clicks_delta_pct"])
+        self.assertEqual(gain_rep["pages"][0]["clicks_delta"], 10)
+        self.assertIsNone(gain_rep["summary"]["total_clicks_delta_pct"])
+        self.assertEqual(gain_rep["summary"]["total_clicks_delta"], 10)
+        self.assertIsNone(gain_rep["pages"][0]["impressions_delta_pct"])
+        self.assertIsNone(gain_rep["summary"]["total_impressions_delta_pct"])
+
+        vis_rows = [
+            {
+                "url": "https://example.invalid/new-visibility",
+                "clicks_before": 0,
+                "clicks_after": 0,
+                "impressions_before": 0,
+                "impressions_after": 1000,
+                "position_before": 0.0,
+                "position_after": 8.0,
+            }
+        ]
+        vis_rep = classify_gsc_delta(vis_rows)
+        self.assertEqual(vis_rep["pages"][0]["bucket"], "MIXED")
+        self.assertEqual(vis_rep["pages"][0]["impressions_delta"], 1000)
+        self.assertIsNone(vis_rep["pages"][0]["impressions_delta_pct"])
+        self.assertIn("new search visibility", vis_rep["pages"][0]["reason"].lower())
+
+    def test_m3_clicks_percent_column_ignored_and_ambiguous_rejected(self):
+        csv_with_pct = (
+            "Top pages,Last 7 days Clicks,Clicks %,Previous 7 days Clicks,"
+            "Last 7 days Impressions,Previous 7 days Impressions,"
+            "Last 7 days Position,Previous 7 days Position\n"
+            "https://example.invalid/pct-test,90,10,100,1000,1000,3.0,3.0\n"
+        )
+        rows, _ = parse_gsc_delta_csv(csv_with_pct)
+        self.assertEqual(rows[0]["clicks_before"], 100)
+        self.assertEqual(rows[0]["clicks_after"], 90)
+        rep = classify_gsc_delta(rows)
+        self.assertEqual(rep["pages"][0]["bucket"], "CTR_AIO")
+
+        ambiguous_csv = (
+            "Top pages,Last 7 days Clicks,Other Clicks,Previous 7 days Clicks,"
+            "Last 7 days Impressions,Previous 7 days Impressions,"
+            "Last 7 days Position,Previous 7 days Position\n"
+            "https://example.invalid/ambig,90,50,100,1000,1000,3.0,3.0\n"
+        )
+        with self.assertRaises(ValueError):
+            parse_gsc_delta_csv(ambiguous_csv)
+
+    def test_m4_rejects_fractional_negative_and_nonfinite_counts(self):
+        for bad_val in ("-0.4", "0.6", -0.4, 0.6, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                classify_gsc_delta(
+                    [
+                        {
+                            "url": "https://example.invalid/bad-count",
+                            "clicks_before": bad_val,
+                            "clicks_after": 10,
+                            "impressions_before": 100,
+                            "impressions_after": 100,
+                            "position_before": 3.0,
+                            "position_after": 3.0,
+                        }
+                    ]
+                )
+
+    def test_m5_symmetric_start_only_window_overlap_detection(self):
+        rows = [
+            {
+                "url": "https://example.invalid/a",
+                "clicks_before": 100,
+                "clicks_after": 80,
+                "impressions_before": 1000,
+                "impressions_after": 1000,
+                "position_before": 3.0,
+                "position_after": 3.1,
+            }
+        ]
+        rep_base = classify_gsc_delta(rows, baseline_start="2026-11-15")
+        self.assertTrue(
+            any(u["id"] == "nov-2026-core" for u in rep_base["timeline_overlay"]["updates_overlapping_baseline"])
+        )
+        self.assertTrue(
+            any(w["code"] == "baseline_overlaps_update_window" for w in rep_base["warnings"])
+        )
+
+        rep_cmp = classify_gsc_delta(rows, compare_start="2026-11-16")
+        self.assertTrue(
+            any(u["id"] == "nov-2026-core" for u in rep_cmp["timeline_overlay"]["updates_overlapping_compare"])
+        )
+
+    def test_m6_adjacent_incidents_walk_backward_for_clean_baseline_end(self):
+        rows = [
+            {
+                "url": "https://example.invalid/a",
+                "clicks_before": 100,
+                "clicks_after": 80,
+                "impressions_before": 1000,
+                "impressions_after": 1000,
+                "position_before": 3.0,
+                "position_after": 3.1,
+            }
+        ]
+        adjacent = [
+            {
+                "id": "sep-2026-core",
+                "external_desc": "September 2026 Core Update",
+                "begin": "2026-09-28T00:00:00Z",
+                "end": "2026-10-03T00:00:00Z",
+            },
+            {
+                "id": "oct-2026-spam",
+                "external_desc": "October 2026 Spam Update",
+                "begin": "2026-10-04T00:00:00Z",
+                "end": "2026-10-08T00:00:00Z",
+            },
+        ]
+        rep = classify_gsc_delta(
+            rows,
+            baseline_start="2026-10-05",
+            baseline_end="2026-10-06",
+            extra_incidents=adjacent,
+        )
+        overlaps = [w for w in rep["warnings"] if w["code"] == "baseline_overlaps_update_window"]
+        self.assertEqual(len(overlaps), 1)
+        self.assertEqual(overlaps[0]["recommended_baseline_end"], "2026-09-27")
+        self.assertIn("2026-09-27", rep["recommended_actions"][0]["action"])
+
 
 if __name__ == "__main__":
     unittest.main()

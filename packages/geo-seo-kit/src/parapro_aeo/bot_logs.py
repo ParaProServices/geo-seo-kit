@@ -248,6 +248,24 @@ def classify_accept_header(accept_header):
     return "other"
 
 
+def _extract_normalized_host(raw: str | None) -> str | None:
+    """Extract normalized lowercase hostname (without www.) from a URL or host header, safely handling malformed URLs."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            host = (urlsplit(text).hostname or "").casefold()
+        except ValueError:
+            return None
+    else:
+        host = text.split("/", 1)[0].split(":", 1)[0].casefold()
+    host = host.lstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host or None
+
+
 def _parse_line(line):
     stripped = line.strip()
     if not stripped:
@@ -274,8 +292,19 @@ def _parse_line(line):
         path_raw = (
             _first_present(obj, "path", "requestPath", "url", "ClientRequestURI")
             or _first_present(proxy, "path")
-            or "/"
         )
+        has_path = path_raw is not None and bool(str(path_raw).strip())
+        host_val: str | None = None
+        if has_path and "://" in str(path_raw):
+            host_val = _extract_normalized_host(str(path_raw))
+        if host_val is None:
+            raw_host = (
+                _first_present(obj, "host", "hostname", "requestHost", "ClientRequestHost")
+                or _first_present(proxy, "host", "hostname")
+                or _lookup_header(obj, "host")
+            )
+            if raw_host is not None:
+                host_val = _extract_normalized_host(str(raw_host))
         ip_raw = _first_present(obj, "ip", "client_ip", "clientIp", "ClientIP", "remote_addr", "remoteAddr")
         if ip_raw is None:
             ip_raw = _first_present(proxy, "clientIp", "ip")
@@ -298,7 +327,9 @@ def _parse_line(line):
         except (TypeError, ValueError):
             status = 0
         return {
-            "path": _normalize_path(path_raw),
+            "path": _normalize_path(path_raw) if has_path else None,
+            "has_path": has_path,
+            "host": host_val,
             "status": status,
             "ua": str(ua),
             "ip": str(ip_raw).strip() if ip_raw is not None and str(ip_raw).strip() else None,
@@ -316,8 +347,13 @@ def _parse_line(line):
     ip_val = (m.group("ip") or "").strip() or None
     if ip_val == "-":
         ip_val = None
+    raw_combined_path = m.group("path")
+    has_path = bool(raw_combined_path and raw_combined_path.strip())
+    host_val = _extract_normalized_host(raw_combined_path) if has_path and "://" in raw_combined_path else None
     return {
-        "path": _normalize_path(m.group("path")),
+        "path": _normalize_path(raw_combined_path) if has_path else None,
+        "has_path": has_path,
+        "host": host_val,
         "status": int(m.group("status")),
         "ua": m.group("ua"),
         "ip": ip_val,
@@ -331,8 +367,21 @@ def _parse_line(line):
 def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = None):
     """Analyze Combined or JSONL server logs for AI crawlers, silent blocks, spoofed UAs, and Accept negotiation."""
     require(isinstance(top_paths, int) and top_paths > 0, "top_paths must be positive")
+    sitemap_map: dict[str, str] = {}
+    sitemap_hosts: set[str] = set()
+    sitemap_path_hosts: dict[str, set[str]] = defaultdict(set)
     if sitemap_urls is not None:
         require(isinstance(sitemap_urls, (list, tuple)), "sitemap_urls must be a list or tuple of URLs/paths")
+        for idx, raw_entry in enumerate(sitemap_urls):
+            require(isinstance(raw_entry, str) and raw_entry.strip(), f"sitemap_urls[{idx}] must be a nonempty string")
+            exact = raw_entry.strip()
+            norm_p = normalize_sitemap_path(exact)
+            sitemap_map.setdefault(norm_p, exact)
+            if "://" in exact:
+                h = _extract_normalized_host(exact)
+                if h:
+                    sitemap_hosts.add(h)
+                    sitemap_path_hosts[norm_p].add(h)
     total_lines = 0
     parsed_lines = 0
     bot_hits = 0
@@ -386,6 +435,8 @@ def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = No
             continue
         parsed_lines += 1
         path = parsed["path"]
+        has_path = parsed["has_path"]
+        req_host = parsed["host"]
         status = parsed["status"]
         ua = parsed["ua"]
         ip = parsed["ip"]
@@ -423,7 +474,8 @@ def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = No
                 spoofed_asns[asn] += 1
             if ip:
                 spoofed_ips[ip] += 1
-            spoofed_paths[path] += 1
+            if has_path and path is not None:
+                spoofed_paths[path] += 1
             if ua:
                 spoofed_uas.add(ua)
 
@@ -434,30 +486,41 @@ def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = No
         entry = stats[bot]
         entry["role"] = role
         entry["hits"] += 1
-        cov_path = normalize_sitemap_path(path)
-        cov_any_paths.add(cov_path)
-        entry["cov_any_paths"].add(cov_path)
+        cov_path = normalize_sitemap_path(path) if (has_path and path is not None) else None
+        host_matches_sitemap = True
+        if cov_path is not None and req_host is not None and sitemap_hosts:
+            allowed_hosts = sitemap_path_hosts.get(cov_path) or sitemap_hosts
+            host_matches_sitemap = req_host in allowed_hosts
+        count_for_cov = cov_path is not None and host_matches_sitemap
+        if count_for_cov:
+            cov_any_paths.add(cov_path)
+            entry["cov_any_paths"].add(cov_path)
         if 200 <= status < 300:
             entry["s2xx"] += 1
-            cov_2xx_paths.add(cov_path)
-            entry["cov_2xx_paths"].add(cov_path)
+            if count_for_cov:
+                cov_2xx_paths.add(cov_path)
+                entry["cov_2xx_paths"].add(cov_path)
         elif 300 <= status < 400:
             entry["s3xx"] += 1
-            cov_3xx_paths.add(cov_path)
-            entry["cov_3xx_paths"].add(cov_path)
+            if count_for_cov:
+                cov_3xx_paths.add(cov_path)
+                entry["cov_3xx_paths"].add(cov_path)
         elif 400 <= status < 500:
             entry["s4xx"] += 1
-            cov_err_paths.add(cov_path)
-            entry["cov_err_paths"].add(cov_path)
+            if count_for_cov:
+                cov_err_paths.add(cov_path)
+                entry["cov_err_paths"].add(cov_path)
         elif 500 <= status < 600:
             entry["s5xx"] += 1
-            cov_err_paths.add(cov_path)
-            entry["cov_err_paths"].add(cov_path)
-        if status == 404:
+            if count_for_cov:
+                cov_err_paths.add(cov_path)
+                entry["cov_err_paths"].add(cov_path)
+        if status == 404 and has_path and path is not None:
             hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
             entry["blocked"] += 1
-        entry["paths"][path] += 1
+        if has_path and path is not None:
+            entry["paths"][path] += 1
         if asn:
             entry["asns"][asn] += 1
         if ip:
@@ -474,7 +537,8 @@ def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = No
         else:
             entry["missing_accept"] += 1
 
-        global_paths[path] += 1
+        if has_path and path is not None:
+            global_paths[path] += 1
 
     bots_out = []
     silent_blocks = []
@@ -635,13 +699,6 @@ def analyze_bot_logs(lines, *, top_paths=10, sitemap_urls: list[str] | None = No
     }
 
     if sitemap_urls is not None:
-        sitemap_map: dict[str, str] = {}
-        for idx, raw_entry in enumerate(sitemap_urls):
-            require(isinstance(raw_entry, str) and raw_entry.strip(), f"sitemap_urls[{idx}] must be a nonempty string")
-            exact = raw_entry.strip()
-            norm_p = normalize_sitemap_path(exact)
-            sitemap_map.setdefault(norm_p, exact)
-
         sitemap_path_set = set(sitemap_map)
         sitemap_total = len(sitemap_path_set)
         crawled_2xx_set = sitemap_path_set & cov_2xx_paths

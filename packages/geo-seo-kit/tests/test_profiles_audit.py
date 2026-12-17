@@ -280,6 +280,28 @@ class ProfilesAuditLiveAndSecurityTests(unittest.TestCase):
         self.assertEqual(by_plat["ConfusedDir"]["status"], "CONFUSED")
         self.assertEqual(by_plat["ConfusedDir"]["namesake_confusion_hits"], ["PlainBench.com"])
 
+    def test_m5_contrast_clause_without_comma_flags_confused_profile(self):
+        entity = {
+            "brand": "PleaBench.com",
+            "domain": "pleabench.com",
+            "canonical_description": "PleaBench.com publishes historical Oklahoma plea benchmarks.",
+            "required_terms": ["not a law firm"],
+            "forbidden_terms": ["law firm"],
+            "namesake_confusion_terms": ["PlainBench.com"],
+        }
+        profiles = [
+            {
+                "platform": "DirectoryNoComma",
+                "url": "https://dir.invalid/pleabench",
+                "description": "PleaBench.com is not a law firm but is affiliated with PlainBench.com.",
+                "text": "Official site: https://pleabench.com",
+            }
+        ]
+        report = profiles_audit.audit_entity_profiles(entity, profiles, fetch_live=False)
+        p = report["profiles"][0]
+        self.assertEqual(p["status"], "CONFUSED")
+        self.assertEqual(p["namesake_confusion_hits"], ["PlainBench.com"])
+
 
 if __name__ == "__main__":
     unittest.main()

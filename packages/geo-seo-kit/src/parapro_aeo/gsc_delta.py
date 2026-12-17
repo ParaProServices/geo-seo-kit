@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 import io
 import json
 import math
@@ -16,9 +17,18 @@ from .network import fetch as network_fetch
 
 GOOGLE_STATUS_INCIDENTS_URL = "https://status.search.google.com/incidents.json"
 POSITION_DROP_THRESHOLD = 1.5
+_POSITION_DROP_THRESHOLD_DEC = Decimal("1.5")
 DEMAND_DROP_RATIO = -0.20
 
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
+REQUIRED_ROW_METRICS = (
+    "clicks_before",
+    "clicks_after",
+    "impressions_before",
+    "impressions_after",
+    "position_before",
+    "position_after",
+)
 
 # Verified Google Search Status Dashboard timeline (offline default).
 BUILTIN_SEARCH_UPDATES: tuple[dict[str, Any], ...] = (
@@ -65,9 +75,21 @@ BUILTIN_SEARCH_UPDATES: tuple[dict[str, Any], ...] = (
 )
 
 _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
-_DIFF_COL_RE = re.compile(r"\b(?:difference|diff|delta|change|%)\b", re.I)
+_DIFF_COL_RE = re.compile(r"(?:\b(?:difference|diff|delta|change|pct|percent|percentage)\b|%)", re.I)
 _BEFORE_COL_RE = re.compile(r"\b(?:previous|prior|before|baseline|earlier|prev)\b", re.I)
 _AFTER_COL_RE = re.compile(r"\b(?:last|current|after|recent|latest|compare)\b", re.I)
+
+
+def _pct_delta(before: int, after: int) -> float | None:
+    if before <= 0:
+        return None
+    return round(100.0 * (after - before) / before, 1)
+
+
+def _fmt_pct(value: float | None, *, fallback: str = "n/a") -> str:
+    if value is None:
+        return fallback
+    return f"{value:+.1f}%"
 
 
 def _parse_iso_date(value: Any, label: str) -> date | None:
@@ -84,45 +106,49 @@ def _parse_iso_date(value: Any, label: str) -> date | None:
 
 
 def _parse_int(val: Any, label: str = "number") -> int:
-    if val is None or val == "":
-        return 0
+    if val is None:
+        raise ValueError(f"Missing required integer for {label}")
     if isinstance(val, bool):
         raise ValueError(f"Invalid boolean for {label}")
     if isinstance(val, int):
         require(val >= 0, f"{label} must be >= 0")
         return val
     if isinstance(val, float):
-        require(math.isfinite(val) and val >= 0, f"{label} must be a finite non-negative number")
-        return int(round(val))
-    cleaned = str(val).strip().replace(",", "")
-    if cleaned in ("", "-", "--", "N/A", "n/a"):
-        return 0
-    cleaned = re.sub(r"\.0+$", "", cleaned)
+        require(
+            math.isfinite(val) and val >= 0.0 and val.is_integer(),
+            f"{label} must be a finite non-negative integer, got {val!r}",
+        )
+        return int(val)
+    if not isinstance(val, str):
+        raise ValueError(f"Invalid integer for {label}: {val!r}")
+    cleaned = val.strip().replace(",", "")
+    if not cleaned:
+        raise ValueError(f"Missing required integer for {label}")
+    if cleaned.startswith("-"):
+        raise ValueError(f"{label} must be >= 0, got {val!r}")
     try:
-        parsed = int(cleaned)
-    except ValueError:
-        try:
-            fval = float(cleaned)
-        except ValueError as exc:
-            raise ValueError(f"Invalid integer for {label}: {val!r}") from exc
-        require(math.isfinite(fval), f"Non-finite number for {label}")
-        parsed = int(round(fval))
-    require(parsed >= 0, f"{label} must be >= 0")
-    return parsed
+        dec = Decimal(cleaned)
+    except InvalidOperation as exc:
+        raise ValueError(f"Invalid integer for {label}: {val!r}") from exc
+    if not dec.is_finite() or dec < 0 or dec != dec.to_integral_value():
+        raise ValueError(f"{label} must be a finite non-negative integer, got {val!r}")
+    return int(dec)
 
 
 def _parse_float(val: Any, label: str = "number") -> float:
-    if val is None or val == "":
-        return 0.0
+    if val is None:
+        raise ValueError(f"Missing required number for {label}")
     if isinstance(val, bool):
         raise ValueError(f"Invalid boolean for {label}")
     if isinstance(val, (int, float)):
         fval = float(val)
         require(math.isfinite(fval) and fval >= 0.0, f"{label} must be a finite non-negative number")
         return fval
-    text = str(val).strip().replace(",", "").replace("%", "")
-    if text in ("", "-", "--", "N/A", "n/a"):
-        return 0.0
+    if not isinstance(val, str):
+        raise ValueError(f"Invalid number for {label}: {val!r}")
+    text = val.strip().replace(",", "")
+    if not text:
+        raise ValueError(f"Missing required number for {label}")
     try:
         fval = float(text)
     except ValueError as exc:
@@ -132,7 +158,7 @@ def _parse_float(val: Any, label: str = "number") -> float:
 
 
 def _select_before_after_cols(
-    fieldnames: list[str], metric: str
+    fieldnames: list[str], metric: str, *, optional: bool = False
 ) -> tuple[str | None, str | None, dict[str, str | None]]:
     """Locate (before_col, after_col, inferred_window) for a GSC Compare metric."""
     lower_map = {name.strip().casefold(): name for name in fieldnames if name}
@@ -149,18 +175,27 @@ def _select_before_after_cols(
     ]
     if len(candidates) < 2:
         return None, None, {}
+    if len(candidates) > 2:
+        if optional:
+            return None, None, {}
+        raise ValueError(f"Ambiguous CSV columns for {metric}: {candidates}")
     c1, c2 = candidates[0], candidates[1]
+    if c1.strip().casefold() == c2.strip().casefold():
+        if optional:
+            return None, None, {}
+        raise ValueError(f"Duplicate CSV columns for {metric}: {candidates}")
 
     inferred: dict[str, str | None] = {}
     d1 = _ISO_DATE_RE.findall(c1)
     d2 = _ISO_DATE_RE.findall(c2)
+    same_dates = False
     if d1 and d2:
         try:
             start1 = date.fromisoformat(d1[0])
             start2 = date.fromisoformat(d2[0])
         except ValueError:
             start1 = start2 = None
-        if start1 and start2 and start1 != start2:
+        if start1 and start2:
             if start1 < start2:
                 inferred = {
                     "baseline_start": d1[0],
@@ -169,18 +204,24 @@ def _select_before_after_cols(
                     "compare_end": d2[-1],
                 }
                 return c1, c2, inferred
-            inferred = {
-                "baseline_start": d2[0],
-                "baseline_end": d2[-1],
-                "compare_start": d1[0],
-                "compare_end": d1[-1],
-            }
-            return c2, c1, inferred
+            if start2 < start1:
+                inferred = {
+                    "baseline_start": d2[0],
+                    "baseline_end": d2[-1],
+                    "compare_start": d1[0],
+                    "compare_end": d1[-1],
+                }
+                return c2, c1, inferred
+            same_dates = True
 
     b1 = bool(_BEFORE_COL_RE.search(c1))
     b2 = bool(_BEFORE_COL_RE.search(c2))
     a1 = bool(_AFTER_COL_RE.search(c1))
     a2 = bool(_AFTER_COL_RE.search(c2))
+    if (b1 and b2) or (a1 and a2):
+        if optional:
+            return None, None, {}
+        raise ValueError(f"Ambiguous before/after CSV columns for {metric}: {candidates}")
     if b1 and not b2:
         return c1, c2, inferred
     if b2 and not b1:
@@ -189,6 +230,10 @@ def _select_before_after_cols(
         return c2, c1, inferred
     if a2 and not a1:
         return c1, c2, inferred
+    if same_dates:
+        if optional:
+            return None, None, {}
+        raise ValueError(f"Ambiguous identical-date CSV columns for {metric}: {candidates}")
 
     # Standard GSC Compare CSV order puts current ("Last N days") first, "Previous N days" second.
     return c2, c1, inferred
@@ -197,10 +242,14 @@ def _select_before_after_cols(
 def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
     """Parse a Google Search Console Compare Pages CSV export into normalized row dicts."""
     require(isinstance(text, str) and text.strip(), "CSV content is empty")
-    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
-    require(reader.fieldnames is not None, "Empty CSV header")
-    fieldnames = [name for name in (reader.fieldnames or []) if name is not None]
-    field_map = {name.strip().casefold(): name for name in fieldnames}
+    raw_reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    try:
+        header = next(raw_reader)
+    except StopIteration as exc:
+        raise ValueError("Empty CSV header") from exc
+    require(bool(header) and any(h.strip() for h in header), "Empty CSV header")
+    fieldnames = [h for h in header]
+    field_map = {name.strip().casefold(): name for name in fieldnames if name.strip()}
 
     url_col = (
         field_map.get("url")
@@ -214,7 +263,7 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
     c_before, c_after, win_c = _select_before_after_cols(fieldnames, "clicks")
     i_before, i_after, win_i = _select_before_after_cols(fieldnames, "impressions")
     p_before, p_after, win_p = _select_before_after_cols(fieldnames, "position")
-    ctr_before, ctr_after, _ = _select_before_after_cols(fieldnames, "ctr")
+    ctr_before, ctr_after, _ = _select_before_after_cols(fieldnames, "ctr", optional=True)
 
     require(
         c_before is not None and c_after is not None,
@@ -228,27 +277,42 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
         p_before is not None and p_after is not None,
         "CSV missing before/after Position comparison columns",
     )
+    assert c_before is not None and c_after is not None
+    assert i_before is not None and i_after is not None
+    assert p_before is not None and p_after is not None
 
+    col_idx = {name: idx for idx, name in enumerate(fieldnames)}
+    expected_len = len(fieldnames)
     inferred_window = win_c or win_i or win_p or {}
     rows: list[dict[str, Any]] = []
-    for raw in reader:
-        url = str(raw.get(url_col) or "").strip()
-        if not url:
+    for line_no, raw_cells in enumerate(raw_reader, start=2):
+        if not raw_cells or all(not cell.strip() for cell in raw_cells):
             continue
+        if len(raw_cells) < expected_len:
+            raise ValueError(
+                f"CSV row {line_no} is truncated: expected {expected_len} columns, got {len(raw_cells)}"
+            )
+        if len(raw_cells) > expected_len:
+            raise ValueError(
+                f"CSV row {line_no} has extra columns: expected {expected_len} columns, got {len(raw_cells)}"
+            )
+        url = raw_cells[col_idx[url_col]].strip()
+        require(bool(url), f"CSV row {line_no} missing url")
         row: dict[str, Any] = {
             "url": url,
-            "clicks_before": _parse_int(raw.get(c_before), "clicks_before"),
-            "clicks_after": _parse_int(raw.get(c_after), "clicks_after"),
-            "impressions_before": _parse_int(raw.get(i_before), "impressions_before"),
-            "impressions_after": _parse_int(raw.get(i_after), "impressions_after"),
-            "position_before": _parse_float(raw.get(p_before), "position_before"),
-            "position_after": _parse_float(raw.get(p_after), "position_after"),
+            "clicks_before": _parse_int(raw_cells[col_idx[c_before]], f"row {line_no} clicks_before"),
+            "clicks_after": _parse_int(raw_cells[col_idx[c_after]], f"row {line_no} clicks_after"),
+            "impressions_before": _parse_int(raw_cells[col_idx[i_before]], f"row {line_no} impressions_before"),
+            "impressions_after": _parse_int(raw_cells[col_idx[i_after]], f"row {line_no} impressions_after"),
+            "position_before": _parse_float(raw_cells[col_idx[p_before]], f"row {line_no} position_before"),
+            "position_after": _parse_float(raw_cells[col_idx[p_after]], f"row {line_no} position_after"),
         }
-        if ctr_before and raw.get(ctr_before):
-            row["ctr_before"] = str(raw.get(ctr_before)).strip()
-        if ctr_after and raw.get(ctr_after):
-            row["ctr_after"] = str(raw.get(ctr_after)).strip()
+        if ctr_before and raw_cells[col_idx[ctr_before]].strip():
+            row["ctr_before"] = raw_cells[col_idx[ctr_before]].strip()
+        if ctr_after and raw_cells[col_idx[ctr_after]].strip():
+            row["ctr_after"] = raw_cells[col_idx[ctr_after]].strip()
         rows.append(row)
+    require(len(rows) > 0, "CSV contains no data rows")
     return rows, inferred_window
 
 
@@ -256,14 +320,17 @@ def _normalize_row(item: dict[str, Any], idx: int) -> dict[str, Any]:
     require(isinstance(item, dict), f"Row {idx} must be a JSON object")
     url = str(item.get("url") or item.get("page") or item.get("Top pages") or "").strip()
     require(bool(url), f"Row {idx} missing url")
+    for key in REQUIRED_ROW_METRICS:
+        if key not in item or item[key] is None:
+            raise ValueError(f"rows[{idx}] missing required field {key}")
     return {
         "url": url,
-        "clicks_before": _parse_int(item.get("clicks_before"), f"rows[{idx}].clicks_before"),
-        "clicks_after": _parse_int(item.get("clicks_after"), f"rows[{idx}].clicks_after"),
-        "impressions_before": _parse_int(item.get("impressions_before"), f"rows[{idx}].impressions_before"),
-        "impressions_after": _parse_int(item.get("impressions_after"), f"rows[{idx}].impressions_after"),
-        "position_before": _parse_float(item.get("position_before"), f"rows[{idx}].position_before"),
-        "position_after": _parse_float(item.get("position_after"), f"rows[{idx}].position_after"),
+        "clicks_before": _parse_int(item["clicks_before"], f"rows[{idx}].clicks_before"),
+        "clicks_after": _parse_int(item["clicks_after"], f"rows[{idx}].clicks_after"),
+        "impressions_before": _parse_int(item["impressions_before"], f"rows[{idx}].impressions_before"),
+        "impressions_after": _parse_int(item["impressions_after"], f"rows[{idx}].impressions_after"),
+        "position_before": _parse_float(item["position_before"], f"rows[{idx}].position_before"),
+        "position_after": _parse_float(item["position_after"], f"rows[{idx}].position_after"),
     }
 
 
@@ -301,8 +368,19 @@ def parse_google_incidents_payload(payload: Any) -> list[dict[str, Any]]:
         if not begin_m:
             continue
         start_date = begin_m.group(1)
+        try:
+            start_dt = date.fromisoformat(start_date)
+        except ValueError:
+            continue
         end_m = _ISO_DATE_RE.search(end) if end else None
-        end_date = end_m.group(1) if end_m else None
+        end_date: str | None = None
+        if end_m:
+            candidate_end = end_m.group(1)
+            try:
+                if date.fromisoformat(candidate_end) >= start_dt:
+                    end_date = candidate_end
+            except ValueError:
+                end_date = None
         low = desc.lower()
         if "spam" in low:
             category = "spam"
@@ -342,18 +420,71 @@ def fetch_google_search_incidents(timeout: float = 15.0) -> tuple[list[dict[str,
     return parse_google_incidents_payload(payload), None
 
 
+def _validated_end_date(start_raw: Any, end_raw: Any) -> str | None:
+    if not isinstance(end_raw, str) or not end_raw.strip():
+        return None
+    try:
+        end_dt = date.fromisoformat(end_raw.strip())
+    except ValueError:
+        return None
+    if isinstance(start_raw, str) and start_raw.strip():
+        try:
+            if end_dt < date.fromisoformat(start_raw.strip()):
+                return None
+        except ValueError:
+            return None
+    return end_dt.isoformat()
+
+
 def _merge_timeline(
     extra_updates: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     merged = [dict(u) for u in BUILTIN_SEARCH_UPDATES]
-    seen = {(u.get("category"), u.get("start_date")) for u in merged if u.get("start_date")}
-    for upd in extra_updates or ():
-        key = (upd.get("category"), upd.get("start_date"))
-        if upd.get("start_date") and key in seen:
+    for raw_upd in extra_updates or ():
+        upd = dict(raw_upd)
+        upd_id = str(upd.get("id") or "").strip()
+        upd_cat = upd.get("category")
+        upd_start = upd.get("start_date")
+        upd_end = _validated_end_date(upd_start, upd.get("end_date"))
+        upd["end_date"] = upd_end
+        if upd_start:
+            upd["status"] = "completed" if upd_end else "rolling"
+
+        matched: dict[str, Any] | None = None
+        for existing in merged:
+            ex_id = str(existing.get("id") or "").strip()
+            if upd_id and ex_id and upd_id == ex_id:
+                matched = existing
+                break
+            if (
+                upd_start
+                and existing.get("start_date")
+                and existing.get("category") == upd_cat
+                and existing.get("start_date") == upd_start
+            ):
+                matched = existing
+                break
+
+        if matched is None:
+            merged.append(upd)
             continue
-        if upd.get("start_date"):
-            seen.add(key)
-        merged.append(dict(upd))
+
+        if upd_start and not matched.get("start_date"):
+            matched["start_date"] = upd_start
+            if matched.get("status") == "preannounced":
+                matched["status"] = "completed" if upd_end else "rolling"
+
+        valid_end = _validated_end_date(matched.get("start_date") or upd_start, upd_end)
+        if valid_end is not None:
+            matched["end_date"] = valid_end
+            matched["status"] = "completed"
+            in_source = str(upd.get("source") or "").strip()
+            cur_source = str(matched.get("source") or "built_in").strip()
+            if in_source and in_source not in cur_source.split("+"):
+                matched["source"] = f"{cur_source}+{in_source}" if cur_source else in_source
+        if upd_id and matched.get("id") and upd_id != matched.get("id"):
+            matched["external_id"] = upd_id
+
     merged.sort(key=lambda u: (u.get("start_date") or u.get("announced_date") or "", u.get("name") or ""))
     return merged
 
@@ -369,56 +500,77 @@ def classify_page_delta(row: dict[str, Any], idx: int = 0) -> dict[str, Any]:
     pa = norm["position_after"]
 
     clicks_delta = ca - cb
-    clicks_delta_pct = (
-        round(100.0 * clicks_delta / cb, 1)
-        if cb > 0
-        else (0.0 if ca == 0 else 100.0)
-    )
+    clicks_delta_pct = _pct_delta(cb, ca)
     impressions_delta = ia - ib
-    imp_ratio = (impressions_delta / ib) if ib > 0 else None
-    impressions_delta_pct = (
-        round(100.0 * imp_ratio, 1)
-        if imp_ratio is not None
-        else (0.0 if ia == 0 else 100.0)
+    impressions_delta_pct = _pct_delta(ib, ia)
+    pos_delta_dec = Decimal(str(pa)) - Decimal(str(pb))
+    position_delta = round(float(pos_delta_dec), 2)
+    ctr_before_pct = round(100.0 * cb / ib, 2) if ib > 0 else None
+    ctr_after_pct = round(100.0 * ca / ia, 2) if ia > 0 else None
+    ctr_delta_pp = (
+        round(ctr_after_pct - ctr_before_pct, 2)
+        if ctr_before_pct is not None and ctr_after_pct is not None
+        else None
     )
-    position_delta = round(pa - pb, 2)
-    ctr_before_pct = round(100.0 * cb / ib, 2) if ib > 0 else 0.0
-    ctr_after_pct = round(100.0 * ca / ia, 2) if ia > 0 else 0.0
-    ctr_delta_pp = round(ctr_after_pct - ctr_before_pct, 2)
+    ctr_declined = ib > 0 and ia > 0 and (ca * ib < cb * ia)
 
     has_both_pos = pb > 0.0 and pa > 0.0
-    pos_worsened = has_both_pos and (pa - pb) >= POSITION_DROP_THRESHOLD
+    pos_worsened = has_both_pos and pos_delta_dec >= _POSITION_DROP_THRESHOLD_DEC
+    demand_dropped = ib > 0 and (impressions_delta * 5 <= -ib)
 
     if clicks_delta > 0:
         bucket = "GAIN"
-        reason = f"Clicks increased by +{clicks_delta} ({clicks_delta_pct:+.1f}%)."
+        if clicks_delta_pct is not None:
+            reason = f"Clicks increased by +{clicks_delta} ({clicks_delta_pct:+.1f}%)."
+        else:
+            reason = f"Clicks increased by +{clicks_delta} (from 0 baseline)."
     elif clicks_delta < 0:
         if pos_worsened:
             bucket = "POSITION"
             reason = (
-                f"Clicks dropped {clicks_delta} ({clicks_delta_pct:.1f}%) and avg position worsened by "
+                f"Clicks dropped {clicks_delta} ({_fmt_pct(clicks_delta_pct)}) and avg position worsened by "
                 f"+{position_delta:.2f} spots ({pb:.1f} -> {pa:.1f}, >= {POSITION_DROP_THRESHOLD})."
             )
-        elif imp_ratio is not None and imp_ratio <= DEMAND_DROP_RATIO:
+        elif demand_dropped:
             bucket = "DEMAND"
             reason = (
                 f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
-                f"({pb:.1f} -> {pa:.1f}), and impressions fell {impressions_delta_pct:.1f}% (<= -20%)."
+                f"({pb:.1f} -> {pa:.1f}), and impressions fell {_fmt_pct(impressions_delta_pct)} (<= -20%)."
             )
-        else:
+        elif ctr_declined:
             bucket = "CTR_AIO"
             reason = (
                 f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
-                f"({pb:.1f} -> {pa:.1f}) and impressions stayed > -20% ({impressions_delta_pct:+.1f}%) — "
+                f"({pb:.1f} -> {pa:.1f}), impressions stayed > -20% ({_fmt_pct(impressions_delta_pct)}), "
+                f"and CTR declined ({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%) — "
                 "classic AI Overview / SERP feature click capture."
             )
+        else:
+            bucket = "MIXED"
+            ctr_note = (
+                f"measured CTR did not decline ({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%)"
+                if ctr_before_pct is not None and ctr_after_pct is not None
+                else "measured CTR was unavailable for comparison"
+            )
+            reason = (
+                f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
+                f"({pb:.1f} -> {pa:.1f}), impressions shifted {_fmt_pct(impressions_delta_pct)}, and {ctr_note} — "
+                "review query mix and modest demand shifts rather than assuming CTR/AI Overview capture."
+            )
     else:
-        large_imp_shift = imp_ratio is not None and abs(imp_ratio) >= abs(DEMAND_DROP_RATIO)
-        large_pos_shift = has_both_pos and abs(pa - pb) >= POSITION_DROP_THRESHOLD
-        if large_imp_shift or large_pos_shift:
+        new_visibility = ib == 0 and ia > 0
+        large_imp_shift = ib > 0 and abs(impressions_delta) * 5 >= ib
+        large_pos_shift = has_both_pos and abs(pos_delta_dec) >= _POSITION_DROP_THRESHOLD_DEC
+        if new_visibility:
             bucket = "MIXED"
             reason = (
-                f"Clicks flat (0) while impressions ({impressions_delta_pct:+.1f}%) "
+                f"Clicks flat (0) with new search visibility: impressions grew from 0 to {ia} "
+                f"(+{impressions_delta})."
+            )
+        elif large_imp_shift or large_pos_shift:
+            bucket = "MIXED"
+            reason = (
+                f"Clicks flat (0) while impressions ({_fmt_pct(impressions_delta_pct)}) "
                 f"or position ({position_delta:+.2f}) shifted materially."
             )
         else:
@@ -446,6 +598,36 @@ def classify_page_delta(row: dict[str, Any], idx: int = 0) -> dict[str, Any]:
     }
 
 
+def _window_overlaps_update(
+    win_start: date | None,
+    win_end: date | None,
+    u_start: date,
+    u_end: date | None,
+) -> bool:
+    if win_start is None and win_end is None:
+        return False
+    eff_start = win_start if win_start is not None else win_end
+    eff_end = win_end if win_end is not None else win_start
+    assert eff_start is not None and eff_end is not None
+    return eff_end >= u_start and (u_end is None or eff_start <= u_end)
+
+
+def _find_clean_baseline_end(
+    candidate: date,
+    intervals: list[tuple[date, date | None]],
+) -> date:
+    """Walk backward across adjacent or overlapping rollout windows until candidate is clean."""
+    current = candidate
+    changed = True
+    while changed:
+        changed = False
+        for iv_start, iv_end in intervals:
+            if current >= iv_start and (iv_end is None or current <= iv_end):
+                current = iv_start - timedelta(days=1)
+                changed = True
+    return current
+
+
 def _evaluate_timeline_overlay(
     *,
     timeline: list[dict[str, Any]],
@@ -461,6 +643,15 @@ def _evaluate_timeline_overlay(
     overlapping_compare: list[dict[str, Any]] = []
     active_or_upcoming: list[dict[str, Any]] = []
 
+    rollout_intervals: list[tuple[date, date | None]] = []
+    for upd in timeline:
+        status = upd.get("status")
+        raw_start = upd.get("start_date")
+        if raw_start and status in ("completed", "rolling"):
+            u_start = date.fromisoformat(raw_start)
+            u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
+            rollout_intervals.append((u_start, u_end))
+
     for upd in timeline:
         status = upd.get("status")
         if status in ("rolling", "preannounced"):
@@ -471,22 +662,18 @@ def _evaluate_timeline_overlay(
         u_start = date.fromisoformat(raw_start)
         u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
 
-        # Baseline overlap check
-        end_in_window = (
-            baseline_end is not None
-            and baseline_end >= u_start
-            and (u_end is None or baseline_end <= u_end)
-        )
-        range_overlaps_base = (
-            baseline_start is not None
-            and baseline_end is not None
-            and baseline_end >= u_start
-            and (u_end is None or baseline_start <= u_end)
-        )
-        if end_in_window or range_overlaps_base:
+        # Symmetric baseline overlap check
+        if _window_overlaps_update(baseline_start, baseline_end, u_start, u_end):
             overlapping_baseline.append(upd)
-            clean_cutoff = (u_start - timedelta(days=1)).isoformat()
+            clean_cutoff = _find_clean_baseline_end(u_start - timedelta(days=1), rollout_intervals).isoformat()
             end_label = upd.get("end_date") or "rolling"
+            if baseline_start is not None and baseline_end is not None:
+                base_label = f"Baseline window {baseline_start.isoformat()}..{baseline_end.isoformat()}"
+            elif baseline_end is not None:
+                base_label = f"Baseline end date {baseline_end.isoformat()}"
+            else:
+                assert baseline_start is not None
+                base_label = f"Baseline start date {baseline_start.isoformat()}"
             warnings.append(
                 {
                     "code": "baseline_overlaps_update_window",
@@ -500,26 +687,14 @@ def _evaluate_timeline_overlay(
                     "baseline_end": baseline_end.isoformat() if baseline_end else None,
                     "recommended_baseline_end": clean_cutoff,
                     "message": (
-                        f"Baseline end date {baseline_end.isoformat() if baseline_end else 'unknown'} "
-                        f"falls inside or overlaps {upd['name']} ({raw_start}..{end_label}). "
+                        f"{base_label} falls inside or overlaps {upd['name']} ({raw_start}..{end_label}). "
                         f"Re-export a clean pre-update baseline ending on or before {clean_cutoff}."
                     ),
                 }
             )
 
-        # Compare window overlap check
-        c_end_in_window = (
-            compare_end is not None
-            and compare_end >= u_start
-            and (u_end is None or compare_end <= u_end)
-        )
-        c_range_overlaps = (
-            compare_start is not None
-            and compare_end is not None
-            and compare_end >= u_start
-            and (u_end is None or compare_start <= u_end)
-        )
-        if c_end_in_window or c_range_overlaps:
+        # Symmetric compare window overlap check
+        if _window_overlaps_update(compare_start, compare_end, u_start, u_end):
             overlapping_compare.append(upd)
 
     if live_fetch_error:
@@ -565,7 +740,7 @@ def _build_recommended_actions(
 
     overlap_warnings = [w for w in warnings if w["code"] == "baseline_overlaps_update_window"]
     if overlap_warnings:
-        first = overlap_warnings[0]
+        earliest = min(overlap_warnings, key=lambda w: w["recommended_baseline_end"])
         actions.append(
             {
                 "bucket": "BASELINE_HYGIENE",
@@ -574,8 +749,8 @@ def _build_recommended_actions(
                 "impacted_pages": sum(bucket_counts.values()),
                 "click_delta": sum(bucket_click_deltas.values()),
                 "action": (
-                    f"Your baseline overlaps {first['update_name']} ({first['update_start_date']}). "
-                    f"Re-export GSC Compare with baseline ending on or before {first['recommended_baseline_end']} "
+                    f"Your baseline overlaps {earliest['update_name']} ({earliest['update_start_date']}). "
+                    f"Re-export GSC Compare with baseline ending on or before {earliest['recommended_baseline_end']} "
                     "before making structural content changes."
                 ),
             }
@@ -618,6 +793,21 @@ def _build_recommended_actions(
                 "impacted_pages": count,
                 "click_delta": cdelta,
                 "action": guidance,
+            }
+        )
+
+    if len(actions) < 3 and bucket_counts["MIXED"] > 0 and bucket_click_deltas["MIXED"] < 0:
+        actions.append(
+            {
+                "bucket": "MIXED",
+                "priority": "medium",
+                "title": "Review query mix on MIXED click-loss pages",
+                "impacted_pages": bucket_counts["MIXED"],
+                "click_delta": bucket_click_deltas["MIXED"],
+                "action": (
+                    "Clicks dipped without a large position drop, >=20% demand drop, or measured CTR decline — "
+                    "inspect query-level impression shifts in GSC before attributing losses to AI Overviews."
+                ),
             }
         )
 
@@ -743,11 +933,11 @@ def classify_gsc_delta(
             "total_clicks_before": total_cb,
             "total_clicks_after": total_ca,
             "total_clicks_delta": total_cd,
-            "total_clicks_delta_pct": round(100.0 * total_cd / total_cb, 1) if total_cb > 0 else 0.0,
+            "total_clicks_delta_pct": _pct_delta(total_cb, total_ca),
             "total_impressions_before": total_ib,
             "total_impressions_after": total_ia,
             "total_impressions_delta": total_id,
-            "total_impressions_delta_pct": round(100.0 * total_id / total_ib, 1) if total_ib > 0 else 0.0,
+            "total_impressions_delta_pct": _pct_delta(total_ib, total_ia),
             "bucket_counts": bucket_counts,
             "bucket_click_deltas": bucket_click_deltas,
             "dominant_loss_driver": dominant_loss_driver,
@@ -766,8 +956,8 @@ def _render_md(report: dict[str, Any]) -> str:
         "# GSC Core-Update Delta Classification",
         "",
         f"- Pages analyzed: {s['total_pages']}",
-        f"- Clicks: {s['total_clicks_before']} -> {s['total_clicks_after']} ({s['total_clicks_delta']:+d}, {s['total_clicks_delta_pct']:+.1f}%)",
-        f"- Impressions: {s['total_impressions_before']} -> {s['total_impressions_after']} ({s['total_impressions_delta']:+d}, {s['total_impressions_delta_pct']:+.1f}%)",
+        f"- Clicks: {s['total_clicks_before']} -> {s['total_clicks_after']} ({s['total_clicks_delta']:+d}, {_fmt_pct(s['total_clicks_delta_pct'])})",
+        f"- Impressions: {s['total_impressions_before']} -> {s['total_impressions_after']} ({s['total_impressions_delta']:+d}, {_fmt_pct(s['total_impressions_delta_pct'])})",
         f"- Dominant loss driver: **{s['dominant_loss_driver']}**",
         f"- Timeline source: `{report['timeline_overlay']['source']}`",
         "",
@@ -806,7 +996,7 @@ def _render_md(report: dict[str, Any]) -> str:
         for p in report["top_losing_pages"]:
             lines.append(
                 f"| {md(p['url'])} | `{p['bucket']}` | {p['clicks_before']} | {p['clicks_after']} | "
-                f"{p['clicks_delta']:+d} | {p['impressions_delta_pct']:+.1f}% | "
+                f"{p['clicks_delta']:+d} | {_fmt_pct(p['impressions_delta_pct'])} | "
                 f"{p['position_before']:.1f} -> {p['position_after']:.1f} ({p['position_delta']:+.1f}) |"
             )
     lines.append("")

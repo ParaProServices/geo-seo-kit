@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parapro_aeo import cited_urls, network
+from parapro_aeo import brand_audit, cited_urls, fanout, network
 
 
 class ExtractDomainCitedUrlsTests(unittest.TestCase):
@@ -352,6 +352,104 @@ class AuditDeadCitedUrlsLiveAndSecurityTests(unittest.TestCase):
         )
         self.assertEqual(by_url["https://atlaslegal.invalid/rel-canon"]["health"], "healthy")
         self.assertEqual(by_url["https://atlaslegal.invalid/rel-canon"]["findings"], [])
+
+    def test_b3_m13_r3_m2_m5_m7_fanout_precedence_status_strings_empty_and_order_determinism(self):
+        # B3 + R3-M7: Scored brand-audit report preserves citations and NEVER double-counts drift_findings + correction_targets.
+        scored = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[
+                {
+                    "engine": "perplexity-sonar",
+                    "prompt": "WritVerify.com pricing",
+                    "answer": "WritVerify.com charges $999.",
+                    "cited_urls": ["https://writverify.com/guide", "https://thirdparty.invalid/review"],
+                }
+            ],
+            brand_hosts=["writverify.com"],
+            expected_prices=["$0"],
+        )
+        first_party = cited_urls.extract_domain_cited_urls(scored, ["writverify.com"])
+        self.assertEqual(len(first_party), 1)
+        self.assertEqual(first_party[0]["citation_count"], 1)
+
+        third_party = cited_urls.extract_domain_cited_urls(scored, ["thirdparty.invalid"])
+        self.assertEqual(len(third_party), 1)
+        self.assertEqual(third_party[0]["citation_count"], 1)
+
+        # Legacy report without scored_runs having BOTH drift_findings and correction_targets must still count 1, not 2.
+        legacy_scored = {
+            "brand": "WritVerify.com",
+            "drift_findings": scored["drift_findings"],
+            "correction_targets": scored["correction_targets"],
+        }
+        legacy_tp = cited_urls.extract_domain_cited_urls(legacy_scored, ["thirdparty.invalid"])
+        self.assertEqual(len(legacy_tp), 1)
+        self.assertEqual(legacy_tp[0]["citation_count"], 1)
+
+        # R3-M2: Full analyze_fanout() report traverses funnel.cited_urls.
+        fanout_rep = fanout.analyze_fanout(
+            [
+                {
+                    "engine": "chatgpt",
+                    "prompt": "WritVerify pricing",
+                    "search_queries": ["writverify pricing"],
+                    "pulled_urls": ["https://writverify.com/pricing"],
+                    "cited_urls": ["https://writverify.com/pricing"],
+                    "answer_text": "WritVerify pricing info.",
+                }
+            ],
+            brand="WritVerify.com",
+            domain="writverify.com",
+        )
+        fanout_extracted = cited_urls.extract_domain_cited_urls(fanout_rep, ["writverify.com"])
+        self.assertEqual([e["url"] for e in fanout_extracted], ["https://writverify.com/pricing"])
+        fanout_audit = cited_urls.audit_dead_cited_urls(
+            fanout_extracted,
+            crawl_pages=[{"url": "https://writverify.com/pricing", "status_code": 404}],
+        )
+        self.assertFalse(fanout_audit["ok"])
+        self.assertEqual(fanout_audit["dead_count"], 1)
+
+        # M13 + R3-M5: Numeric string status codes ("404") -> dead; empty record ({}) -> unchecked (NOT healthy).
+        rep_str_empty = cited_urls.audit_dead_cited_urls(
+            ["https://writverify.com/str404", "https://writverify.com/empty"],
+            crawl_pages={
+                "https://writverify.com/str404": {"status_code": "404"},
+                "https://writverify.com/empty": {},
+            },
+        )
+        by_u = {r["url"]: r for r in rep_str_empty["cited_urls"]}
+        self.assertEqual(by_u["https://writverify.com/str404"]["status_code"], 404)
+        self.assertEqual(by_u["https://writverify.com/str404"]["health"], "dead")
+        self.assertEqual(by_u["https://writverify.com/empty"]["health"], "unchecked")
+        self.assertEqual(rep_str_empty["healthy_count"], 0)
+        self.assertEqual(rep_str_empty["unchecked_count"], 1)
+        self.assertEqual(rep_str_empty["dead_count"], 1)
+
+        # M13: Exact URL variants retained and normalized collisions resolved deterministically regardless of input order.
+        rec_www_404 = {"url": "https://www.writverify.com/guide/", "status_code": 404}
+        rec_bare_200 = {"url": "https://writverify.com/guide", "status_code": 200}
+        r_fwd = cited_urls.audit_dead_cited_urls(
+            ["https://writverify.com/guide"],
+            crawl_pages=[rec_www_404, rec_bare_200],
+        )
+        r_rev = cited_urls.audit_dead_cited_urls(
+            ["https://writverify.com/guide"],
+            crawl_pages=[rec_bare_200, rec_www_404],
+        )
+        self.assertEqual(r_fwd["cited_urls"][0]["health"], "healthy")
+        self.assertEqual(r_rev["cited_urls"][0]["health"], "healthy")
+
+        r_utm_fwd = cited_urls.audit_dead_cited_urls(
+            ["https://writverify.com/guide?utm_source=test"],
+            crawl_pages=[rec_www_404, rec_bare_200],
+        )
+        r_utm_rev = cited_urls.audit_dead_cited_urls(
+            ["https://writverify.com/guide?utm_source=test"],
+            crawl_pages=[rec_bare_200, rec_www_404],
+        )
+        self.assertEqual(r_utm_fwd["cited_urls"][0]["health"], r_utm_rev["cited_urls"][0]["health"])
+        self.assertEqual(r_utm_fwd["cited_urls"][0]["health"], "dead")
 
 
 if __name__ == "__main__":

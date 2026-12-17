@@ -57,6 +57,12 @@ _NEG_PRE_ENTITY_RE = re.compile(
     r"(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend(?:ing)?|"
     r"not\s+recommend(?:ing|ed)?|instead\s+of|rather\s+than)\s+(?:using\s+)?(?:the\s+)?$"
 )
+_COMPARATIVE_EXCL_PRE_RE = re.compile(
+    r"(?i)\b(?:unlike|as\s+opposed\s+to|compared\s+(?:to|with)|"
+    r"(?:better|stronger|more\s+(?:accurate|reliable)|superior)\s+than)\s+(?:the\s+)?$"
+)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
+_SUBORD_LEAD_RE = re.compile(r"(?i)^\s*(?:unlike|while|although|though|whereas|instead\s+of|rather\s+than)\b")
 _NEG_POST_ENTITY_RE = re.compile(
     r"(?i)^(?:\s*,?\s*(?:which|that))?\s*(?:is|are|was|were|would\s+be|may\s+be|appears?\s+to\s+be|seems?\s+to\s+be)?\s*"
     r"(?:not\s+recommended|not\s+ideal|not\s+suitable|not\s+worth|not\s+a\s+good\s+(?:choice|fit|option)|"
@@ -76,7 +82,8 @@ _NEGATED_NEG_SENTIMENT_RE = re.compile(
 )
 _SENTENCE_INITIAL_PRODUCT_FOLLOW_RE = re.compile(
     r"^(?:\s*[:—–]|\s+-\s+|\s*\(|\s+(?:costs?|pricing|prices?|plans?|offers?|provides?|helps?|"
-    r"supports?|features?|integrates?|is\s+(?:a|an|the)\s+(?:\w+\s+){0,3}"
+    r"supports?|features?|integrates?|vs\.?|versus|reviews?|alternatives?|competitors?|legit|"
+    r"is\s+(?:a|an|the)\s+(?:\w+\s+){0,3}"
     r"(?:tool|app|application|platform|software|service|company|startup|product|solution|provider|benchmark|database|checker)))",
     re.IGNORECASE,
 )
@@ -380,17 +387,27 @@ def _avoid_line_flags(lines: list[str]) -> list[bool]:
     return flags
 
 
+def _strip_markdown_links(text: str) -> str:
+    """Replace [label](https://...) with label (or URL if label is blank) before ranking."""
+    return _MARKDOWN_LINK_RE.sub(lambda m: m.group(1) if m.group(1).strip() else m.group(2), text)
+
+
 def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
-    """Return (clause_before, full_clause, clause_after) around [start, end]."""
+    """Return (clause_before, full_clause, clause_after) around [start, end], preserving dotted domains."""
     left_bound = 0
     for sep in (". ", "! ", "? ", "; ", "\n"):
         pos = text.rfind(sep, 0, start)
         if pos != -1:
             left_bound = max(left_bound, pos + len(sep))
-    # Also break on contrast pivots so "Avoid X, but try Y" isolates each clause.
+    sent_left = left_bound
+
+    # Also break on contrast / independent-clause pivots so "Avoid X, but try Y" isolates each clause.
     for pivot in (
+        ", and ",
         ", but ",
+        " but ",
         ", however, ",
+        " however, ",
         ", though ",
         ", although ",
         ", instead ",
@@ -406,9 +423,14 @@ def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
         pos = text.find(sep, end)
         if pos != -1:
             right_bound = min(right_bound, pos)
+    sent_right = right_bound
+
     for pivot in (
+        ", and ",
         ", but ",
+        " but ",
         ", however, ",
+        " however, ",
         ", though ",
         ", although ",
         ", instead ",
@@ -418,6 +440,16 @@ def _clause_around(text: str, start: int, end: int) -> tuple[str, str, str]:
         pos = text.casefold().find(pivot, end, right_bound)
         if pos != -1:
             right_bound = min(right_bound, pos)
+
+    # Isolate leading subordinate contrast clauses like "Unlike WritVerify, I recommend Clearbrief."
+    sent_slice = text[sent_left:sent_right]
+    if _SUBORD_LEAD_RE.match(sent_slice):
+        comma_pos = text.find(", ", sent_left, sent_right)
+        if comma_pos != -1:
+            if end <= comma_pos:
+                right_bound = min(right_bound, comma_pos)
+            elif start >= comma_pos + 2:
+                left_bound = max(left_bound, comma_pos + 2)
 
     return text[left_bound:start], text[left_bound:right_bound], text[end:right_bound]
 
@@ -443,24 +475,27 @@ def _classify_span(
     col = start - line_starts[line_idx]
 
     before, clause, after = _clause_around(text, start, end)
+    before_clean = before.rstrip(" *\"'`([:—-") + " "
 
     # Check direct negation/warning targeting this entity.
     if in_avoid:
         return False, True
-    if _NEG_PRE_ENTITY_RE.search(before.rstrip(" *\"'`(:—-") + " "):
+    if _NEG_PRE_ENTITY_RE.search(before_clean):
         return False, True
     if re.search(
-        r"(?i)\b(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend\b[^.!?\n;]{0,60}$",
+        r"(?i)\b(?:do\s+not|don't|would\s+not|wouldn't|cannot|can't|never)\s+recommend\b(?:(?!\.\s)[^!?\n;]){0,60}$",
         before,
     ):
         return False, True
-    if _NEG_POST_ENTITY_RE.match(after.lstrip(" *\"'`)")):
+    if _NEG_POST_ENTITY_RE.match(after.lstrip(" *\"'`])")):
         return False, True
     if re.search(
-        r"(?i)\b(?:prefer|choose|pick|recommend|use)\s+[^.;!?\n]{1,50}\s+over\s+$",
-        before.rstrip(" *\"'`(") + " ",
+        r"(?i)\b(?:prefer|choose|pick|recommend|use|try|go\s+with|select)\s+(?:(?!\.\s)[^;!?\n]){1,80}\s+(?:over|instead\s+of|rather\s+than)\s+$",
+        before.rstrip(" *\"'`([") + " ",
     ):
         return False, True
+    if _COMPARATIVE_EXCL_PRE_RE.search(before_clean):
+        return False, False
 
     # Unknown/unverifiable disclaimer is neutral (neither recommended nor negative).
     if _UNKNOWN_BRAND_RE.search(clause):
@@ -491,7 +526,7 @@ def extract_entity_signals(
         brand_aliases=brand_aliases,
         competitors=competitors,
     )
-    raw = str(text or "")
+    raw = _strip_markdown_links(str(text or ""))
     lines = raw.splitlines() or [""]
     line_starts: list[int] = []
     offset = 0
@@ -558,25 +593,20 @@ def is_branded_prompt(
     brand_aliases: list[str] | tuple[str, ...] = (),
     explicit_branded: Any = None,
 ) -> bool:
-    """Determine whether a prompt is branded via explicit boolean or whole-word/domain brand match."""
+    """Determine whether a prompt is branded using the same strict single-word ambiguity rules as answer extraction."""
     if isinstance(explicit_branded, bool):
         return explicit_branded
     prompt_str = str(prompt or "")
     if not prompt_str.strip():
         return False
-    terms: list[str] = [brand.strip()]
-    for h in brand_hosts:
-        hs = str(h).strip()
-        if hs and hs not in terms:
-            terms.append(hs)
-    for a in brand_aliases:
-        as_ = str(a).strip()
-        if as_ and as_ not in terms:
-            terms.append(as_)
-    for term in terms:
-        if term and _whole_word_regex(term).search(prompt_str):
-            return True
-    return False
+    entities = _normalize_entities(
+        brand,
+        brand_hosts=brand_hosts,
+        brand_aliases=brand_aliases,
+    )
+    if not entities:
+        return False
+    return bool(_find_entity_spans(prompt_str, entities[0], strict_single_word_case=True))
 
 
 def _classify_branded_sentiment(text: str, target_signal: dict[str, Any]) -> str:
@@ -584,8 +614,22 @@ def _classify_branded_sentiment(text: str, target_signal: dict[str, Any]) -> str
     raw = str(text or "")
     if target_signal.get("negative_only"):
         return "negative"
-    has_neg = bool(_NEG_SENTIMENT_RE.search(raw)) and not bool(_NEGATED_NEG_SENTIMENT_RE.search(raw))
-    has_pos = bool(target_signal.get("recommended")) or bool(_POS_SENTIMENT_RE.search(raw))
+    has_neg = False
+    for m in _NEG_SENTIMENT_RE.finditer(raw):
+        if _NEGATED_NEG_SENTIMENT_RE.search(raw[max(0, m.start() - 25) : m.end() + 5]):
+            continue
+        if claim_trace._is_negated_context(raw, m.start(), m.end()):
+            continue
+        has_neg = True
+        break
+
+    has_pos = bool(target_signal.get("recommended"))
+    for m in _POS_SENTIMENT_RE.finditer(raw):
+        if claim_trace._is_negated_context(raw, m.start(), m.end()):
+            has_neg = True
+        else:
+            has_pos = True
+
     if has_neg and not has_pos:
         return "negative"
     if has_pos and not has_neg:
@@ -664,10 +708,20 @@ def score_brand_audit(
                 ac = str(a).strip()
                 if ac and ac not in aliases:
                     aliases.append(ac)
+        if not competitors and brand_facts.get("competitors") is not None:
+            raw_bf_comps = brand_facts.get("competitors")
+            require(isinstance(raw_bf_comps, (list, tuple)), "brand_facts.competitors must be a list")
+            competitors = list(raw_bf_comps)
 
     brand_re = _mention_pattern(brand_clean)
     exp_prices_norm = {_norm_price(p) for p in expected_prices if _norm_price(p)}
     forbidden = [string(c, "forbidden_claim").strip() for c in forbidden_claims]
+    subject_ctx = claim_trace._build_subject_context(
+        brand=brand_clean,
+        brand_hosts=hosts,
+        brand_aliases=aliases,
+        competitors=competitors,
+    )
 
     # Preserve 100% backward compatibility with legacy case-insensitive mention matching
     # unless strict_entity_matching=True or competitors/brand_aliases/brand_facts are supplied.
@@ -729,7 +783,7 @@ def score_brand_audit(
             explicit_branded=row.get("branded"),
         )
 
-        found_prices = [_norm_price(m.group(0)) for m in PRICE_RE.finditer(text)]
+        found_prices = [norm_p for _, norm_p in claim_trace.find_target_prices(text, subject_ctx=subject_ctx)]
         unexpected_prices = (
             sorted({p for p in found_prices if p and p not in exp_prices_norm})
             if exp_prices_norm
@@ -738,7 +792,10 @@ def score_brand_audit(
         matched_forbidden = [
             claim
             for claim in forbidden
-            if claim_trace._find_match(text, claim, is_regex=False, negation_aware=True) is not None
+            if claim_trace._find_match(
+                text, claim, is_regex=False, negation_aware=True, subject_ctx=subject_ctx
+            )
+            is not None
         ]
         third_party_urls = [u for u in cited_urls if isinstance(u, str) and not _host_matches(u, hosts)]
 
@@ -769,9 +826,11 @@ def score_brand_audit(
         sentiment = _classify_branded_sentiment(text, target_signal) if branded else None
 
         record = {
+            "index": idx,
             "engine": engine,
             "prompt": prompt,
             "branded": branded,
+            "is_empty": not text.strip(),
             "mentioned": mentioned,
             "strict_mentioned": target_signal["mentioned"],
             "recommended": recommended,
@@ -831,6 +890,7 @@ def score_brand_audit(
         stable = m_hits in (0, total)
         positions = [r["position"] for r in items if r["position"] is not None]
         avg_pos = round(sum(positions) / len(positions), 2) if positions else None
+        consensus_cited = sorted({u for r in items for u in r["cited_urls"] if u})
         prompt_consensus.append(
             {
                 "engine": engine,
@@ -847,6 +907,7 @@ def score_brand_audit(
                 "link_hits": l_hits,
                 "link_rate_pct": round(100.0 * l_hits / total, 1),
                 "consistent_across_runs": stable,
+                "cited_urls": consensus_cited,
             }
         )
 
@@ -916,11 +977,32 @@ def score_brand_audit(
         )
     ]
 
+    scored_runs = [
+        {
+            "index": r["index"],
+            "engine": r["engine"],
+            "prompt": r["prompt"],
+            "branded": r["branded"],
+            "mentioned": r["mentioned"],
+            "recommended": r["recommended"],
+            "first_pick": r["first_pick"],
+            "position": r["position"],
+            "linked": r["linked"],
+            "has_drift": r["has_drift"],
+            "cited_urls": r["cited_urls"],
+        }
+        for r in sorted(
+            (rec for recs in by_engine.values() for rec in recs),
+            key=lambda x: x["index"],
+        )
+    ]
+
     report = {
         "brand": brand_clean,
         "total_runs": len(answers),
         "engine_summary": engine_summary,
         "prompt_consensus": prompt_consensus,
+        "scored_runs": scored_runs,
         "unbranded_summary": unbranded_summary,
         "branded_summary": branded_summary,
         "open_questions": open_questions,
@@ -1070,12 +1152,13 @@ def _build_branded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             "excluded_from_unbranded_visibility": True,
             "prompt_count": 0,
             "runs": 0,
+            "empty_runs": 0,
             "mention_rate_pct": 0.0,
             "recommended_pct": 0.0,
             "direct_link_pct": 0.0,
             "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
             "positive_sentiment_pct": 0.0,
-            "fact_accuracy_pct": 100.0,
+            "fact_accuracy_pct": None,
             "drift_runs": 0,
             "wrong_claim_count": 0,
             "by_engine": [],
@@ -1086,9 +1169,15 @@ def _build_branded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         s = r.get("sentiment") or "neutral"
         sentiment_counts[s] = sentiment_counts.get(s, 0) + 1
 
-    drift_runs = sum(1 for r in records if r["has_drift"])
+    empty_runs = sum(1 for r in records if r.get("is_empty"))
+    measurable = [r for r in records if not r.get("is_empty")]
+    drift_runs = sum(1 for r in measurable if r["has_drift"])
     wrong_claim_count = sum(int(r.get("wrong_claim_count", 0)) for r in records)
-    fact_accuracy_pct = round(100.0 * (total - drift_runs) / total, 1)
+    fact_accuracy_pct = (
+        round(100.0 * (len(measurable) - drift_runs) / len(measurable), 1)
+        if measurable
+        else None
+    )
 
     by_eng: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in records:
@@ -1098,14 +1187,20 @@ def _build_branded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     for eng in sorted(by_eng):
         er = by_eng[eng]
         et = len(er)
-        e_drift = sum(1 for r in er if r["has_drift"])
+        e_measurable = [r for r in er if not r.get("is_empty")]
+        e_drift = sum(1 for r in e_measurable if r["has_drift"])
         e_pos = sum(1 for r in er if r.get("sentiment") == "positive")
+        e_acc = (
+            round(100.0 * (len(e_measurable) - e_drift) / len(e_measurable), 1)
+            if e_measurable
+            else None
+        )
         by_engine.append(
             {
                 "engine": eng,
                 "runs": et,
                 "direct_link_pct": round(100.0 * sum(1 for r in er if r["linked"]) / et, 1),
-                "fact_accuracy_pct": round(100.0 * (et - e_drift) / et, 1),
+                "fact_accuracy_pct": e_acc,
                 "drift_runs": e_drift,
                 "positive_sentiment_pct": round(100.0 * e_pos / et, 1),
             }
@@ -1115,6 +1210,7 @@ def _build_branded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         "excluded_from_unbranded_visibility": True,
         "prompt_count": prompt_count,
         "runs": total,
+        "empty_runs": empty_runs,
         "mention_rate_pct": round(100.0 * sum(1 for r in records if r["mentioned"]) / total, 1),
         "recommended_pct": round(100.0 * sum(1 for r in records if r["recommended"]) / total, 1),
         "direct_link_pct": round(100.0 * sum(1 for r in records if r["linked"]) / total, 1),
@@ -1127,6 +1223,30 @@ def _build_branded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _snapshot_brand_meta(snapshot: Any) -> tuple[str, list[str], list[str]]:
+    """Extract (brand, hosts, aliases) metadata from a scored snapshot or native fanout report."""
+    if not isinstance(snapshot, dict):
+        return "", [], []
+    brand = str(snapshot.get("brand") or "").strip()
+    hosts: list[str] = []
+    aliases: list[str] = []
+    target = snapshot.get("target")
+    if isinstance(target, dict):
+        if not brand and target.get("brand"):
+            brand = str(target["brand"]).strip()
+        if target.get("domain"):
+            hosts.append(str(target["domain"]).strip().casefold())
+        for h in target.get("brand_hosts") or ():
+            hc = str(h).strip().casefold()
+            if hc and hc not in hosts:
+                hosts.append(hc)
+        for a in target.get("aliases") or ():
+            ac = str(a).strip()
+            if ac and ac not in aliases:
+                aliases.append(ac)
+    return brand, hosts, aliases
+
+
 def _extract_surface_rows(
     snapshot: Any,
     *,
@@ -1136,28 +1256,54 @@ def _extract_surface_rows(
     competitors: list[Any] | tuple[Any, ...] = (),
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """Normalize an API or consumer-app/fanout snapshot into per-prompt comparison records."""
-    snap_brand = str(brand or "").strip()
+    meta_brand, meta_hosts, meta_aliases = _snapshot_brand_meta(snapshot)
+    snap_brand = str(brand or "").strip() or meta_brand
+    eff_hosts = list(brand_hosts)
+    for h in meta_hosts:
+        if h not in eff_hosts:
+            eff_hosts.append(h)
+    eff_aliases = list(brand_aliases)
+    for a in meta_aliases:
+        if a not in eff_aliases:
+            eff_aliases.append(a)
+
     rows_raw: list[dict[str, Any]] = []
+    funnel_cited_urls: list[str] = []
 
     if isinstance(snapshot, list):
         rows_raw = snapshot
     elif isinstance(snapshot, dict):
-        if not snap_brand and snapshot.get("brand"):
-            snap_brand = str(snapshot["brand"]).strip()
         if isinstance(snapshot.get("answers"), list):
             rows_raw = snapshot["answers"]
         elif isinstance(snapshot.get("runs"), list):
             rows_raw = snapshot["runs"]
+        elif isinstance(snapshot.get("scored_runs"), list):
+            rows_raw = snapshot["scored_runs"]
+        elif isinstance(snapshot.get("traces"), list):
+            rows_raw = snapshot["traces"]
+            funnel = snapshot.get("funnel")
+            if isinstance(funnel, dict) and isinstance(funnel.get("cited_urls"), list):
+                funnel_cited_urls = [str(u) for u in funnel["cited_urls"] if isinstance(u, str)]
         elif isinstance(snapshot.get("prompts"), list):
             rows_raw = snapshot["prompts"]
         elif isinstance(snapshot.get("prompt_consensus"), list):
             rows_raw = snapshot["prompt_consensus"]
         else:
             raise ValueError(
-                "Snapshot must contain 'answers', 'runs', 'prompts', or 'prompt_consensus' list"
+                "Snapshot must contain 'answers', 'runs', 'scored_runs', 'traces', 'prompts', or 'prompt_consensus' list"
             )
     else:
         raise ValueError("Snapshot must be a JSON object or list of prompt records")
+
+    target_names_cf: set[str] = set()
+    if snap_brand:
+        target_names_cf.add(snap_brand.casefold())
+    for a in eff_aliases:
+        if str(a).strip():
+            target_names_cf.add(str(a).strip().casefold())
+    for h in eff_hosts:
+        if str(h).strip():
+            target_names_cf.add(str(h).strip().casefold())
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     display_prompt: dict[str, str] = {}
@@ -1172,13 +1318,16 @@ def _extract_surface_rows(
 
     out: dict[str, dict[str, Any]] = {}
     for pkey, items in grouped.items():
-        mention_votes: list[bool] = []
-        rec_votes: list[bool] = []
+        mention_hits_total = 0.0
+        rec_hits_total = 0.0
+        weight_total = 0
         brands_set: set[str] = set()
         citations_set: set[str] = set()
 
         for row in items:
             row_brands: set[str] = set()
+            row_rec_brands: set[str] = set()
+            row_has_cites = False
             # Collect cited URLs from multiple common shapes (brand_audit, fanout, consumer capture).
             for url_field in ("cited_urls", "citations", "urls", "sources"):
                 raw_urls = row.get(url_field)
@@ -1188,10 +1337,19 @@ def _extract_surface_rows(
                             nu = _normalize_citation_url(u)
                             if nu:
                                 citations_set.add(nu)
+                                row_has_cites = True
                         elif isinstance(u, dict) and u.get("url"):
                             nu = _normalize_citation_url(str(u["url"]))
                             if nu:
                                 citations_set.add(nu)
+                                row_has_cites = True
+
+            # Fallback for native single-prompt analyze_fanout() reports where URLs live under funnel.cited_urls.
+            if not row_has_cites and funnel_cited_urls and len(grouped) == 1:
+                for u in funnel_cited_urls:
+                    nu = _normalize_citation_url(u)
+                    if nu:
+                        citations_set.add(nu)
 
             # Collect explicit brand lists for the current row only (order-independent consensus).
             for bfield in ("brands", "mentioned_brands", "recommended_brands", "entities"):
@@ -1199,21 +1357,41 @@ def _extract_surface_rows(
                 if isinstance(raw_b, list):
                     for b in raw_b:
                         if isinstance(b, str) and b.strip():
-                            row_brands.add(b.strip().casefold())
+                            bcf = b.strip().casefold()
+                            row_brands.add(bcf)
+                            if bfield == "recommended_brands":
+                                row_rec_brands.add(bcf)
                         elif isinstance(b, dict) and b.get("name"):
+                            bcf = str(b["name"]).strip().casefold()
                             if b.get("mentioned", True):
-                                row_brands.add(str(b["name"]).strip().casefold())
+                                row_brands.add(bcf)
+                            if b.get("recommended") is True or bfield == "recommended_brands":
+                                row_rec_brands.add(bcf)
 
             if "link_rate_pct" in row:
                 _parse_finite_pct(row["link_rate_pct"], "snapshot.link_rate_pct")
 
-            # Determine mention/recommendation on this row.
-            if "answer" in row and snap_brand:
+            # Determine mention/recommendation on this row (supporting weighted consensus rows + answer_text + fanout traces).
+            answer_val = row.get("answer") if "answer" in row else row.get("answer_text")
+            is_aggregated = (
+                answer_val is None
+                and isinstance(row.get("runs"), int)
+                and not isinstance(row.get("runs"), bool)
+                and row["runs"] > 0
+                and (
+                    "mention_hits" in row
+                    or "mention_rate_pct" in row
+                    or "recommended_hits" in row
+                    or "recommended_rate_pct" in row
+                )
+            )
+
+            if answer_val is not None and snap_brand:
                 sigs = extract_entity_signals(
-                    str(row.get("answer") or ""),
+                    str(answer_val or ""),
                     brand=snap_brand,
-                    brand_hosts=brand_hosts,
-                    brand_aliases=brand_aliases,
+                    brand_hosts=eff_hosts,
+                    brand_aliases=eff_aliases,
                     competitors=competitors,
                     strict_single_word_case=True,
                 )
@@ -1225,8 +1403,30 @@ def _extract_surface_rows(
                 for sig in sigs:
                     if sig["mentioned"]:
                         row_brands.add(sig["name"].casefold())
-                mention_votes.append(m_val)
-                rec_votes.append(r_val)
+                mention_hits_total += 1.0 if m_val else 0.0
+                rec_hits_total += 1.0 if r_val else 0.0
+                weight_total += 1
+            elif is_aggregated:
+                w = int(row["runs"])
+                if isinstance(row.get("mention_hits"), int) and not isinstance(row.get("mention_hits"), bool):
+                    m_hits = float(row["mention_hits"])
+                elif "mention_rate_pct" in row:
+                    m_hits = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") * w / 100.0
+                else:
+                    m_hits = float(w) if bool(row_brands & target_names_cf) else 0.0
+
+                if isinstance(row.get("recommended_hits"), int) and not isinstance(row.get("recommended_hits"), bool):
+                    r_hits = float(row["recommended_hits"])
+                elif "recommended_rate_pct" in row:
+                    r_hits = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") * w / 100.0
+                else:
+                    r_hits = float(w) if bool(row_rec_brands & target_names_cf) else 0.0
+
+                if m_hits > 0 and snap_brand:
+                    row_brands.add(snap_brand.casefold())
+                mention_hits_total += m_hits
+                rec_hits_total += r_hits
+                weight_total += w
             else:
                 if isinstance(row.get("mentioned"), bool):
                     m_val = row["mentioned"]
@@ -1234,8 +1434,10 @@ def _extract_surface_rows(
                     m_val = row["brand_mentioned"]
                 elif "mention_rate_pct" in row:
                     m_val = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") >= 50.0
+                elif "bucket" in row and ("brand_cited_count" in row or "brand_in_fanout" in row):
+                    m_val = bool(int(row.get("brand_cited_count") or 0) > 0 or row.get("bucket") == "CITED")
                 else:
-                    m_val = bool(snap_brand and snap_brand.casefold() in row_brands)
+                    m_val = bool(row_brands & target_names_cf)
 
                 if isinstance(row.get("recommended"), bool):
                     r_val = row["recommended"]
@@ -1243,21 +1445,26 @@ def _extract_surface_rows(
                     r_val = row["brand_recommended"]
                 elif "recommended_rate_pct" in row:
                     r_val = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") >= 50.0
+                elif row_rec_brands:
+                    r_val = bool(row_rec_brands & target_names_cf)
+                elif "bucket" in row and "cited_but_not_top_ranked" in row:
+                    r_val = bool(m_val and not row.get("cited_but_not_top_ranked"))
                 else:
                     r_val = False
 
                 if m_val and snap_brand:
                     row_brands.add(snap_brand.casefold())
-                mention_votes.append(m_val)
-                rec_votes.append(r_val)
+                mention_hits_total += 1.0 if m_val else 0.0
+                rec_hits_total += 1.0 if r_val else 0.0
+                weight_total += 1
 
             brands_set.update(row_brands)
 
-        mentioned_consensus = (sum(1 for v in mention_votes if v) / len(mention_votes)) >= 0.5 if mention_votes else False
-        recommended_consensus = (sum(1 for v in rec_votes if v) / len(rec_votes)) >= 0.5 if rec_votes else False
+        mentioned_consensus = (mention_hits_total / weight_total) >= 0.5 if weight_total else False
+        recommended_consensus = (rec_hits_total / weight_total) >= 0.5 if weight_total else False
         out[pkey] = {
             "prompt": display_prompt[pkey],
-            "runs": len(items),
+            "runs": weight_total,
             "mentioned": mentioned_consensus,
             "recommended": recommended_consensus,
             "brands": brands_set,
@@ -1277,25 +1484,45 @@ def compare_surfaces(
     competitors=(),
 ) -> dict[str, Any]:
     """Compare automated API runs against signed-in consumer-app / fanout snapshots on matching prompts."""
-    inferred_brand = brand
-    if not inferred_brand:
-        if isinstance(api_snapshot, dict) and api_snapshot.get("brand"):
-            inferred_brand = str(api_snapshot["brand"]).strip()
-        elif isinstance(app_snapshot, dict) and app_snapshot.get("brand"):
-            inferred_brand = str(app_snapshot["brand"]).strip()
+    api_meta_brand, api_meta_hosts, api_meta_aliases = _snapshot_brand_meta(api_snapshot)
+    app_meta_brand, app_meta_hosts, app_meta_aliases = _snapshot_brand_meta(app_snapshot)
+    explicit_brand = str(brand or "").strip()
+    if (
+        not explicit_brand
+        and api_meta_brand
+        and app_meta_brand
+        and api_meta_brand.casefold() != app_meta_brand.casefold()
+    ):
+        raise ValueError(
+            f"Brand mismatch between API snapshot ({api_meta_brand}) and app snapshot ({app_meta_brand})"
+        )
+    inferred_brand = explicit_brand or api_meta_brand or app_meta_brand
+    require(
+        bool(inferred_brand),
+        "compare_surfaces requires a non-empty brand (pass brand/--brand or include 'brand' / 'target.brand' in snapshot)",
+    )
+
+    merged_hosts = list(brand_hosts)
+    for h in (*api_meta_hosts, *app_meta_hosts):
+        if h not in merged_hosts:
+            merged_hosts.append(h)
+    merged_aliases = list(brand_aliases)
+    for a in (*api_meta_aliases, *app_meta_aliases):
+        if a not in merged_aliases:
+            merged_aliases.append(a)
 
     api_brand, api_map = _extract_surface_rows(
         api_snapshot,
         brand=inferred_brand,
-        brand_hosts=brand_hosts,
-        brand_aliases=brand_aliases,
+        brand_hosts=merged_hosts,
+        brand_aliases=merged_aliases,
         competitors=competitors,
     )
     app_brand, app_map = _extract_surface_rows(
         app_snapshot,
         brand=inferred_brand or api_brand,
-        brand_hosts=brand_hosts,
-        brand_aliases=brand_aliases,
+        brand_hosts=merged_hosts,
+        brand_aliases=merged_aliases,
         competitors=competitors,
     )
     resolved_brand = str(inferred_brand or api_brand or app_brand or "").strip()
@@ -1493,13 +1720,14 @@ def _render_score_md(report):
     branded = report.get("branded_summary")
     if branded and branded.get("runs", 0) > 0:
         sb = branded["sentiment_breakdown"]
+        acc_disp = "n/a" if branded.get("fact_accuracy_pct") is None else f"{branded['fact_accuracy_pct']}%"
         lines.extend(
             [
                 "",
                 "## Branded Sentiment & Fact-Check Summary (Excluded from Visibility)",
                 "",
                 f"- Prompts: {branded['prompt_count']} | Runs: {branded['runs']}",
-                f"- Fact Accuracy: {branded['fact_accuracy_pct']}% | Drift Runs: {branded['drift_runs']} | "
+                f"- Fact Accuracy: {acc_disp} | Drift Runs: {branded['drift_runs']} | "
                 f"Wrong Claims: {branded['wrong_claim_count']}",
                 f"- Sentiment: positive={sb['positive']}, neutral={sb['neutral']}, negative={sb['negative']}",
             ]
@@ -1701,7 +1929,9 @@ def diff_brand_audits(baseline_report, current_report, *, min_delta_pct=10.0):
     lifted = counts["VERIFIED_LIFT"]
     regressed = counts["REGRESSED"]
     noisy = counts["NOISY"]
-    if lifted > 0 and regressed == 0:
+    if len(prompt_diffs) == 0:
+        verdict = "INSUFFICIENT_DATA"
+    elif lifted > 0 and regressed == 0:
         verdict = "VERIFIED_LIFT"
     elif regressed > 0 and lifted == 0:
         verdict = "REGRESSED"
@@ -1713,7 +1943,7 @@ def diff_brand_audits(baseline_report, current_report, *, min_delta_pct=10.0):
         verdict = "UNCHANGED"
 
     return {
-        "ok": verdict != "REGRESSED",
+        "ok": verdict not in ("REGRESSED", "INSUFFICIENT_DATA"),
         "brand": curr_brand or base_brand,
         "verdict": verdict,
         "min_delta_pct": float(min_delta_pct),
@@ -1772,7 +2002,7 @@ def trend_brand_audits(snapshots, *, min_delta_pct=10.0):
 
     cumulative = diff_brand_audits(ordered[0]["report"], ordered[-1]["report"], min_delta_pct=min_delta_pct)
     return {
-        "ok": cumulative["verdict"] != "REGRESSED",
+        "ok": cumulative["verdict"] not in ("REGRESSED", "INSUFFICIENT_DATA"),
         "brand": cumulative["brand"],
         "snapshot_count": len(ordered),
         "first_label": series[0]["label"],
@@ -1949,7 +2179,9 @@ def run(args):
         files = []
         for path in args.snapshots:
             if path.is_dir():
-                files.extend(sorted(path.glob("*.json")))
+                files.extend(
+                    sorted(p for p in path.glob("*.json") if not p.name.endswith(".summary.json"))
+                )
             else:
                 files.append(path)
         snaps = [{"label": p.stem, "report": read_json(p)} for p in files]

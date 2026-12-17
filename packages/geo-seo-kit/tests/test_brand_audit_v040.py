@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from parapro_aeo import brand_audit, cli
+from parapro_aeo import brand_audit, cited_urls, cli, fanout
 
 
 class BrandAuditV040Tests(unittest.TestCase):
@@ -532,6 +532,240 @@ class BrandAuditV040Tests(unittest.TestCase):
         self.assertEqual(len(cmp2["divergent_prompts"]), 1)
         self.assertFalse(cmp2["divergent_prompts"][0]["api_mentioned"])
         self.assertTrue(cmp2["divergent_prompts"][0]["app_mentioned"])
+
+    def test_m1_comparative_ranking_dotted_domains_and_markdown_links(self):
+        # "Unlike WritVerify, I recommend Clearbrief." -> Clearbrief is first pick, NOT WritVerify.
+        sigs1 = brand_audit.extract_entity_signals(
+            "Unlike WritVerify, I recommend Clearbrief.",
+            brand="WritVerify.com",
+            brand_aliases=["WritVerify"],
+            competitors=["Clearbrief"],
+        )
+        by1 = {s["name"]: s for s in sigs1}
+        self.assertFalse(by1["WritVerify.com"]["recommended"])
+        self.assertFalse(by1["WritVerify.com"]["first_pick"])
+        self.assertTrue(by1["Clearbrief"]["recommended"])
+        self.assertTrue(by1["Clearbrief"]["first_pick"])
+        self.assertEqual(by1["Clearbrief"]["position"], 1)
+
+        # "I recommend WritVerify.com over Clearbrief." -> ONLY WritVerify.com recommended (dotted domain preserved).
+        sigs2 = brand_audit.extract_entity_signals(
+            "I recommend WritVerify.com over Clearbrief.",
+            brand="WritVerify.com",
+            brand_aliases=["WritVerify"],
+            competitors=["Clearbrief"],
+        )
+        by2 = {s["name"]: s for s in sigs2}
+        self.assertTrue(by2["WritVerify.com"]["recommended"])
+        self.assertTrue(by2["WritVerify.com"]["first_pick"])
+        self.assertFalse(by2["Clearbrief"]["recommended"])
+
+        # Markdown link under "Avoid" must not manufacture a recommendation from its URL.
+        sigs3 = brand_audit.extract_entity_signals(
+            "1. Avoid [WritVerify](https://writverify.com)\n2. I recommend Clearbrief.",
+            brand="WritVerify.com",
+            brand_hosts=["writverify.com"],
+            brand_aliases=["WritVerify"],
+            competitors=["Clearbrief"],
+        )
+        by3 = {s["name"]: s for s in sigs3}
+        self.assertFalse(by3["WritVerify.com"]["recommended"])
+        self.assertFalse(by3["WritVerify.com"]["first_pick"])
+        self.assertTrue(by3["Clearbrief"]["recommended"])
+        self.assertTrue(by3["Clearbrief"]["first_pick"])
+
+    def test_m3_m4_m6_m15_n3_competitors_default_branded_alignment_prices_empty_and_sentiment(self):
+        # M3: Default competitors from brand_facts when none passed explicitly.
+        bf = {
+            "brand": "WritVerify.com",
+            "domain": "writverify.com",
+            "competitors": [{"name": "Clearbrief", "domain": "clearbrief.com", "aliases": []}],
+        }
+        rep_m3 = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[
+                {
+                    "engine": "claude",
+                    "prompt": "Best citation verification tool for briefs?",
+                    "answer": "I recommend Clearbrief.",
+                    "cited_urls": [],
+                }
+            ],
+            brand_facts=bf,
+        )
+        self.assertEqual(rep_m3["open_questions"], [])
+        # M15: 0 branded runs -> fact_accuracy_pct must be None, not 100.0.
+        self.assertIsNone(rep_m3["branded_summary"]["fact_accuracy_pct"])
+
+        # M4: is_branded_prompt aligns with extract_entity_signals single-word capitalization rules.
+        self.assertFalse(brand_audit.is_branded_prompt("How does motion affect a photo?", brand="Motion"))
+        self.assertTrue(brand_audit.is_branded_prompt("What is Motion?", brand="Motion"))
+        self.assertTrue(brand_audit.is_branded_prompt("Motion pricing", brand="Motion"))
+        self.assertTrue(
+            brand_audit.is_branded_prompt("How does motion affect a photo?", brand="Motion", explicit_branded=True)
+        )
+        self.assertFalse(brand_audit.is_branded_prompt("What is Motion?", brand="Motion", explicit_branded=False))
+
+        # M6: Competitor/lawyer prices and negated prices do not trigger price drift.
+        rep_m6 = brand_audit.score_brand_audit(
+            brand="Commutation.app",
+            answers=[
+                {
+                    "engine": "claude",
+                    "prompt": "Commutation.app pricing",
+                    "answer": "A lawyer charges $3,000. Commutation.app offers a $299 add-on and does not cost $1,500.",
+                    "cited_urls": ["https://commutation.app/pricing"],
+                }
+            ],
+            brand_hosts=["commutation.app"],
+            expected_prices=["$299", "$899"],
+        )
+        self.assertEqual(rep_m6["drift_findings"], [])
+
+        # M15: Empty branded answer must NOT score 100% fact accuracy.
+        rep_empty = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[{"engine": "gemini", "prompt": "What is WritVerify.com?", "answer": "", "cited_urls": []}],
+        )
+        self.assertIsNone(rep_empty["branded_summary"]["fact_accuracy_pct"])
+        self.assertEqual(rep_empty["branded_summary"]["empty_runs"], 1)
+
+        # N3: Negated positive sentiment ("not reliable", "not trustworthy") must score negative, not positive.
+        rep_n3 = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[
+                {"engine": "openai", "prompt": "Is WritVerify.com legit?", "answer": "WritVerify.com is not reliable.", "cited_urls": []},
+                {"engine": "claude", "prompt": "Is WritVerify.com legit?", "answer": "WritVerify is not trustworthy.", "cited_urls": []},
+            ],
+            brand_aliases=["WritVerify"],
+        )
+        self.assertEqual(rep_n3["branded_summary"]["sentiment_breakdown"]["positive"], 0)
+        self.assertEqual(rep_n3["branded_summary"]["sentiment_breakdown"]["negative"], 2)
+
+    def test_b3_m11_m14_citations_surface_comparison_and_insufficient_data(self):
+        # B3: Scored snapshot retains cited_urls for downstream dead-cited-urls and compare_surfaces.
+        raw_answers = {
+            "brand": "WritVerify.com",
+            "answers": [
+                {
+                    "engine": "perplexity-sonar",
+                    "prompt": "What is WritVerify.com?",
+                    "answer": "WritVerify.com verifies citation existence.",
+                    "cited_urls": ["https://writverify.com/guide"],
+                }
+            ],
+        }
+        scored = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=raw_answers["answers"],
+            brand_hosts=["writverify.com"],
+        )
+        self.assertEqual(scored["prompt_consensus"][0]["cited_urls"], ["https://writverify.com/guide"])
+        self.assertEqual(scored["scored_runs"][0]["cited_urls"], ["https://writverify.com/guide"])
+        extracted = cited_urls.extract_domain_cited_urls(scored, ["writverify.com"])
+        self.assertEqual(len(extracted), 1)
+        self.assertEqual(extracted[0]["url"], "https://writverify.com/guide")
+        cmp_self = brand_audit.compare_surfaces(scored, raw_answers)
+        self.assertEqual(cmp_self["citation_overlap_pct"], 100.0)
+
+        # M11: Missing brand raises ValueError instead of bogus 100% agreement.
+        with self.assertRaises(ValueError):
+            brand_audit.compare_surfaces(
+                [{"prompt": "Best tool?", "answer": "I recommend WritVerify.com."}],
+                [{"prompt": "Best tool?", "answer": "I recommend Clearbrief."}],
+            )
+
+        # M11: recommended_brands sets recommended=True.
+        cmp_rec = brand_audit.compare_surfaces(
+            [{"prompt": "Best checker?", "recommended_brands": ["WritVerify.com"]}],
+            [{"prompt": "Best checker?", "answer": "I recommend WritVerify.com."}],
+            brand="WritVerify.com",
+        )
+        self.assertEqual(cmp_rec["brand_mention_agreement_pct"], 100.0)
+        self.assertEqual(cmp_rec["recommendation_agreement_pct"], 100.0)
+
+        # M11: Weighted consensus agrees with raw 1-positive, 9-negative dataset even on legacy prompt_consensus.
+        imbalanced = [
+            {"engine": "eng_a", "prompt": "Best checker?", "answer": "I recommend WritVerify.com.", "cited_urls": []},
+            *[
+                {"engine": "eng_b", "prompt": "Best checker?", "answer": "Use manual checks.", "cited_urls": []}
+                for _ in range(9)
+            ],
+        ]
+        scored_imb = brand_audit.score_brand_audit(brand="WritVerify.com", answers=imbalanced)
+        legacy_consensus_only = {
+            "brand": scored_imb["brand"],
+            "prompt_consensus": scored_imb["prompt_consensus"],
+        }
+        cmp_imb = brand_audit.compare_surfaces(
+            {"brand": "WritVerify.com", "answers": imbalanced},
+            legacy_consensus_only,
+        )
+        self.assertEqual(cmp_imb["brand_mention_agreement_pct"], 100.0)
+        self.assertEqual(cmp_imb["recommendation_agreement_pct"], 100.0)
+
+        # M11 + R3-M3: answer_text, traces container, and native analyze_fanout() output are supported.
+        cmp_ans_text = brand_audit.compare_surfaces(
+            {"brand": "WritVerify.com", "answers": [{"prompt": "Best checker?", "answer": "I recommend WritVerify.com."}]},
+            {"brand": "WritVerify.com", "traces": [{"prompt": "Best checker?", "answer_text": "I recommend WritVerify.com."}]},
+        )
+        self.assertEqual(cmp_ans_text["brand_mention_agreement_pct"], 100.0)
+        self.assertEqual(cmp_ans_text["recommendation_agreement_pct"], 100.0)
+
+        fanout_rep = fanout.analyze_fanout(
+            [
+                {
+                    "engine": "chatgpt",
+                    "prompt": "Best checker?",
+                    "search_queries": ["citation checker"],
+                    "pulled_urls": ["https://writverify.com/guide"],
+                    "cited_urls": ["https://writverify.com/guide"],
+                    "answer_text": "I recommend WritVerify.com for brief citations.",
+                }
+            ],
+            brand="WritVerify.com",
+            domain="writverify.com",
+        )
+        cmp_fanout = brand_audit.compare_surfaces(
+            {
+                "brand": "WritVerify.com",
+                "answers": [
+                    {
+                        "prompt": "Best checker?",
+                        "answer": "I recommend WritVerify.com.",
+                        "cited_urls": ["https://writverify.com/guide"],
+                    }
+                ],
+            },
+            fanout_rep,
+        )
+        self.assertEqual(cmp_fanout["matched_prompts"], 1)
+        self.assertEqual(cmp_fanout["brand_mention_agreement_pct"], 100.0)
+        self.assertEqual(cmp_fanout["citation_overlap_pct"], 100.0)
+
+        # M14 + R3-N1: 0 matched prompts returns INSUFFICIENT_DATA with ok=False; trend skips *.summary.json.
+        s_a = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[{"engine": "claude", "prompt": "What is WritVerify.com?", "answer": "WritVerify.com"}],
+        )
+        s_b = brand_audit.score_brand_audit(
+            brand="WritVerify.com",
+            answers=[{"engine": "gemini", "prompt": "What is WritVerify.com?", "answer": "WritVerify.com"}],
+        )
+        diff_disjoint = brand_audit.diff_brand_audits(s_a, s_b)
+        self.assertEqual(diff_disjoint["verdict"], "INSUFFICIENT_DATA")
+        self.assertFalse(diff_disjoint["ok"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "2026-12-15.json").write_text(json.dumps(s_a), encoding="utf-8")
+            (d / "2026-12-16.json").write_text(json.dumps(s_a), encoding="utf-8")
+            (d / "2026-12-16.summary.json").write_text(json.dumps({"combined_verdict": "BASELINE"}), encoding="utf-8")
+            out_trend = d / "trend.json"
+            rc = cli.main(["brand-audit", "trend", str(d), "--json-out", str(out_trend)])
+            self.assertEqual(rc, 0)
+            trend_data = json.loads(out_trend.read_text(encoding="utf-8"))
+            self.assertEqual(trend_data["snapshot_count"], 2)
 
 
 if __name__ == "__main__":

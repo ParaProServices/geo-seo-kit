@@ -66,4 +66,4 @@ geo-seo-setup generate --platform cursor --project-dir . --command geo-seo-mcp -
 
 ## License
 
-MIT License (see `LICENSE`). `packages/geo-seo-kit` is dual-licensed `MIT AND CC-BY-SA-3.0` due to bundled schema/attribution notices (see `packages/geo-seo-kit/NOTICE`).
+MIT License (see `LICENSE`). Both `packages/geo-seo-kit` and `packages/geo-seo-mcp` are dual-licensed `MIT AND CC-BY-SA-3.0` due to bundled Schema.org vocabulary and attribution notices (see `packages/geo-seo-kit/NOTICE` and `packages/geo-seo-mcp/NOTICE`).

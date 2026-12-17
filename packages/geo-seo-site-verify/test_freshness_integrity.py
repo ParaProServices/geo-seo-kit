@@ -227,6 +227,215 @@ class FreshnessIntegrityTests(unittest.TestCase):
         self.assertEqual(codes.count("schema_date_order_invalid"), 1)
         self.assertEqual(codes.count("schema_date_modified_mismatch"), 1)
 
+    def test_m7_rejects_invalid_timezone_offset_minutes(self):
+        bad_ts = "2026-12-18T23:00:00-00:75"
+        self.assertFalse(v.valid_date(bad_ts))
+        self.assertEqual(v._parse_iso_calendar_date(bad_ts), (None, None))
+        xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{ROOT}/tz-bad</loc><lastmod>{bad_ts}</lastmod></url>"
+            "</urlset>"
+        )
+        res = v.audit_freshness_integrity(sitemap_xml=xml, reference_date=REF_DATE)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["findings"], [])
+
+    def test_m8_deduplicates_sitemap_urls_before_uniform_lastmod(self):
+        xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(
+                f"<url><loc>{ROOT}/dup</loc><lastmod>2026-12-16</lastmod></url>"
+                for _ in range(5)
+            )
+            + "</urlset>"
+        )
+        sm = v.sitemap(_xml_response(xml), reference_date=REF_DATE)
+        self.assertFalse(sm["uniform_lastmod_suspected"])
+        self.assertEqual(sm["distinct_lastmod_urls"], 1)
+        res = v.audit_freshness_integrity(sitemap_xml=xml, reference_date=REF_DATE)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["findings"], [])
+
+    def test_m9_inline_page_sitemap_lastmod_future_validated_and_deduplicated(self):
+        res = v.audit_freshness_integrity(
+            pages=[{"url": ROOT + "/inline", "sitemap_lastmod": "2026-12-25"}],
+            reference_date=REF_DATE,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["future_date_count"], 1)
+        self.assertEqual(res["findings"][0]["field"], "sitemap:lastmod")
+        self.assertEqual(res["findings"][0]["severity"], "high")
+
+        xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{ROOT}/inline</loc><lastmod>2026-12-25</lastmod></url>"
+            "</urlset>"
+        )
+        dedup = v.audit_freshness_integrity(
+            sitemap_xml=xml,
+            pages=[{"url": ROOT + "/inline", "sitemap_lastmod": "2026-12-25"}],
+            reference_date=REF_DATE,
+        )
+        self.assertEqual(dedup["future_date_count"], 1)
+        self.assertEqual(len([f for f in dedup["findings"] if f["code"] == "freshness_future_date"]), 1)
+
+    def test_m10_and_m11_foreign_vocab_ignored_and_jsonld_value_objects_supported(self):
+        foreign_html = (
+            "<!doctype html><html><head><title>Foreign</title>"
+            '<script type="application/ld+json">'
+            '{"@context":{"@vocab":"https://other.invalid/vocab#"},'
+            '"@graph":[{"@type":"Thing","dateModified":"2027-01-01"}]}'
+            "</script></head><body><h1>Foreign</h1></body></html>"
+        )
+        p_foreign, _ = v.read_page(_html_response(foreign_html, url=ROOT + "/foreign"))
+        res_foreign = v.audit_freshness_integrity(pages=[p_foreign], reference_date=REF_DATE)
+        self.assertTrue(res_foreign["ok"])
+        self.assertEqual(res_foreign["findings"], [])
+
+        val_obj_html = (
+            "<!doctype html><html><head><title>ValObj</title>"
+            '<script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"Article",'
+            '"dateModified":{"@value":"2027-01-01","@type":"http://www.w3.org/2001/XMLSchema#date"}}'
+            "</script></head><body><h1>ValObj</h1></body></html>"
+        )
+        p_val, _ = v.read_page(_html_response(val_obj_html, url=ROOT + "/valobj"))
+        res_val = v.audit_freshness_integrity(pages=[p_val], reference_date=REF_DATE)
+        self.assertFalse(res_val["ok"])
+        self.assertEqual(res_val["future_date_count"], 1)
+        self.assertEqual(res_val["findings"][0]["value"], "2027-01-01")
+
+    def test_m12_iso_string_reference_date_honored_and_invalid_rejected(self):
+        res = v.audit_freshness_integrity(
+            pages=[{"url": ROOT + "/old-ref", "dateModified": "2001-01-10"}],
+            reference_date="2001-01-01",
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reference_date_utc"], "2001-01-01")
+        self.assertEqual(res["future_date_count"], 1)
+
+        with self.assertRaises(ValueError):
+            v.audit_freshness_integrity(
+                pages=[{"url": ROOT + "/bad-ref", "dateModified": "2026-12-01"}],
+                reference_date="not-a-date",
+            )
+
+    def test_m13_full_evaluation_beyond_50_records_2000_urls_and_20_future_dates(self):
+        # 1. Inverted JSON-LD pair at record #51 must be detected
+        graph = [
+            {"@type": "Article", "datePublished": "2026-01-01", "dateModified": "2026-06-01"}
+            for _ in range(50)
+        ]
+        graph.append({"@type": "Article", "datePublished": "2026-11-15", "dateModified": "2026-10-01"})
+        html_51 = (
+            "<!doctype html><html><head><title>Many</title>"
+            '<script type="application/ld+json">'
+            + json.dumps({"@context": "https://schema.org", "@graph": graph})
+            + "</script></head><body><h1>Many</h1></body></html>"
+        )
+        page_51, _ = v.read_page(_html_response(html_51, url=ROOT + "/many"))
+        res_51 = v.audit_freshness_integrity(pages=[page_51], reference_date=REF_DATE)
+        self.assertFalse(res_51["ok"])
+        self.assertEqual(res_51["date_order_invalid_count"], 1)
+
+        # 2. Seed URL at sitemap position #2001 must detect 136-day mismatch
+        entries_2001 = [
+            f"<url><loc>{ROOT}/u{i}</loc><lastmod>2026-{(i % 9) + 1:02d}-{(i % 20) + 1:02d}</lastmod></url>"
+            for i in range(2000)
+        ]
+        entries_2001.append(f"<url><loc>{SEED}</loc><lastmod>2026-12-15</lastmod></url>")
+        xml_2001 = '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(entries_2001) + "</urlset>"
+        seed_html = (
+            "<!doctype html><html><head><title>Seed</title>"
+            '<script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"Article",'
+            '"datePublished":"2026-01-01","dateModified":"2026-08-01"}'
+            "</script></head><body><h1>Seed</h1></body></html>"
+        )
+        seed_page, _ = v.read_page(_html_response(seed_html, url=SEED))
+        res_2001 = v.audit_freshness_integrity(sitemap_xml=xml_2001, pages=[seed_page], reference_date=REF_DATE)
+        self.assertFalse(res_2001["ok"])
+        self.assertEqual(res_2001["date_mismatch_count"], 1)
+        mismatches = [f for f in res_2001["findings"] if f["code"] == "schema_date_modified_mismatch"]
+        self.assertEqual(mismatches[0]["drift_days"], 136)
+
+        # 3. 21 future sitemap dates preserve exact future_date_count=21 and expose truncated=True
+        xml_21 = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + "".join(
+                f"<url><loc>{ROOT}/f{i}</loc><lastmod>2027-01-{(i % 28) + 1:02d}</lastmod></url>"
+                for i in range(21)
+            )
+            + "</urlset>"
+        )
+        res_21 = v.audit_freshness_integrity(sitemap_xml=xml_21, reference_date=REF_DATE)
+        self.assertFalse(res_21["ok"])
+        self.assertEqual(res_21["future_date_count"], 21)
+        self.assertTrue(res_21["truncated"])
+
+    def test_m14_crawl_check_sitemap_urls_retains_lastmod_and_detects_mismatch(self):
+        sm_xml = (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{SEED}</loc><lastmod>2026-12-15</lastmod></url>"
+            "</urlset>"
+        )
+        seed_html = (
+            '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>Home</title><link rel="canonical" href="{SEED}">'
+            '<script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"Article",'
+            '"datePublished":"2026-01-01","dateModified":"2026-08-01"}'
+            "</script></head><body><h1>Home</h1><p>Substantive copy.</p></body></html>"
+        )
+        routes = {
+            ROOT + "/robots.txt": _plain_response(
+                f"User-agent: *\nAllow: /\nSitemap: {ROOT}/sitemap.xml\n", ROOT + "/robots.txt"
+            ),
+            SEED: _html_response(seed_html, url=SEED),
+            ROOT + "/sitemap.xml": _xml_response(sm_xml),
+        }
+        with patch.object(v, "get_once", side_effect=lambda u, **_kw: routes[u]), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=5, max_depth=1, delay=0.25, check_sitemap_urls=True)
+        self.assertFalse(rep["freshness_integrity"]["ok"])
+        self.assertEqual(rep["freshness_integrity"]["date_mismatch_count"], 1)
+        mismatches = [f for f in rep["findings"] if f["code"] == "schema_date_modified_mismatch"]
+        self.assertEqual(len(mismatches), 1)
+        self.assertEqual(mismatches[0]["drift_days"], 136)
+
+    def test_m15_malformed_sitemap_exposes_ok_false_and_sitemap_valid_false(self):
+        malformed_xml = "<urlset><url></urlset>"
+        res = v.audit_freshness_integrity(sitemap_xml=malformed_xml, reference_date=REF_DATE)
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["sitemap_valid"])
+        self.assertIn("sitemap_error", res)
+
+    def test_n1_mixed_date_only_and_same_day_positive_offset_not_false_inverted(self):
+        res_same_day = v.audit_freshness_integrity(
+            pages=[
+                {
+                    "url": ROOT + "/n1",
+                    "datePublished": "2026-12-10",
+                    "dateModified": "2026-12-10T00:10:00+01:00",
+                }
+            ],
+            reference_date=REF_DATE,
+        )
+        self.assertTrue(res_same_day["ok"])
+        self.assertEqual(res_same_day["findings"], [])
+
+        res_earlier = v.audit_freshness_integrity(
+            pages=[
+                {
+                    "url": ROOT + "/n1-bad",
+                    "datePublished": "2026-12-10",
+                    "dateModified": "2026-12-09T23:50:00+01:00",
+                }
+            ],
+            reference_date=REF_DATE,
+        )
+        self.assertFalse(res_earlier["ok"])
+        self.assertEqual(res_earlier["date_order_invalid_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

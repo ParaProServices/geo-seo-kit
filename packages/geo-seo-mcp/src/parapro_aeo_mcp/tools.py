@@ -136,6 +136,26 @@ PRIOR = obj(
     },
     "sha256",
 )
+CONSENSUS_ROW = obj(
+    {
+        "prompt": string(1000),
+        "engine": string(100),
+        "branded": {"type": "boolean"},
+        "runs": {"type": "integer", "minimum": 1},
+        "mention_hits": {"type": "integer", "minimum": 0},
+        "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "recommended_hits": {"type": "integer", "minimum": 0},
+        "recommended_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "first_pick_hits": {"type": "integer", "minimum": 0},
+        "first_pick_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "avg_position": {"type": ["number", "null"], "minimum": 1},
+        "link_hits": {"type": "integer", "minimum": 0},
+        "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "consistent_across_runs": {"type": "boolean"},
+        "cited_urls": array(string(4096), max_items=500),
+    },
+    "prompt",
+)
 
 TOOLS = {
     "aeo_lint_html": (
@@ -346,18 +366,7 @@ TOOLS = {
                     "minItems": 1,
                 },
                 "ai_prompts": {
-                    **array(
-                        obj(
-                            {
-                                "prompt": string(1000),
-                                "engine": string(100),
-                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                            },
-                            "prompt",
-                        ),
-                        max_items=500,
-                    ),
+                    **array(CONSENSUS_ROW, max_items=500),
                     "minItems": 1,
                 },
                 "min_similarity": {"type": "number", "minimum": 0, "maximum": 1},
@@ -373,37 +382,11 @@ TOOLS = {
             {
                 "brand": string(200),
                 "baseline_prompts": {
-                    **array(
-                        obj(
-                            {
-                                "prompt": string(1000),
-                                "engine": string(100),
-                                "runs": {"type": "integer", "minimum": 1},
-                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                                "consistent_across_runs": {"type": "boolean"},
-                            },
-                            "prompt",
-                        ),
-                        max_items=500,
-                    ),
+                    **array(CONSENSUS_ROW, max_items=500),
                     "minItems": 1,
                 },
                 "current_prompts": {
-                    **array(
-                        obj(
-                            {
-                                "prompt": string(1000),
-                                "engine": string(100),
-                                "runs": {"type": "integer", "minimum": 1},
-                                "mention_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                                "link_rate_pct": {"type": "number", "minimum": 0, "maximum": 100},
-                                "consistent_across_runs": {"type": "boolean"},
-                            },
-                            "prompt",
-                        ),
-                        max_items=500,
-                    ),
+                    **array(CONSENSUS_ROW, max_items=500),
                     "minItems": 1,
                 },
                 "min_delta_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},

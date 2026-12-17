@@ -8,10 +8,15 @@ from collections import Counter, defaultdict, deque
 from urllib.parse import urljoin, urlparse, urlsplit
 
 from .ai_search_upgrades import (
+    _build_target_subject_terms,
+    _extract_competitor_terms,
+    _is_negated_context,
+    _normalize_apostrophes,
     check_ground_truth_facts,
     classify_branded_sentiment,
     extract_entity_signals,
     find_claim_match,
+    is_attributed_to_other_subject,
     is_branded_prompt,
 )
 
@@ -261,7 +266,7 @@ def _build_branded_summary(records):
             "direct_link_pct": 0.0,
             "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
             "positive_sentiment_pct": 0.0,
-            "fact_accuracy_pct": 100.0,
+            "fact_accuracy_pct": None,
             "drift_runs": 0,
             "wrong_claim_count": 0,
             "by_engine": [],
@@ -352,11 +357,18 @@ def score_brand_audit(
                 ac = str(a).strip()
                 if ac and ac not in aliases:
                     aliases.append(ac)
+        if not comps and brand_facts.get("competitors") is not None:
+            raw_bf_comps = brand_facts.get("competitors")
+            if not isinstance(raw_bf_comps, (list, tuple)) or len(raw_bf_comps) > 64:
+                raise ValueError("brand_facts.competitors must be a list of at most 64 items")
+            comps = list(raw_bf_comps)
 
     brand_re = _mention_pattern(brand_clean) if brand_clean else None
     exp_prices = {_norm_price(p) for p in (expected_prices or []) if _norm_price(p)}
     forbidden = list(forbidden_claims or [])
     use_strict_mention = bool(comps or aliases or brand_facts)
+    target_terms = _build_target_subject_terms(brand_clean, hosts=hosts, aliases=aliases)
+    competitor_terms = _extract_competitor_terms(comps)
 
     gt_report = None
     wrong_claims_by_index = defaultdict(list)
@@ -418,12 +430,35 @@ def score_brand_audit(
                 bt = _tokens(bp)
                 overlap = round(100.0 * len(bt & _tokens(text)) / len(bt), 1) if bt else 0.0
 
-        found_prices = [_norm_price(m.group(0)) for m in _PRICE_RE.finditer(text)]
+        norm_text = _normalize_apostrophes(text)
+        found_prices = [
+            _norm_price(m.group(0))
+            for m in _PRICE_RE.finditer(norm_text)
+            if not _is_negated_context(norm_text, m.start(), m.end())
+            and not is_attributed_to_other_subject(
+                norm_text,
+                m.start(),
+                m.end(),
+                target_terms=target_terms,
+                competitor_terms=competitor_terms,
+            )
+        ]
         bad_prices = sorted({p for p in found_prices if p and p not in exp_prices}) if exp_prices else []
         bad_claims = [
-            c for c in forbidden if find_claim_match(text, c, is_regex=False, negation_aware=True) is not None
+            c
+            for c in forbidden
+            if find_claim_match(
+                text,
+                c,
+                is_regex=False,
+                negation_aware=True,
+                target_terms=target_terms,
+                competitor_terms=competitor_terms,
+            )
+            is not None
         ]
-        third_party = [u for u in cited if not _host_matches(u, hosts)]
+        cited_clean = [str(u).strip() for u in cited if isinstance(u, str) and str(u).strip()]
+        third_party = [u for u in cited_clean if not _host_matches(u, hosts)]
 
         issues = []
         if bad_prices:
@@ -459,6 +494,7 @@ def score_brand_audit(
             "position": position,
             "first_pick": first_pick,
             "linked": linked,
+            "cited_urls": cited_clean,
             "overlap": overlap,
             "has_drift": bool(issues),
             "wrong_claim_count": len(row_wrong_claims),
@@ -505,20 +541,24 @@ def score_brand_audit(
         fp_hits = sum(r["first_pick"] for r in items)
         l_hits = sum(r["linked"] for r in items)
         positions = [r["position"] for r in items if r["position"] is not None]
+        prompt_cited_urls = sorted({u for r in items for u in r["cited_urls"]})
         prompt_consensus.append(
             {
                 "engine": engine,
                 "prompt": prompt,
                 "branded": items[0]["branded"],
                 "runs": total,
+                "mention_hits": m_hits,
                 "mention_rate_pct": round(100.0 * m_hits / total, 1),
                 "recommended_hits": rec_hits,
                 "recommended_rate_pct": round(100.0 * rec_hits / total, 1),
                 "first_pick_hits": fp_hits,
                 "first_pick_rate_pct": round(100.0 * fp_hits / total, 1),
                 "avg_position": round(sum(positions) / len(positions), 2) if positions else None,
+                "link_hits": l_hits,
                 "link_rate_pct": round(100.0 * l_hits / total, 1),
                 "consistent_across_runs": m_hits in (0, total),
+                "cited_urls": prompt_cited_urls,
             }
         )
 
@@ -573,6 +613,22 @@ def score_brand_audit(
     overall_rec_pct = round(100.0 * sum(1 for r in all_records if r["recommended"]) / total_runs, 1) if total_runs else 0.0
     overall_fp_pct = round(100.0 * sum(1 for r in all_records if r["first_pick"]) / total_runs, 1) if total_runs else 0.0
 
+    scored_runs = [
+        {
+            "index": idx,
+            "engine": r["engine"],
+            "prompt": r["prompt"],
+            "branded": r["branded"],
+            "mentioned": r["mentioned"],
+            "recommended": r["recommended"],
+            "first_pick": r["first_pick"],
+            "position": r["position"],
+            "linked": r["linked"],
+            "cited_urls": list(r["cited_urls"]),
+        }
+        for idx, r in enumerate(all_records)
+    ]
+
     result = {
         "ok": not findings,
         "brand": brand,
@@ -581,6 +637,7 @@ def score_brand_audit(
         "first_pick_pct": overall_fp_pct,
         "engine_summary": engine_summary,
         "prompt_consensus": prompt_consensus,
+        "scored_runs": scored_runs,
         "unbranded_summary": _build_unbranded_summary(unbranded_records),
         "branded_summary": _build_branded_summary(branded_records),
         "open_questions": open_questions,
@@ -783,6 +840,40 @@ def _classify_accept(accept_header):
     return "other"
 
 
+def _extract_log_host(raw_path, explicit_host=None):
+    if raw_path is not None:
+        raw = str(raw_path).strip()
+        if raw.lower().startswith(("http://", "https://")):
+            try:
+                host = (urlsplit(raw).hostname or "").casefold()
+                if host:
+                    return host[4:] if host.startswith("www.") else host
+            except ValueError:
+                pass
+    if explicit_host is not None:
+        host = str(explicit_host).strip().casefold()
+        if host:
+            if "://" in host:
+                try:
+                    host = (urlsplit(host).hostname or "").casefold()
+                except ValueError:
+                    host = ""
+            else:
+                host = host.split("/", 1)[0].split(":", 1)[0]
+            if host:
+                return host[4:] if host.startswith("www.") else host
+    return None
+
+
+def _cov_path_hit(cov_map, norm_path, entry_host):
+    hosts_seen = cov_map.get(norm_path)
+    if not hosts_seen:
+        return False
+    if entry_host is None or None in hosts_seen:
+        return True
+    return entry_host in hosts_seen
+
+
 def _normalize_sitemap_path(raw_url_or_path):
     raw = str(raw_url_or_path or "").strip()
     if not raw:
@@ -838,10 +929,10 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
     total = parsed = bot_hits = 0
     hallucinated_404s = Counter()
     cf_categories = Counter()
-    cov_any_paths = set()
-    cov_2xx_paths = set()
-    cov_3xx_paths = set()
-    cov_err_paths = set()
+    cov_any_paths = defaultdict(set)
+    cov_2xx_paths = defaultdict(set)
+    cov_3xx_paths = defaultdict(set)
+    cov_err_paths = defaultdict(set)
     spoofed_hits = chrome_58_hits = disguised_browser_hits = 0
     spoofed_reasons = Counter()
     spoofed_asns = Counter()
@@ -865,10 +956,10 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
             "other_with_wildcard": 0,
             "other_accept": 0,
             "missing_accept": 0,
-            "cov_any_paths": set(),
-            "cov_2xx_paths": set(),
-            "cov_3xx_paths": set(),
-            "cov_err_paths": set(),
+            "cov_any_paths": defaultdict(set),
+            "cov_2xx_paths": defaultdict(set),
+            "cov_3xx_paths": defaultdict(set),
+            "cov_err_paths": defaultdict(set),
         }
     )
     for raw in lines:
@@ -897,7 +988,12 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                 path_raw = (
                     _first_present(obj, "path", "requestPath", "url", "ClientRequestURI")
                     or _first_present(proxy, "path")
-                    or "/"
+                )
+                has_path = path_raw is not None and bool(str(path_raw).strip())
+                host_raw = (
+                    _first_present(obj, "host", "hostname", "ClientRequestHost", "requestHost")
+                    or _first_present(proxy, "host", "hostname")
+                    or _lookup_header(obj, "host")
                 )
                 ip_raw = _first_present(obj, "ip", "client_ip", "clientIp", "ClientIP", "remote_addr", "remoteAddr")
                 if ip_raw is None:
@@ -917,7 +1013,9 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                     obj, "accept", "Accept", "request_accept", "requestAccept"
                 ) or _lookup_header(obj, "accept")
                 rec = {
-                    "path": _safe_log_path(path_raw),
+                    "path": _safe_log_path(path_raw) if has_path else "/",
+                    "has_path": has_path,
+                    "host": _extract_log_host(path_raw, explicit_host=host_raw),
                     "status": status,
                     "ua": str(ua),
                     "ip": str(ip_raw).strip() if ip_raw is not None and str(ip_raw).strip() else None,
@@ -937,8 +1035,12 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                 ip_val = (m.group("ip") or "").strip() or None
                 if ip_val == "-":
                     ip_val = None
+                raw_req_path = m.group("path")
+                has_path = bool((raw_req_path or "").strip())
                 rec = {
-                    "path": _safe_log_path(m.group("path")),
+                    "path": _safe_log_path(raw_req_path),
+                    "has_path": has_path,
+                    "host": _extract_log_host(raw_req_path),
                     "status": _parse_status_code(m.group("status")),
                     "ua": m.group("ua"),
                     "ip": ip_val,
@@ -951,6 +1053,8 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
             continue
         parsed += 1
         path = rec["path"]
+        has_path = rec["has_path"]
+        rec_host = rec["host"]
         status = rec["status"]
         ua = rec["ua"]
         ip = rec["ip"]
@@ -1003,25 +1107,30 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
         e = stats[bot]
         e["role"] = role
         e["hits"] += 1
-        cov_path = _normalize_sitemap_path(path)
-        cov_any_paths.add(cov_path)
-        e["cov_any_paths"].add(cov_path)
+        cov_path = _normalize_sitemap_path(path) if has_path else None
+        if cov_path is not None:
+            cov_any_paths[cov_path].add(rec_host)
+            e["cov_any_paths"][cov_path].add(rec_host)
         if 200 <= status < 300:
             e["s2xx"] += 1
-            cov_2xx_paths.add(cov_path)
-            e["cov_2xx_paths"].add(cov_path)
+            if cov_path is not None:
+                cov_2xx_paths[cov_path].add(rec_host)
+                e["cov_2xx_paths"][cov_path].add(rec_host)
         elif 300 <= status < 400:
             e["s3xx"] += 1
-            cov_3xx_paths.add(cov_path)
-            e["cov_3xx_paths"].add(cov_path)
+            if cov_path is not None:
+                cov_3xx_paths[cov_path].add(rec_host)
+                e["cov_3xx_paths"][cov_path].add(rec_host)
         elif 400 <= status < 500:
             e["s4xx"] += 1
-            cov_err_paths.add(cov_path)
-            e["cov_err_paths"].add(cov_path)
+            if cov_path is not None:
+                cov_err_paths[cov_path].add(rec_host)
+                e["cov_err_paths"][cov_path].add(rec_host)
         elif 500 <= status < 600:
             e["s5xx"] += 1
-            cov_err_paths.add(cov_path)
-            e["cov_err_paths"].add(cov_path)
+            if cov_path is not None:
+                cov_err_paths[cov_path].add(rec_host)
+                e["cov_err_paths"][cov_path].add(rec_host)
         if status == 404:
             hallucinated_404s[path] += 1
         if status in BLOCK_STATUSES:
@@ -1199,36 +1308,55 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
         sitemap_map = {}
         for exact in combined_sitemap_entries:
             norm_p = _normalize_sitemap_path(exact)
-            sitemap_map.setdefault(norm_p, exact)
-        sitemap_path_set = set(sitemap_map)
-        sitemap_total = len(sitemap_path_set)
-        crawled_2xx_set = sitemap_path_set & cov_2xx_paths
-        unread_list = sorted(sitemap_map[p] for p in sitemap_path_set if p not in cov_any_paths)
+            entry_host = _extract_log_host(exact)
+            sitemap_map.setdefault((entry_host, norm_p), exact)
+        sitemap_items = list(sitemap_map.items())
+        sitemap_total = len(sitemap_items)
+        crawled_2xx_count = sum(
+            1 for (eh, np), _ in sitemap_items if _cov_path_hit(cov_2xx_paths, np, eh)
+        )
+        unread_list = sorted(
+            exact for (eh, np), exact in sitemap_items if not _cov_path_hit(cov_any_paths, np, eh)
+        )
         error_only_list = sorted(
-            sitemap_map[p]
-            for p in sitemap_path_set
-            if p in cov_err_paths and p not in cov_2xx_paths and p not in cov_3xx_paths
+            exact
+            for (eh, np), exact in sitemap_items
+            if _cov_path_hit(cov_err_paths, np, eh)
+            and not _cov_path_hit(cov_2xx_paths, np, eh)
+            and not _cov_path_hit(cov_3xx_paths, np, eh)
         )
         per_bot_coverage = []
-        for bot in sorted(stats, key=lambda b: (-len(sitemap_path_set & stats[b]["cov_2xx_paths"]), b)):
+        for bot in sorted(
+            stats,
+            key=lambda b: (
+                -sum(1 for (eh, np), _ in sitemap_items if _cov_path_hit(stats[b]["cov_2xx_paths"], np, eh)),
+                b,
+            ),
+        ):
             e = stats[bot]
-            bot_2xx = sitemap_path_set & e["cov_2xx_paths"]
-            bot_any = sitemap_path_set & e["cov_any_paths"]
-            bot_err_only = (sitemap_path_set & e["cov_err_paths"]) - e["cov_2xx_paths"] - e["cov_3xx_paths"]
+            bot_2xx_cnt = sum(1 for (eh, np), _ in sitemap_items if _cov_path_hit(e["cov_2xx_paths"], np, eh))
+            bot_any_cnt = sum(1 for (eh, np), _ in sitemap_items if _cov_path_hit(e["cov_any_paths"], np, eh))
+            bot_err_only_cnt = sum(
+                1
+                for (eh, np), _ in sitemap_items
+                if _cov_path_hit(e["cov_err_paths"], np, eh)
+                and not _cov_path_hit(e["cov_2xx_paths"], np, eh)
+                and not _cov_path_hit(e["cov_3xx_paths"], np, eh)
+            )
             per_bot_coverage.append(
                 {
                     "bot": bot,
                     "role": e["role"],
-                    "crawled_urls": len(bot_2xx),
-                    "attempted_urls": len(bot_any),
-                    "error_only_urls": len(bot_err_only),
-                    "coverage_pct": round(100.0 * len(bot_2xx) / sitemap_total, 1) if sitemap_total else 0.0,
+                    "crawled_urls": bot_2xx_cnt,
+                    "attempted_urls": bot_any_cnt,
+                    "error_only_urls": bot_err_only_cnt,
+                    "coverage_pct": round(100.0 * bot_2xx_cnt / sitemap_total, 1) if sitemap_total else 0.0,
                 }
             )
         report["sitemap_coverage"] = {
             "sitemap_total_urls": sitemap_total,
-            "crawled_by_any_ai_bot_count": len(crawled_2xx_set),
-            "coverage_pct": round(100.0 * len(crawled_2xx_set) / sitemap_total, 1) if sitemap_total else 0.0,
+            "crawled_by_any_ai_bot_count": crawled_2xx_count,
+            "coverage_pct": round(100.0 * crawled_2xx_count / sitemap_total, 1) if sitemap_total else 0.0,
             "unread_by_ai_bots": unread_list,
             "error_only_by_ai_bots": error_only_list,
             "per_bot_coverage": per_bot_coverage,

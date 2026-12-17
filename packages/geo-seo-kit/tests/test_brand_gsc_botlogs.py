@@ -535,6 +535,32 @@ class BotLogsTests(unittest.TestCase):
         self.assertEqual(report["parsed_lines"], 3)
         self.assertEqual(report["ai_search_bot_hits"], 3)
 
+    def test_m12_sitemap_coverage_excludes_missing_paths_and_foreign_hosts(self):
+        sitemap = ["https://commutation.app/"]
+        # Missing request path must NOT default to "/" and fabricate homepage coverage.
+        rep_missing = bot_logs.analyze_bot_logs(
+            [json.dumps({"user_agent": "GPTBot", "status": 200})],
+            sitemap_urls=sitemap,
+        )
+        self.assertEqual(rep_missing["sitemap_coverage"]["coverage_pct"], 0.0)
+        self.assertEqual(rep_missing["sitemap_coverage"]["crawled_by_any_ai_bot_count"], 0)
+
+        # Foreign absolute URL host must NOT match target sitemap host.
+        rep_foreign = bot_logs.analyze_bot_logs(
+            [json.dumps({"user_agent": "GPTBot", "status": 200, "url": "https://other.example/"})],
+            sitemap_urls=sitemap,
+        )
+        self.assertEqual(rep_foreign["sitemap_coverage"]["coverage_pct"], 0.0)
+        self.assertEqual(rep_foreign["sitemap_coverage"]["crawled_by_any_ai_bot_count"], 0)
+
+        # Matching host (including www.) counts toward coverage.
+        rep_match = bot_logs.analyze_bot_logs(
+            [json.dumps({"user_agent": "GPTBot", "status": 200, "url": "https://www.commutation.app/"})],
+            sitemap_urls=sitemap,
+        )
+        self.assertEqual(rep_match["sitemap_coverage"]["coverage_pct"], 100.0)
+        self.assertEqual(rep_match["sitemap_coverage"]["crawled_by_any_ai_bot_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,10 +16,61 @@ from .common import emit, md, read_json, report_options, require, string
 PRICE_RE = re.compile(r"\$\s?\d(?:[\d,]*\d)?(?:\.\d{1,2})?")
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _CLAUSE_BOUNDARY_RE = re.compile(
-    r"(?:\.(?:\s|$)|[;!?\n]|,\s*(?:and|but|while|though|yet)\b)",
+    r"(?:\.(?:\s|$)|[;!?\n]|,\s*(?:and|while|though|although)\b|\b(?:but|however|yet|whereas)\b)",
     re.IGNORECASE,
 )
-_SUFFIX_BOUNDARY_RE = re.compile(r"(?:\.(?:\s|$)|[;!?\n,])")
+_SUFFIX_BOUNDARY_RE = re.compile(
+    r"(?:\.(?:\s|$)|[;!?\n,]|\b(?:but|however|yet|whereas)\b)",
+    re.IGNORECASE,
+)
+_INTRO_CONTRAST_RE = re.compile(r"(?i)^\s*(?:unlike|instead\s+of|rather\s+than)\b[^,]*,\s*")
+_APOSTROPHE_TRANS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2032": "'"})
+_DOUBLE_NEG_PREFIX_RE = re.compile(
+    r"(?i)\b(?:false\s+that|not\s+true\s+that|incorrect\s+that|wrong\s+that|contrary\s+to\s+claims?\s+that)\b"
+)
+_COPULA_BEFORE_SUBJECT_RE = re.compile(
+    r"(?i)\b(?:is|are|was|were|be|been|being|acts?\s+as|operates?\s+as|serves?\s+as|"
+    r"functions?\s+as|like|as|versus|vs\.?|than)\s+(?:an?\s+|the\s+)?$"
+)
+_GENERIC_OTHER_SUBJECT_RE = re.compile(
+    r"(?i)\b(?:an?\s+(?:(?:private|traditional|oklahoma|criminal|defense|commutation|licensed|local|appellate)\s+){0,2}"
+    r"(?:attorney|lawyer|law\s+firm|legal\s+aid|competitor|rival|citator)"
+    r"|(?:(?:private|traditional|oklahoma|criminal|defense|commutation|licensed|local|appellate)\s+){0,2}"
+    r"(?:attorneys|lawyers|law\s+firms|competitors|rivals|citators)"
+    r"|other\s+(?:tools?|platforms?|services?|providers?|apps?|software))\b"
+)
+_DEFAULT_LEGAL_COMPETITORS: tuple[str, ...] = (
+    "Westlaw",
+    "Westlaw Quick Check",
+    "Lexis",
+    "Lexis+",
+    "LexisNexis",
+    "Lexis Brief Analysis",
+    "Shepard's",
+    "KeyCite",
+    "Clearbrief",
+    "BriefCatch",
+    "CourtListener",
+    "CaseText",
+    "CoCounsel",
+    "vLex",
+    "Fastcase",
+    "Trellis",
+    "UniCourt",
+    "Lex Machina",
+    "SentencingStats",
+    "TLOxp",
+    "IRBsearch",
+    "Project Commutation",
+)
+_BENCHMARK_TERM_RE = re.compile(r"(?i)\b(?:open\s+benchmark|benchmark|dataset)\b")
+_COMMERCIAL_PRODUCT_TERM_RE = re.compile(
+    r"(?i)\b(?:web\s+(?:app|product)|commercial\s+(?:product|platform|app)|subscription|paid\s+plan)\b"
+)
+_CLAUSE_SPLIT_SUBJECT_RE = re.compile(
+    r"(?:;\s*|,\s*(?:while|whereas|but|however|though|although)\b|\b(?:while|whereas|but|however|though|although)\b)",
+    re.IGNORECASE,
+)
 NEGATION_PREFIX_RE = re.compile(
     r"(?i)\b(?:not|never|neither|nor|isn't|aren't|wasn't|weren't|"
     r"doesn't|don't|didn't|cannot|can't|won't|no|without|unlike|"
@@ -49,8 +100,9 @@ _BUILTIN_NO_LEGAL_ADVICE_PAT = (
 )
 _BUILTIN_NO_PRIVILEGE_PAT = r"\battorney[- ]client\s+privilege\b"
 _BUILTIN_OK_ORA_PAT = (
-    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:foia|freedom\s+of\s+information\s+act)\b"
-    r"|\bfoia[- ]public\b"
+    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|doc|corrections)\s+){0,2}"
+    r"(?:foia|freedom\s+of\s+information\s+act)\b"
+    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:requests?\s+)?(?:in|for|under)\s+oklahoma\b"
 )
 _BUILTIN_TREATMENT_PAT = (
     r"\b(?:checks?|verifies?|tracks?|analyzes?|performs?|provides?|includes?)\s+"
@@ -71,7 +123,7 @@ _BUILTIN_PRE_LAUNCH_PAT = (
 _BUILTIN_NO_PREDICTIVE_PAT = (
     r"\b(?:predicts?\s+(?:\w+\s+){0,3}(?:sentences?|sentencing|outcomes?|recidivism|risk)"
     r"|(?:ai\s+)?risk\s+scor(?:e|es|ing)"
-    r"|predictive\s+(?:sentencing|ai|analytics|outcomes?))\b"
+    r"|predictive\s+(?:(?:case|sentence|sentencing|risk|ai)\s+)?(?:scor(?:e|es|ing)|sentencing|ai|analytics|outcomes?))\b"
 )
 _BUILTIN_SAFE_PATTERNS = frozenset(
     {
@@ -369,16 +421,187 @@ def _extract_snippet(text: str, start: int, end: int, radius: int = 90) -> str:
     return f"{prefix}{excerpt}{suffix}"
 
 
+def _normalize_apostrophes(text: str) -> str:
+    """1-to-1 apostrophe normalization preserving character offsets."""
+    return str(text or "").translate(_APOSTROPHE_TRANS)
+
+
+def _whole_word_pattern(term: str) -> re.Pattern[str]:
+    cleaned = _normalize_apostrophes(term).strip()
+    left = r"(?<!\w)" if re.match(r"^\w", cleaned) else ""
+    right = r"(?!\w)" if re.search(r"\w$", cleaned) else ""
+    return re.compile(left + re.escape(cleaned) + right, re.IGNORECASE)
+
+
+def _is_brand_shaped_stem(stem: str) -> bool:
+    """Return True for distinctive brand stems (CamelCase, ALLCAPS, hyphen/digit) vs plain English words."""
+    if not stem:
+        return False
+    if not stem.isalpha():
+        return True
+    return any(ch.isupper() for ch in stem[1:])
+
+
+def _build_subject_context(
+    *,
+    brand: str = "",
+    brand_hosts: list[str] | tuple[str, ...] = (),
+    brand_aliases: list[str] | tuple[str, ...] = (),
+    competitors: list[Any] | tuple[Any, ...] = (),
+    benchmark_names: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Build compiled target-brand and non-target-subject patterns for clause-level attribution."""
+    target_terms: list[str] = []
+    target_cf: set[str] = set()
+
+    def _add_target(term: str) -> None:
+        t = _normalize_apostrophes(term).strip()
+        if t and t.casefold() not in target_cf:
+            target_cf.add(t.casefold())
+            target_terms.append(t)
+
+    if brand:
+        _add_target(brand)
+        if "." in brand and " " not in brand:
+            stem = brand.split(".", 1)[0]
+            if _is_brand_shaped_stem(stem):
+                _add_target(stem)
+    for h in brand_hosts:
+        _add_target(str(h))
+    for a in brand_aliases:
+        _add_target(str(a))
+    for b in benchmark_names:
+        _add_target(str(b))
+
+    comp_terms: list[str] = []
+    comp_cf: set[str] = set()
+
+    def _add_comp(term: str) -> None:
+        t = _normalize_apostrophes(term).strip()
+        if not t:
+            return
+        cf = t.casefold()
+        if cf in target_cf or any(cf == tt or tt in cf for tt in target_cf):
+            return
+        if cf not in comp_cf:
+            comp_cf.add(cf)
+            comp_terms.append(t)
+
+    for comp in competitors:
+        if isinstance(comp, str):
+            _add_comp(comp)
+        elif isinstance(comp, dict):
+            if comp.get("name"):
+                _add_comp(str(comp["name"]))
+            if comp.get("domain"):
+                _add_comp(str(comp["domain"]))
+            for dom in comp.get("domains") or ():
+                _add_comp(str(dom))
+            for al in comp.get("aliases") or ():
+                _add_comp(str(al))
+    for known in _DEFAULT_LEGAL_COMPETITORS:
+        _add_comp(known)
+
+    return {
+        "target_patterns": [_whole_word_pattern(t) for t in target_terms],
+        "competitor_patterns": [_whole_word_pattern(c) for c in comp_terms],
+        "benchmark_patterns": [_whole_word_pattern(b) for b in benchmark_names if str(b).strip()],
+    }
+
+
+def _sentence_and_clause_bounds(text: str, start: int, end: int) -> tuple[int, int, int, int]:
+    """Return (sent_start, sent_end, clause_start, clause_end) preserving dotted brand names."""
+    sent_start = 0
+    for m in SENTENCE_SPLIT_RE.finditer(text, 0, start):
+        sent_start = m.end()
+    sent_end = len(text)
+    m_after = SENTENCE_SPLIT_RE.search(text, end)
+    if m_after:
+        sent_end = m_after.start()
+
+    clause_start = sent_start
+    for m in _CLAUSE_SPLIT_SUBJECT_RE.finditer(text, sent_start, start):
+        clause_start = m.end()
+    clause_end = sent_end
+    m_cl_after = _CLAUSE_SPLIT_SUBJECT_RE.search(text, end, sent_end)
+    if m_cl_after:
+        clause_end = m_cl_after.start()
+    return sent_start, sent_end, clause_start, clause_end
+
+
+def _is_attributed_to_other_subject(
+    text: str,
+    start: int,
+    end: int,
+    subject_ctx: dict[str, Any] | None,
+    *,
+    rule_kind: str = "",
+) -> bool:
+    """Return True when the local clause attributes the matched claim/price to a non-target subject."""
+    if not subject_ctx or rule_kind == "entity_confusion":
+        return False
+    norm_text = _normalize_apostrophes(text)
+    _, _, clause_start, clause_end = _sentence_and_clause_bounds(norm_text, start, end)
+    clause = norm_text[clause_start:clause_end]
+    clause_before = norm_text[clause_start:start]
+
+    target_pats = subject_ctx.get("target_patterns") or ()
+    comp_pats = subject_ctx.get("competitor_patterns") or ()
+
+    # If the target brand appears before the match in this clause, the claim targets the brand.
+    if any(p.search(clause_before) for p in target_pats):
+        return False
+
+    # Check whether a competitor appears in subject position before the match.
+    for cp in comp_pats:
+        for cm in cp.finditer(clause_before):
+            prefix_to_comp = clause_before[: cm.start()]
+            if not _COPULA_BEFORE_SUBJECT_RE.search(prefix_to_comp):
+                return True
+
+    # Check whether a generic third-party human/provider subject ("a lawyer", "attorneys", "other tools")
+    # appears in subject position before the match (and target brand is not mentioned in the clause).
+    if not any(p.search(clause) for p in target_pats):
+        for gm in _GENERIC_OTHER_SUBJECT_RE.finditer(clause_before):
+            prefix_to_gen = clause_before[: gm.start()]
+            if not _COPULA_BEFORE_SUBJECT_RE.search(prefix_to_gen):
+                return True
+
+    return False
+
+
+def _is_benchmark_clause(
+    text: str,
+    start: int,
+    end: int,
+    subject_ctx: dict[str, Any] | None,
+    *,
+    has_benchmark_config: bool = False,
+) -> bool:
+    """Return True when the clause containing [start, end] refers to the open benchmark rather than commercial product."""
+    norm_text = _normalize_apostrophes(text)
+    _, _, clause_start, clause_end = _sentence_and_clause_bounds(norm_text, start, end)
+    clause = norm_text[clause_start:clause_end]
+    bench_pats = (subject_ctx or {}).get("benchmark_patterns") or ()
+    if any(p.search(clause) for p in bench_pats):
+        return True
+    if has_benchmark_config and _BENCHMARK_TERM_RE.search(clause) and not _COMMERCIAL_PRODUCT_TERM_RE.search(clause):
+        return True
+    return False
+
+
 def _is_negated_context(text: str, start: int, end: int) -> bool:
     """Return True when the matched span sits inside an explicit negation/disclaimer clause."""
+    norm_text = _normalize_apostrophes(text)
     # Look back to the nearest sentence or clause boundary (max 80 chars), preserving dotted brand names.
     window_start = max(0, start - 80)
-    prefix = text[window_start:start]
+    prefix = norm_text[window_start:start]
     prefix = _CLAUSE_BOUNDARY_RE.split(prefix)[-1]
+    prefix = _INTRO_CONTRAST_RE.sub("", prefix)
     if NEGATION_PREFIX_RE.search(prefix):
         return True
     # Also check immediate trailing negation like "treatment is not checked" or "uploads are unavailable".
-    suffix = text[end : min(len(text), end + 45)]
+    suffix = norm_text[end : min(len(norm_text), end + 45)]
     suffix = _SUFFIX_BOUNDARY_RE.split(suffix)[0]
     return bool(
         re.search(
@@ -395,24 +618,39 @@ def _find_match(
     *,
     is_regex: bool = False,
     negation_aware: bool = True,
+    subject_ctx: dict[str, Any] | None = None,
+    rule_kind: str = "",
+    rule_id: str = "",
+    has_benchmark_config: bool = False,
 ) -> re.Match[str] | None:
-    """Find the first non-negated match for a regex or case-insensitive substring pattern."""
+    """Find the first non-negated, target-attributed match for a regex or case-insensitive substring pattern."""
     if not text or not pattern:
         return None
     if is_regex:
         _validate_safe_regex(pattern)
+    norm_text = _normalize_apostrophes(text)
+    norm_pattern = pattern if is_regex else _normalize_apostrophes(pattern)
     try:
         if is_regex:
-            compiled = re.compile(pattern, re.IGNORECASE)
+            compiled = re.compile(norm_pattern, re.IGNORECASE)
         else:
             # Whole-word boundaries when pattern begins/ends with word chars.
-            left = r"(?<!\w)" if re.match(r"^\w", pattern) else ""
-            right = r"(?!\w)" if re.search(r"\w$", pattern) else ""
-            compiled = re.compile(left + re.escape(pattern) + right, re.IGNORECASE)
+            left = r"(?<!\w)" if re.match(r"^\w", norm_pattern) else ""
+            right = r"(?!\w)" if re.search(r"\w$", norm_pattern) else ""
+            compiled = re.compile(left + re.escape(norm_pattern) + right, re.IGNORECASE)
     except (re.error, OverflowError) as exc:
         raise ValueError(f"Invalid claim pattern {pattern!r}: {exc}") from None
-    for match in compiled.finditer(text):
-        if negation_aware and _is_negated_context(text, match.start(), match.end()):
+    for match in compiled.finditer(norm_text):
+        if negation_aware and _is_negated_context(norm_text, match.start(), match.end()):
+            continue
+        if _is_attributed_to_other_subject(norm_text, match.start(), match.end(), subject_ctx, rule_kind=rule_kind):
+            continue
+        if (
+            rule_id == "pre_launch_status"
+            and has_benchmark_config
+            and _is_benchmark_clause(norm_text, match.start(), match.end(), subject_ctx, has_benchmark_config=True)
+            and not re.search(r"(?i)\bhas\s+(?:publicly\s+)?launched\b", match.group(0))
+        ):
             continue
         return match
     return None
@@ -514,7 +752,11 @@ def _compile_rules(brand_facts: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-        if disamb.get("pre_launch"):
+        pre_launch_flag = disamb.get("pre_launch")
+        if pre_launch_flag is None:
+            avail = str(brand_facts.get("availability_status") or "").casefold()
+            pre_launch_flag = "pre-launch" in avail or "coming soon" in avail
+        if pre_launch_flag:
             _add(
                 {
                     "id": "pre_launch_status",
@@ -649,6 +891,48 @@ def _parse_price_spec(brand_facts: dict[str, Any]) -> tuple[set[str], list[str],
     return expected_norm, raw_expected, forbidden_norm
 
 
+def _parse_benchmark_spec(brand_facts: dict[str, Any]) -> tuple[list[str], str, str]:
+    """Return (benchmark_names, benchmark_price_norm, benchmark_price_raw)."""
+    names: list[str] = []
+    raw_price = ""
+    ob = brand_facts.get("open_benchmark")
+    if isinstance(ob, dict):
+        bname = str(ob.get("name") or "").strip()
+        if bname:
+            names.append(bname)
+        if ob.get("price") is not None and str(ob.get("price")).strip():
+            raw_price = str(ob.get("price")).strip()
+    pp = brand_facts.get("price_patterns")
+    if isinstance(pp, dict):
+        pp_bp = pp.get("open_benchmark_price") if pp.get("open_benchmark_price") is not None else pp.get("benchmark_price")
+        if pp_bp is not None and str(pp_bp).strip() and not raw_price:
+            raw_price = str(pp_bp).strip()
+    if not raw_price and brand_facts.get("benchmark_price") is not None:
+        raw_price = str(brand_facts.get("benchmark_price")).strip()
+    norm_price = _norm_price(raw_price) if raw_price else ""
+    return names, norm_price, raw_price
+
+
+def find_target_prices(
+    text: str,
+    *,
+    subject_ctx: dict[str, Any] | None = None,
+) -> list[tuple[re.Match[str], str]]:
+    """Find non-negated, target-attributed price mentions in text."""
+    norm_text = _normalize_apostrophes(text)
+    out: list[tuple[re.Match[str], str]] = []
+    for m in PRICE_RE.finditer(norm_text):
+        norm_p = _norm_price(m.group(0))
+        if not norm_p:
+            continue
+        if _is_negated_context(norm_text, m.start(), m.end()):
+            continue
+        if _is_attributed_to_other_subject(norm_text, m.start(), m.end(), subject_ctx):
+            continue
+        out.append((m, norm_p))
+    return out
+
+
 def check_ground_truth_facts(
     answers: list[dict[str, Any]],
     brand_facts: dict[str, Any],
@@ -667,6 +951,18 @@ def check_ground_truth_facts(
         hc = str(h).strip().casefold()
         if hc and hc not in hosts:
             hosts.append(hc)
+
+    aliases = [str(a).strip() for a in _require_list(brand_facts.get("aliases"), "brand_facts.aliases") if str(a).strip()]
+    raw_competitors = _require_list(brand_facts.get("competitors"), "brand_facts.competitors")
+    benchmark_names, benchmark_price_norm, benchmark_price_raw = _parse_benchmark_spec(brand_facts)
+    has_benchmark_config = bool(benchmark_names or benchmark_price_norm)
+    subject_ctx = _build_subject_context(
+        brand=brand_clean,
+        brand_hosts=hosts,
+        brand_aliases=aliases,
+        competitors=raw_competitors,
+        benchmark_names=benchmark_names,
+    )
 
     rules = _compile_rules(brand_facts)
     expected_prices_norm, expected_prices_raw, forbidden_prices_norm = _parse_price_spec(brand_facts)
@@ -708,13 +1004,17 @@ def check_ground_truth_facts(
                             "patterns": pats,
                         }
                     )
-    canonical_hits = {spec["id"]: 0 for spec in canonical_specs}
+    canonical_affirmed = {spec["id"]: 0 for spec in canonical_specs}
+    canonical_contradicted = {spec["id"]: 0 for spec in canonical_specs}
 
+    measurable_answers = 0
     for idx, row in enumerate(answers):
         require(isinstance(row, dict), f"answers[{idx}] must be an object")
         prompt = string(row.get("prompt"), f"answers[{idx}].prompt").strip()
         engine = string(row.get("engine", "unknown"), f"answers[{idx}].engine").strip()
         text = str(row.get("answer", ""))
+        if text.strip():
+            measurable_answers += 1
         cited_urls = row.get("cited_urls", [])
         require(isinstance(cited_urls, list), f"answers[{idx}].cited_urls must be a list")
         cited_clean = [str(u) for u in cited_urls if isinstance(u, str) and u.strip()]
@@ -727,12 +1027,16 @@ def check_ground_truth_facts(
                 rule["pattern"],
                 is_regex=rule["is_regex"],
                 negation_aware=rule["negation_aware"],
+                subject_ctx=subject_ctx,
+                rule_kind=str(rule.get("kind") or ""),
+                rule_id=str(rule["id"]),
+                has_benchmark_config=has_benchmark_config,
             )
             url_hit = None
             if rule.get("kind") == "entity_confusion" and rule.get("confused_domain"):
                 cdom = rule["confused_domain"]
                 for u in cited_clean:
-                    if _host_matches(u, [cdom]) or cdom in u.casefold():
+                    if _host_matches(u, [cdom]):
                         url_hit = u
                         break
 
@@ -763,13 +1067,40 @@ def check_ground_truth_facts(
                     }
                 )
 
-        # 2. Check prices against expected / forbidden price patterns.
-        if expected_prices_norm or forbidden_prices_norm:
+        # 2. Check prices against expected / forbidden / open_benchmark price patterns (subject- & negation-aware).
+        if expected_prices_norm or forbidden_prices_norm or benchmark_price_norm:
             seen_bad_prices: set[str] = set()
-            for m in PRICE_RE.finditer(text):
-                norm_p = _norm_price(m.group(0))
-                if not norm_p or norm_p in seen_bad_prices:
+            for m, norm_p in find_target_prices(text, subject_ctx=subject_ctx):
+                if norm_p in seen_bad_prices:
                     continue
+                is_bench = bool(benchmark_price_norm) and _is_benchmark_clause(
+                    text, m.start(), m.end(), subject_ctx, has_benchmark_config=True
+                )
+                if is_bench:
+                    if norm_p != benchmark_price_norm:
+                        seen_bad_prices.add(norm_p)
+                        answers_with_wrong.add(idx)
+                        bname = benchmark_names[0] if benchmark_names else f"{brand_clean} open benchmark"
+                        wrong_claims.append(
+                            {
+                                "index": idx,
+                                "engine": engine,
+                                "prompt": prompt,
+                                "rule_id": "benchmark_price",
+                                "severity": "high",
+                                "matched_text": m.group(0),
+                                "snippet": _extract_snippet(text, m.start(), m.end()),
+                                "expected_truth": f"Open benchmark {bname} is {benchmark_price_raw}.",
+                                "pattern": m.group(0),
+                                "is_regex": False,
+                                "negation_aware": True,
+                                "confused_domain": "",
+                                "cited_urls": cited_clean,
+                                "third_party_cited_urls": third_party,
+                            }
+                        )
+                    continue
+
                 is_forbidden = norm_p in forbidden_prices_norm
                 is_unexpected = bool(expected_prices_norm) and norm_p not in expected_prices_norm
                 if is_forbidden or is_unexpected:
@@ -792,30 +1123,81 @@ def check_ground_truth_facts(
                             "expected_truth": expected_desc,
                             "pattern": m.group(0),
                             "is_regex": False,
-                            "negation_aware": False,
+                            "negation_aware": True,
                             "confused_domain": "",
                             "cited_urls": cited_clean,
                             "third_party_cited_urls": third_party,
                         }
                     )
 
-        # 3. Track canonical fact coverage across answers.
-        text_low = text.casefold()
+        # 3. Track canonical fact coverage across answers (negation-aware: affirmed vs contradicted vs absent).
+        norm_text = _normalize_apostrophes(text)
         for spec in canonical_specs:
-            if any(p.casefold() in text_low for p in spec["patterns"]):
-                canonical_hits[spec["id"]] += 1
+            affirmed = False
+            contradicted_match: tuple[re.Match[str], str] | None = None
+            for pat in spec["patterns"]:
+                norm_pat = _normalize_apostrophes(pat)
+                pat_re = _whole_word_pattern(norm_pat)
+                pat_is_negative = bool(NEGATION_PREFIX_RE.search(norm_pat))
+                for m in pat_re.finditer(norm_text):
+                    if _is_attributed_to_other_subject(norm_text, m.start(), m.end(), subject_ctx):
+                        continue
+                    if pat_is_negative:
+                        prefix_before = _CLAUSE_BOUNDARY_RE.split(norm_text[max(0, m.start() - 60) : m.start()])[-1]
+                        if _DOUBLE_NEG_PREFIX_RE.search(prefix_before):
+                            if contradicted_match is None:
+                                contradicted_match = (m, pat)
+                        else:
+                            affirmed = True
+                            break
+                    else:
+                        if _is_negated_context(norm_text, m.start(), m.end()):
+                            if contradicted_match is None:
+                                contradicted_match = (m, pat)
+                        else:
+                            affirmed = True
+                            break
+                if affirmed:
+                    break
+            if affirmed:
+                canonical_affirmed[spec["id"]] += 1
+            elif contradicted_match is not None:
+                canonical_contradicted[spec["id"]] += 1
+                cm, cpat = contradicted_match
+                answers_with_wrong.add(idx)
+                wrong_claims.append(
+                    {
+                        "index": idx,
+                        "engine": engine,
+                        "prompt": prompt,
+                        "rule_id": f"contradicted_fact_{spec['id']}",
+                        "severity": "high",
+                        "matched_text": cm.group(0),
+                        "snippet": _extract_snippet(text, cm.start(), cm.end()),
+                        "expected_truth": spec["claim"],
+                        "pattern": cpat,
+                        "is_regex": False,
+                        "negation_aware": False,
+                        "confused_domain": "",
+                        "cited_urls": cited_clean,
+                        "third_party_cited_urls": third_party,
+                    }
+                )
 
     total = len(answers)
-    accurate_answers = total - len(answers_with_wrong)
-    fact_accuracy_pct = round(100.0 * accurate_answers / total, 1) if total else 100.0
+    accurate_answers = measurable_answers - len(answers_with_wrong)
+    fact_accuracy_pct = round(100.0 * max(0, accurate_answers) / measurable_answers, 1) if measurable_answers else None
 
     coverage = [
         {
             "id": spec["id"],
             "claim": spec["claim"],
-            "matched_answers": canonical_hits[spec["id"]],
+            "matched_answers": canonical_affirmed[spec["id"]],
+            "affirmed_answers": canonical_affirmed[spec["id"]],
+            "contradicted_answers": canonical_contradicted[spec["id"]],
+            "absent_answers": max(0, total - canonical_affirmed[spec["id"]] - canonical_contradicted[spec["id"]]),
             "total_answers": total,
-            "coverage_pct": round(100.0 * canonical_hits[spec["id"]] / total, 1) if total else 0.0,
+            "coverage_pct": round(100.0 * canonical_affirmed[spec["id"]] / total, 1) if total else 0.0,
         }
         for spec in canonical_specs
     ]
@@ -823,6 +1205,9 @@ def check_ground_truth_facts(
     return {
         "brand": brand_clean,
         "domain": domain,
+        "brand_hosts": list(hosts),
+        "brand_aliases": list(aliases),
+        "competitors": list(raw_competitors),
         "entity_type": str(brand_facts.get("entity_type") or ""),
         "total_answers": total,
         "answers_with_wrong_claims": len(answers_with_wrong),
@@ -907,22 +1292,50 @@ def trace_wrong_claims(
     cited_pages: dict[str, str] | list[dict[str, Any]] | None = None,
     *,
     fetch_live: bool = False,
+    brand: str = "",
     brand_hosts: list[str] | tuple[str, ...] = (),
+    brand_aliases: list[str] | tuple[str, ...] = (),
+    competitors: list[Any] | tuple[Any, ...] = (),
     timeout: float = 15.0,
     max_live_fetches: int = 10,
 ) -> dict[str, Any]:
     """Trace wrong claims back to the cited pages that seeded them (offline-first; optional SSRF-safe live fetch)."""
-    brand_name = ""
+    brand_name = str(brand or "").strip()
     hosts = [str(h).strip().casefold() for h in brand_hosts if str(h).strip()]
+    aliases = [str(a).strip() for a in brand_aliases if str(a).strip()]
+    comp_list = list(competitors)
     if isinstance(wrong_claims, dict):
-        brand_name = str(wrong_claims.get("brand") or "")
+        if not brand_name:
+            brand_name = str(wrong_claims.get("brand") or "").strip()
         dom = str(wrong_claims.get("domain") or "").strip().casefold()
         if dom and dom not in hosts:
             hosts.append(dom)
+        raw_rep_hosts = (
+            wrong_claims.get("brand_hosts")
+            if wrong_claims.get("brand_hosts") is not None
+            else wrong_claims.get("hosts")
+        )
+        for h in _require_list(raw_rep_hosts, "wrong_claims.brand_hosts"):
+            hc = str(h).strip().casefold()
+            if hc and hc not in hosts:
+                hosts.append(hc)
+        for a in _require_list(wrong_claims.get("brand_aliases") or wrong_claims.get("aliases"), "wrong_claims.brand_aliases"):
+            ac = str(a).strip()
+            if ac and ac not in aliases:
+                aliases.append(ac)
+        if not comp_list and wrong_claims.get("competitors"):
+            comp_list = _require_list(wrong_claims.get("competitors"), "wrong_claims.competitors")
         claims_list = wrong_claims.get("wrong_claims", [])
     else:
         claims_list = wrong_claims
     require(isinstance(claims_list, list), "wrong_claims must be a list or check_ground_truth_facts report")
+
+    subject_ctx = _build_subject_context(
+        brand=brand_name,
+        brand_hosts=hosts,
+        brand_aliases=aliases,
+        competitors=comp_list,
+    )
 
     raw_pages = _normalize_cited_pages(cited_pages)
     # Build normalized lookup table so minor trailing-slash differences match cached pages.
@@ -1012,22 +1425,37 @@ def trace_wrong_claims(
             nk = _norm_url_key(u_str)
             page_text = _get_page_text(u_str)
 
-            # Lookalike URL match works even if page content was not fetched.
-            is_lookalike_url = bool(
-                confused_domain and (_host_matches(u_str, [confused_domain]) or confused_domain in u_str.casefold())
-            )
+            # Lookalike URL match uses parsed hostname exclusively (never path substring).
+            is_lookalike_url = bool(confused_domain and _host_matches(u_str, [confused_domain]))
             if page_text is None and not is_lookalike_url:
                 untraced_urls.add(u_str)
                 continue
 
             inspected_urls.add(nk)
             excerpt: str | None = None
+            rule_kind = "entity_confusion" if rule_id.startswith("entity_confusion_") else ""
             if page_text is not None:
                 m = None
                 if pattern:
-                    m = _find_match(page_text, pattern, is_regex=is_regex, negation_aware=neg_aware)
+                    m = _find_match(
+                        page_text,
+                        pattern,
+                        is_regex=is_regex,
+                        negation_aware=neg_aware,
+                        subject_ctx=subject_ctx,
+                        rule_kind=rule_kind,
+                        rule_id=rule_id,
+                    )
                 if m is None and matched_text and matched_text != pattern:
-                    m = _find_match(page_text, matched_text, is_regex=False, negation_aware=neg_aware)
+                    m = _find_match(
+                        page_text,
+                        matched_text,
+                        is_regex=False,
+                        negation_aware=neg_aware,
+                        subject_ctx=subject_ctx,
+                        rule_kind=rule_kind,
+                        rule_id=rule_id,
+                    )
                 if m is not None:
                     excerpt = _extract_snippet(page_text, m.start(), m.end(), radius=100)
             if excerpt is None and is_lookalike_url:
@@ -1090,8 +1518,10 @@ def render_claim_trace_markdown(report: dict[str, Any]) -> str:
         "",
     ]
     if "fact_accuracy_pct" in report:
+        acc_val = report["fact_accuracy_pct"]
+        acc_disp = "n/a" if acc_val is None else f"{acc_val}%"
         lines.append(
-            f"Fact accuracy: **{report['fact_accuracy_pct']}%** "
+            f"Fact accuracy: **{acc_disp}** "
             f"({report.get('answers_with_wrong_claims', 0)}/{report.get('total_answers', 0)} answers with wrong claims)"
         )
     if "total_wrong_claims" in report:
@@ -1175,6 +1605,7 @@ def run(args) -> int:
         fact_report,
         cited_pages,
         fetch_live=bool(args.fetch_live),
+        brand_hosts=fact_report.get("brand_hosts", ()),
         max_live_fetches=int(args.max_live_fetches),
     )
     combined = {**fact_report, **trace_report}

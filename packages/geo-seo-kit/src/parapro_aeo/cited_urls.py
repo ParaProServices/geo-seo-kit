@@ -222,11 +222,27 @@ def _has_noindex_directive(robots_meta: Any, x_robots_tag: Any) -> bool:
     return bool(_NOINDEX_RE.search(combined))
 
 
+def _parse_http_status(raw: Any) -> int | None:
+    """Normalize integer or valid 3-digit HTTP status code string (or '0'); reject booleans and invalid values."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= 599 else None
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned == "0":
+            return 0
+        if re.fullmatch(r"\d{3}", cleaned):
+            num = int(cleaned)
+            return num if 100 <= num <= 599 else None
+    return None
+
+
 def _collect_source_citations(
     source: Any,
     default_engine: str = "",
 ) -> list[tuple[str, str, int]]:
-    """Recursively collect (raw_url, engine, weight) tuples from snapshots, fanout JSON, or raw URL lists."""
+    """Recursively collect (raw_url, engine, weight) tuples with strict precedence to avoid double-counting."""
     out: list[tuple[str, str, int]] = []
     if source is None:
         return out
@@ -243,6 +259,37 @@ def _collect_source_citations(
         return out
 
     engine = str(source.get("engine") or default_engine or "").strip()
+
+    # Priority 1: Authoritative per-run records (raw answers or scored_runs).
+    # Never also traverse aggregate/subset projections (prompt_consensus, drift_findings, correction_targets).
+    if isinstance(source.get("answers"), (list, tuple)):
+        out.extend(_collect_source_citations(source["answers"], default_engine=engine))
+        return out
+    if isinstance(source.get("scored_runs"), (list, tuple)):
+        out.extend(_collect_source_citations(source["scored_runs"], default_engine=engine))
+        return out
+
+    # Priority 2: Native analyze_fanout() report (`funnel.cited_urls` + summary `traces`).
+    # If `traces` already carry raw citations, prefer `traces`; otherwise consume `funnel.cited_urls` once.
+    if isinstance(source.get("funnel"), dict) and isinstance(source["funnel"].get("cited_urls"), (list, tuple)):
+        trace_citations: list[tuple[str, str, int]] = []
+        if isinstance(source.get("traces"), (list, tuple)):
+            trace_citations = _collect_source_citations(source["traces"], default_engine=engine)
+        if trace_citations:
+            return trace_citations
+        funnel_engine = engine
+        if not funnel_engine and isinstance(source.get("summary"), dict):
+            sum_engines = source["summary"].get("engines")
+            if isinstance(sum_engines, (list, tuple)) and len(sum_engines) == 1 and str(sum_engines[0]).strip():
+                funnel_engine = str(sum_engines[0]).strip()
+        out.extend(_collect_source_citations(source["funnel"]["cited_urls"], default_engine=funnel_engine))
+        return out
+
+    # Priority 3: Scored brand-audit report without `scored_runs` (legacy snapshots).
+    if isinstance(source.get("prompt_consensus"), (list, tuple)):
+        pc_cites = _collect_source_citations(source["prompt_consensus"], default_engine=engine)
+        if pc_cites:
+            return pc_cites
 
     # Direct single citation entry: {"url": ..., "engine": ..., "engines": [...], "citation_count": ...}
     direct_url = source.get("url") or source.get("uri")
@@ -275,15 +322,20 @@ def _collect_source_citations(
             for item in val:
                 out.extend(_collect_source_citations(item, default_engine=engine))
 
-    # Nested containers in brand-audit snapshots, fanout JSON, or OpenAI/Gemini/Claude traces
+    # Strict precedence between drift_findings (per-finding detail) and correction_targets (aggregate):
+    # never count both for the same report.
+    has_drift = isinstance(source.get("drift_findings"), (list, tuple)) and len(source["drift_findings"]) > 0
+    if has_drift:
+        out.extend(_collect_source_citations(source["drift_findings"], default_engine=engine))
+    elif isinstance(source.get("correction_targets"), (list, tuple)):
+        out.extend(_collect_source_citations(source["correction_targets"], default_engine=engine))
+
+    # Other nested containers in fanout JSON or OpenAI/Gemini/Claude traces
     for container_key in (
-        "answers",
         "traces",
         "per_trace",
         "results",
         "entries",
-        "drift_findings",
-        "correction_targets",
         "items",
         "annotations",
         "grounding_chunks",
@@ -358,8 +410,8 @@ def _count_redirect_hops(record: dict[str, Any], original_url: str) -> int:
         return sum(
             1
             for item in chain
-            if isinstance(item.get("status", item.get("status_code")), int)
-            and 300 <= int(item.get("status", item.get("status_code"))) < 400
+            if (st := _parse_http_status(item.get("status", item.get("status_code")))) is not None
+            and 300 <= st < 400
         )
     if all(isinstance(item, str) for item in chain):
         if _lookup_key(chain[0]) == _lookup_key(original_url):
@@ -424,27 +476,64 @@ def _normalize_cited_entries(cited_entries: Any) -> list[Report]:
     ]
 
 
-def _index_crawl_pages(crawl_pages: Any) -> dict[str, dict[str, Any]]:
-    index: dict[str, dict[str, Any]] = {}
+def _record_priority_key(rec: dict[str, Any]) -> tuple[int, int, str]:
+    """Deterministic ordering key for colliding crawl records: worst health first, independent of input order."""
+    status_code = _parse_http_status(rec.get("status_code", rec.get("status")))
+    error_msg = str(rec.get("error") or "").strip()
+    url = str(rec.get("url") or "").strip()
+    if error_msg or (
+        status_code is not None
+        and (status_code in DEAD_STATUSES or (400 <= status_code < 600 and status_code not in BLOCKED_STATUSES))
+    ):
+        rank = 0
+    elif status_code in BLOCKED_STATUSES:
+        rank = 1
+    elif (
+        _has_noindex_directive(rec.get("robots_meta"), rec.get("x_robots_tag"))
+        or rec.get("robots_allowed") is False
+        or _count_redirect_hops(rec, url) >= 2
+    ):
+        rank = 2
+    elif status_code is not None:
+        rank = 3
+    else:
+        rank = 4
+    return (rank, status_code if status_code is not None else 999, url)
+
+
+def _index_crawl_pages(crawl_pages: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Build (exact_index, normalized_index) deterministically so reversed input order never changes results."""
+    exact_index: dict[str, dict[str, Any]] = {}
+    norm_index: dict[str, dict[str, Any]] = {}
     if crawl_pages is None:
-        return index
+        return exact_index, norm_index
+
+    def _insert(raw_url: str, item: dict[str, Any]) -> None:
+        exact_key = raw_url.strip()
+        norm_key = _lookup_key(exact_key)
+        cand_key = _record_priority_key(item)
+        if exact_key not in exact_index or cand_key < _record_priority_key(exact_index[exact_key]):
+            exact_index[exact_key] = item
+        if norm_key not in norm_index or cand_key < _record_priority_key(norm_index[norm_key]):
+            norm_index[norm_key] = item
+
     if isinstance(crawl_pages, dict):
         require(len(crawl_pages) <= MAX_CRAWL_PAGES, f"crawl_pages exceeds maximum of {MAX_CRAWL_PAGES} entries")
         for raw_url, rec in crawl_pages.items():
             require(isinstance(rec, dict), f"crawl_pages[{raw_url!r}] must be an object")
             item = dict(rec)
             item.setdefault("url", str(raw_url))
-            key = _lookup_key(str(item["url"]))
-            index[key] = item
-        return index
+            _insert(str(item["url"]), item)
+        return exact_index, norm_index
+
     require(isinstance(crawl_pages, (list, tuple)), "crawl_pages must be a list or dict")
     require(len(crawl_pages) <= MAX_CRAWL_PAGES, f"crawl_pages exceeds maximum of {MAX_CRAWL_PAGES} entries")
     for idx, rec in enumerate(crawl_pages):
         require(isinstance(rec, dict), f"crawl_pages[{idx}] must be an object")
         raw_url = str(rec.get("url") or "").strip()
         require(bool(raw_url), f"crawl_pages[{idx}].url must be non-empty")
-        index[_lookup_key(raw_url)] = dict(rec)
-    return index
+        _insert(raw_url, dict(rec))
+    return exact_index, norm_index
 
 
 def _live_inspect_url(url: str, *, timeout_s: float) -> dict[str, Any]:
@@ -493,7 +582,7 @@ def audit_dead_cited_urls(
         )
 
     entries = _normalize_cited_entries(cited_entries)
-    crawl_index = _index_crawl_pages(crawl_pages)
+    exact_crawl_index, norm_crawl_index = _index_crawl_pages(crawl_pages)
 
     results: list[Report] = []
     flat_findings: list[Report] = []
@@ -508,7 +597,11 @@ def audit_dead_cited_urls(
     for entry in entries:
         url = entry["url"]
         key = _lookup_key(url)
-        page_rec = crawl_index.get(key)
+        exact_matches = [exact_crawl_index[ru] for ru in entry.get("raw_urls", ()) if ru in exact_crawl_index]
+        if exact_matches:
+            page_rec = min(exact_matches, key=_record_priority_key)
+        else:
+            page_rec = norm_crawl_index.get(key)
         checked_via = "crawl_pages"
 
         if page_rec is None:
@@ -548,11 +641,7 @@ def audit_dead_cited_urls(
                 canonical_url = parsed_html["canonical_url"]
 
         status_raw = page_rec.get("status_code", page_rec.get("status"))
-        status_code: int | None
-        if isinstance(status_raw, int) and not isinstance(status_raw, bool):
-            status_code = status_raw
-        else:
-            status_code = None
+        status_code = _parse_http_status(status_raw)
 
         error_msg = str(page_rec.get("error") or "").strip() or None
         robots_allowed = page_rec.get("robots_allowed")
@@ -646,6 +735,9 @@ def audit_dead_cited_urls(
         if url_findings:
             issue_count += 1
             health = "dead" if is_dead else ("blocked" if is_blocked else "issues")
+        elif status_code is None:
+            unchecked_count += 1
+            health = "unchecked"
         else:
             healthy_count += 1
             health = "healthy"
