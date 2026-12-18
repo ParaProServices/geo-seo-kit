@@ -73,7 +73,10 @@ _AFTER_COL_RE = re.compile(r"\b(?:last|current|after|recent|latest|compare)\b", 
 def _pct_delta(before, after):
     if before <= 0:
         return None
-    return round(100.0 * (after - before) / before, 1)
+    try:
+        return round(100.0 * (after - before) / before, 1)
+    except OverflowError as exc:
+        raise ValueError("Metric value out of range for percentage calculation") from exc
 
 
 def _fmt_pct(value, fallback="n/a"):

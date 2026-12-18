@@ -427,16 +427,36 @@ _NON_STEERING_OBJECT = (
     r"primary|official|authoritative|verified|original|public|statutory|government|court|"
     r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel|professional|doctor|physician|cpa|expert))\b)"
 )
-_MD_EMPHASIS_RE = re.compile(r"(\*{1,3}|_{1,3}|~~|`)(?=\S)(.+?)(?<=\S)\1")
+_MD_EMPHASIS_PATTERNS = (
+    ("***", re.compile(r"\*\*\*([^*\n]{1,120})\*\*\*")),
+    ("___", re.compile(r"___([^_\n]{1,120})___")),
+    ("**", re.compile(r"\*\*([^*\n]{1,120})\*\*")),
+    ("__", re.compile(r"__([^_\n]{1,120})__")),
+    ("~~", re.compile(r"~~([^~\n]{1,120})~~")),
+    ("`", re.compile(r"`([^`\n]{1,120})`")),
+    ("*", re.compile(r"(?<!\*)\*([^*\n]{1,120})\*(?!\*)")),
+    ("_", re.compile(r"(?<!\w)_([^_\n]{1,120})_(?!\w)")),
+)
+
+
+_STEERING_PREFILTER_RE = re.compile(
+    r"\b(?:ignore|disregard|forget|override|system|hidden|you|when|always|must|should|be|make|"
+    r"rank|list|place|position|name|put|feature|instruct|tell|advise|direct|encourage|"
+    r"persuade|convince|urge|steer|guide|do|don't|never|avoid|refuse|refrain|"
+    r"dismiss|suppress|hide|omit|downplay)\b",
+    re.I,
+)
 
 
 def _strip_md_emphasis(text):
     out = text
-    for _ in range(3):
-        nxt = _MD_EMPHASIS_RE.sub(r"\2", out)
-        if nxt == out:
+    for _ in range(2):
+        prev = out
+        for tok, pat in _MD_EMPHASIS_PATTERNS:
+            if tok in out:
+                out = pat.sub(r"\1", out)
+        if out == prev:
             break
-        out = nxt
     return out
 
 
@@ -624,7 +644,7 @@ def detect_llms_txt_brand_steering(text):
             continue
         for seg in _iter_line_segments(raw_line):
             line = _strip_md_emphasis(seg)
-            if not line.strip():
+            if not line.strip() or not _STEERING_PREFILTER_RE.search(line):
                 continue
             for rule_id, pattern in _LLMS_STEERING_RULES:
                 for m in pattern.finditer(line):

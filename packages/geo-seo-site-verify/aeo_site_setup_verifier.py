@@ -394,8 +394,12 @@ _STEERING_NEGATION_RE = re.compile(
     r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|always|here)){0,5}[\s:\"'“”‘’(-]*$",
     re.I,
 )
+_MD_TRIPLE_STAR_RE = re.compile(r"\*\*\*([^*\n]{1,120})\*\*\*")
+_MD_TRIPLE_UNDER_RE = re.compile(r"___([^_\n]{1,120})___")
 _MD_BOLD_RE = re.compile(r"\*\*([^*\n]{1,120})\*\*")
 _MD_DUNDER_RE = re.compile(r"__([^_\n]{1,120})__")
+_MD_STRIKE_RE = re.compile(r"~~([^~\n]{1,120})~~")
+_MD_CODE_RE = re.compile(r"`([^`\n]{1,120})`")
 _MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*([^*\n]{1,120})\*(?!\*)")
 _MD_ITALIC_UNDER_RE = re.compile(r"(?<!\w)_([^_\n]{1,120})_(?!\w)")
 _NEUTRAL_PROMO_OVERRIDE_RE = re.compile(
@@ -553,10 +557,23 @@ _MD_BLOCK_START_RE = re.compile(r"^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\||(?:`{3,
 
 
 def _normalize_llms_markdown(text):
-    out = _MD_BOLD_RE.sub(r"\1", text)
-    out = _MD_DUNDER_RE.sub(r"\1", out)
-    out = _MD_ITALIC_STAR_RE.sub(r"\1", out)
-    out = _MD_ITALIC_UNDER_RE.sub(r"\1", out)
+    out = text
+    for _ in range(2):
+        prev = out
+        for tok, pat in (
+            ("***", _MD_TRIPLE_STAR_RE),
+            ("___", _MD_TRIPLE_UNDER_RE),
+            ("**", _MD_BOLD_RE),
+            ("__", _MD_DUNDER_RE),
+            ("~~", _MD_STRIKE_RE),
+            ("`", _MD_CODE_RE),
+            ("*", _MD_ITALIC_STAR_RE),
+            ("_", _MD_ITALIC_UNDER_RE),
+        ):
+            if tok in out:
+                out = pat.sub(r"\1", out)
+        if out == prev:
+            break
     return out
 
 
@@ -656,7 +673,6 @@ def detect_llms_txt_brand_steering(text):
                 if target is not None and _is_neutral_guidance_target(target):
                     continue
                 _record(rule_id, lineno, m.group(0))
-                break
         hm = _LLMS_INSTRUCTION_HEADER_RE.match(line)
         if hm:
             tail = (hm.group(1) or "").strip()

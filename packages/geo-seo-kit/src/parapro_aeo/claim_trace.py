@@ -100,9 +100,9 @@ _BUILTIN_NO_LEGAL_ADVICE_PAT = (
 )
 _BUILTIN_NO_PRIVILEGE_PAT = r"\battorney[- ]client\s+privilege\b"
 _BUILTIN_OK_ORA_PAT = (
-    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|doc|corrections)\s+){0,2}"
-    r"(?:foia|freedom\s+of\s+information\s+act)\b"
-    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:requests?\s+)?(?:in|for|under)\s+oklahoma\b"
+    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|doc|corrections|records?)\s+){0,2}"
+    r"(?:foia(?:[- ]public)?|freedom\s+of\s+information\s+act)\b"
+    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:requests?\s+)?(?:for|in|under)\s+oklahoma\b"
 )
 _BUILTIN_TREATMENT_PAT = (
     r"\b(?:checks?|verifies?|tracks?|analyzes?|performs?|provides?|includes?)\s+"
@@ -221,8 +221,11 @@ def strip_html_text(content: str) -> str:
     if "<" not in raw or ">" not in raw:
         return " ".join(raw.split())
     parser = _TextExtractor()
-    parser.feed(raw)
-    parser.close()
+    try:
+        parser.feed(raw)
+        parser.close()
+    except (AssertionError, RecursionError, ValueError) as exc:
+        raise ValueError("Malformed or excessively nested markup") from exc
     return parser.text()
 
 

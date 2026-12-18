@@ -202,8 +202,11 @@ class _JsonLdScriptParser(HTMLParser):
 
 def extract_dates_from_html(html: str) -> dict[str, Any]:
     parser = _JsonLdScriptParser()
-    parser.feed(html)
-    parser.close()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (AssertionError, RecursionError, ValueError) as exc:
+        raise ValueError("Malformed or excessively nested markup") from exc
     published: list[str] = []
     modified: list[str] = []
     pairs: list[dict[str, list[str]]] = []
@@ -267,7 +270,10 @@ def audit_freshness_integrity(
         "mismatch_threshold_days must be a non-negative integer",
     )
     today_utc = _resolve_reference_date(reference_date)
-    future_cutoff = today_utc + timedelta(days=1)
+    try:
+        future_cutoff = today_utc + timedelta(days=1)
+    except OverflowError as exc:
+        raise ValueError("reference_date is out of supported range") from exc
 
     sm_entries: list[dict[str, str]] = []
     sitemap_kind: str | None = None

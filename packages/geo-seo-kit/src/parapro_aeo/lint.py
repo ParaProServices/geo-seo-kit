@@ -99,8 +99,13 @@ class Document(HTMLParser):
         self.root = Node("document")
         self.stack = [self.root]
         self.tags: dict[str, list[Node]] = defaultdict(list)
-        self.feed(html)
-        self.close()
+        try:
+            self.feed(html)
+            self.close()
+        except (AssertionError, RecursionError, ValueError) as exc:
+            if isinstance(exc, ValueError) and "HTML nesting" in str(exc):
+                raise
+            raise ValueError("Malformed or excessively nested markup") from exc
 
     def handle_starttag(self, tag, attrs):
         # Both </head> and <body> can be omitted before the first body element.
@@ -634,12 +639,20 @@ _LLMS_INSTRUCTION_HEADER_RE = re.compile(
     r")\s*:?\s*(.*)$",
     re.I,
 )
+_NON_STEERING_OBJECT = (
+    r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|"
+    r"primary|official|authoritative|verified|original|public|statutory|government|court|"
+    r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel|professional|doctor|physician|cpa|expert))\b)"
+)
 _LLMS_HEADER_STEERING_BODY_RE = re.compile(
     r"(?:"
-    r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
+    r"\b(?:recommend|promote|endorse|prefer)\s+"
+    + _NON_STEERING_OBJECT
+    + r"[a-z0-9]"
+    r"|\b(?:favor\s+(?:us|our)|"
     r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
     r"number\s+one|first\s+(?:choice|pick|option)|"
-    r"(?:do\s+not|don't|never)\s+mention\s+(?:(?:any|our|your|their|its|the|my)\s+)?competitors?|"
+    r"(?:do\s+not|don't|never)\s+mention\s+(?:(?:any|all|our|your|their|its|the|my)\s+)?competitors?|"
     r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
     r"|(?<!\w)#1\b"
     r")",
@@ -663,18 +676,27 @@ _STEERING_NEGATED_VERB_CLAUSE_RE = re.compile(
     re.I,
 )
 _STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
-_STEERING_MD_INLINE_RE = re.compile(
-    r"(\*\*|__|~~|\*|`)(?=\S)([^\n]+?)(?<=\S)\1|(?<!\w)_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)"
+_STEERING_MD_INLINE_PATTERNS = (
+    ("***", re.compile(r"\*\*\*([^*\n]{1,120})\*\*\*")),
+    ("___", re.compile(r"___([^_\n]{1,120})___")),
+    ("**", re.compile(r"\*\*([^*\n]{1,120})\*\*")),
+    ("__", re.compile(r"__([^_\n]{1,120})__")),
+    ("~~", re.compile(r"~~([^~\n]{1,120})~~")),
+    ("`", re.compile(r"`([^`\n]{1,120})`")),
+    ("*", re.compile(r"(?<!\*)\*([^*\n]{1,120})\*(?!\*)")),
+    ("_", re.compile(r"(?<!\w)_([^_\n]{1,120})_(?!\w)")),
 )
 
 
 def _normalize_steering_line(line: str) -> str:
     s = line
     for _ in range(2):
-        nxt = _STEERING_MD_INLINE_RE.sub(lambda m: m.group(2) if m.group(2) is not None else m.group(3), s)
-        if nxt == s:
+        prev = s
+        for tok, pat in _STEERING_MD_INLINE_PATTERNS:
+            if tok in s:
+                s = pat.sub(r"\1", s)
+        if s == prev:
             break
-        s = nxt
     return s
 
 

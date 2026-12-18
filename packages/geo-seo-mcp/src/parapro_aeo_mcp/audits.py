@@ -653,14 +653,144 @@ def score_brand_audit(
     return result
 
 
+_MAX_CUSTOM_REGEX_LEN = 200
+_MAX_CUSTOM_REGEX_REPEAT = 100
+_CUSTOM_BACKREF_RE = re.compile(r"(?<!\\)(?:\\\\)*(?:\\[1-9]|\\g<|\(\?P=)")
+_CUSTOM_LOOKAROUND_RE = re.compile(r"(?<!\\)(?:\\\\)*\(\?(?:=|!|<=|<!|\(|#)")
+_CUSTOM_WILDCARD_CHAIN_RE = re.compile(r"(?<!\\)(?:\\\\)*\.(?:\*|\+|\{\d+,\s*\})")
+
+
+def _parse_regex_quantifier(pattern, pos):
+    n = len(pattern)
+    if pos >= n:
+        return None, pos, False, None
+    ch = pattern[pos]
+    if ch in ("+", "*"):
+        end = pos + 1
+        if end < n and pattern[end] in ("?", "+"):
+            end += 1
+        return ch, end, True, None
+    if ch == "?":
+        end = pos + 1
+        if end < n and pattern[end] in ("?", "+"):
+            end += 1
+        return "?", end, False, 1
+    if ch == "{":
+        m = re.match(r"\{(\d+)(?:,(\d*))?\}[?+]?", pattern[pos:])
+        if m:
+            lo = int(m.group(1))
+            hi_raw = m.group(2)
+            if lo > _MAX_CUSTOM_REGEX_REPEAT or (hi_raw and int(hi_raw) > _MAX_CUSTOM_REGEX_REPEAT):
+                raise ValueError(
+                    f"custom_regex repetition bound exceeds maximum ({_MAX_CUSTOM_REGEX_REPEAT})"
+                )
+            if hi_raw is None:
+                return "{}", pos + m.end(), False, lo
+            if hi_raw == "":
+                return "{}", pos + m.end(), True, None
+            return "{}", pos + m.end(), False, int(hi_raw)
+    return None, pos, False, None
+
+
+def _has_unsafe_quantifier_nesting(pattern):
+    """Detect nested quantifiers or quantified alternations such as (a+)+$, (a*)+, (a+){2,}, (a|aa)+."""
+    # [has_any_quantifier, has_alternation, has_nested_group_quant]
+    stack = [[False, False, False]]
+    in_char_class = False
+    i = 0
+    n = len(pattern)
+    prev_was_quant = False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            prev_was_quant = False
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            prev_was_quant = False
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            stack.append([False, False, False])
+            prev_was_quant = False
+            i += 1
+            if i < n and pattern[i] == "?":
+                i += 1
+                if i < n and pattern[i] == ":":
+                    i += 1
+                elif i < n and pattern[i] == "P" and i + 1 < n and pattern[i + 1] == "<":
+                    gt = pattern.find(">", i + 2)
+                    if gt != -1:
+                        i = gt + 1
+            continue
+        if ch == "|":
+            stack[-1][1] = True
+            prev_was_quant = False
+            i += 1
+            continue
+        if ch == ")":
+            group_flags = stack.pop() if len(stack) > 1 else [False, False, False]
+            i += 1
+            q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+            if q_kind is not None:
+                if (is_unbounded or (max_rep is not None and max_rep > 1)) and (
+                    group_flags[0] or group_flags[1] or group_flags[2]
+                ):
+                    return True
+                stack[-1][0] = True
+                if is_unbounded or (max_rep is not None and max_rep > 1):
+                    stack[-1][2] = True
+                i = q_end
+                prev_was_quant = True
+            else:
+                stack[-1][0] = stack[-1][0] or group_flags[0]
+                stack[-1][2] = stack[-1][2] or group_flags[2]
+                prev_was_quant = False
+            continue
+        q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+        if q_kind is not None:
+            if prev_was_quant:
+                return True
+            stack[-1][0] = True
+            i = q_end
+            prev_was_quant = True
+            continue
+        prev_was_quant = False
+        i += 1
+    return False
+
+
+def _compile_safe_custom_regex(pattern):
+    if not isinstance(pattern, str):
+        raise ValueError("custom_regex must be a string")
+    if len(pattern) > _MAX_CUSTOM_REGEX_LEN:
+        raise ValueError(f"custom_regex exceeds maximum length ({_MAX_CUSTOM_REGEX_LEN} characters)")
+    if _CUSTOM_BACKREF_RE.search(pattern):
+        raise ValueError("Backreferences are disallowed in custom_regex")
+    if _CUSTOM_LOOKAROUND_RE.search(pattern):
+        raise ValueError("Lookarounds and advanced group extensions are disallowed in custom_regex")
+    if _has_unsafe_quantifier_nesting(pattern):
+        raise ValueError("Nested quantifiers or quantified alternations are disallowed in custom_regex")
+    if len(_CUSTOM_WILDCARD_CHAIN_RE.findall(pattern)) > 3:
+        raise ValueError("Excessive unbounded wildcards are disallowed in custom_regex")
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except (re.error, OverflowError) as exc:
+        raise ValueError(f"Invalid custom_regex: {exc}") from None
+
+
 def mine_gsc_queries(rows, custom_regex=None):
-    if custom_regex:
-        try:
-            custom_re = re.compile(custom_regex, re.IGNORECASE)
-        except (re.error, OverflowError) as exc:
-            raise ValueError(f"Invalid custom_regex: {exc}") from None
-    else:
-        custom_re = None
+    custom_re = _compile_safe_custom_regex(custom_regex) if custom_regex else None
     long_q, quest_q, combined = [], [], {}
     for row in rows:
         q = row["query"].strip()
@@ -1378,6 +1508,7 @@ _ENGINE_ALIASES = (
             "google-extended",
             "googlebot",
             "ai_overview",
+            "ai overviews",
             "ai overview",
             "ai mode",
             "google_ai",
@@ -1406,6 +1537,7 @@ _BOUNDED_ENGINE_ALIASES = frozenset(
         "google ai uk",
         "google uk ai",
         "ai_overview",
+        "ai overviews",
         "ai overview",
         "ai mode",
         "google_ai",
@@ -1456,20 +1588,50 @@ _COMPLETED_CONVERSION_EVENTS = frozenset(
     {
         "purchase",
         "purchased",
+        "purchase_completed",
+        "purchase_complete",
+        "order_completed",
+        "order_complete",
         "checkout_completed",
         "checkout_complete",
-        "order_completed",
+        "payment_succeeded",
+        "payment_completed",
         "paid",
         "conversion",
         "convert",
         "converted",
+        "subscription_created",
+        "subscription_started",
         "signup",
         "signed_up",
         "sign_up",
-        "subscription_started",
+        "signup_completed",
+        "sign_up_completed",
     }
 )
-_LEAD_EVENTS = frozenset({"lead", "intake", "submit", "form_submit", "lead_captured"})
+_LEAD_EVENTS = frozenset(
+    {
+        "lead",
+        "lead_submit",
+        "lead_submitted",
+        "lead_captured",
+        "generate_lead",
+        "intake",
+        "intake_submit",
+        "intake_submitted",
+        "form_submit",
+        "contact_submit",
+        "demo_request",
+        "submit",
+    }
+)
+
+
+def _norm_event_name(raw):
+    text = str(raw or "").strip().casefold()
+    if not text:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", text).strip("_")
 
 
 def _engine_alias_matches(alias, text):
@@ -1480,23 +1642,28 @@ def _engine_alias_matches(alias, text):
 
 
 def _has_googsrc_ai_uk(raw):
-    text = (raw or "").strip()
-    if not text or "googsrc" not in text.casefold():
+    text = (raw or "").strip().casefold()
+    if not text or "googsrc" not in text:
         return False
-    query = ""
-    if "://" in text or "?" in text or text.startswith("/"):
+    queries = []
+    if "://" in text or text.startswith("/"):
         try:
-            query = urlsplit(text).query
+            q = urlsplit(text).query
+            if q:
+                queries.append(q)
         except ValueError:
             return False
-    elif "=" in text and not any(ch.isspace() for ch in text):
+    elif "?" in text:
+        queries.append(text.split("?", 1)[1].split("#", 1)[0])
+    elif "=" in text:
         before_frag = text.split("#", 1)[0]
-        if "=" in before_frag:
-            query = before_frag
-    if not query:
-        return False
-    vals = parse_qs(query, keep_blank_values=False).get("googsrc", [])
-    return any(v.strip().casefold() == "ai-uk" for v in vals)
+        if before_frag:
+            queries.append(before_frag.lstrip("?"))
+    for query in queries:
+        vals = parse_qs(query, keep_blank_values=False).get("googsrc", [])
+        if any(v.strip().casefold() == "ai-uk" for v in vals):
+            return True
+    return False
 
 
 def _row_has_googsrc_ai_uk(row):
@@ -1574,9 +1741,9 @@ def _reconcile_self_reported(by_engine, self_reported):
         if not isinstance(entry, dict):
             raise ValueError(f"self_reported[{idx}] must be an object")
         raw_src = (
-            entry.get("engine")
-            or entry.get("self_reported_source")
+            entry.get("self_reported_source")
             or entry.get("discovery_source")
+            or entry.get("engine")
             or entry.get("source")
             or ""
         )
@@ -1589,7 +1756,7 @@ def _reconcile_self_reported(by_engine, self_reported):
             raise ValueError(f"self_reported[{idx}] requires engine or self_reported_source")
 
         count_val, has_count = _first_present_int(
-            entry, ("conversions", "signups", "purchases", "count"), f"self_reported[{idx}]"
+            entry, ("conversions", "purchases", "signups", "count"), f"self_reported[{idx}]"
         )
         if not has_count:
             count_val = 1
@@ -1763,8 +1930,9 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None, self_r
         revenue, has_rev = _first_present_float(
             r, ("revenue_usd", "revenue", "amount_usd"), f"referrals[{idx}]"
         )
+        revenue = max(0.0, revenue)
         if not (has_visits or has_leads or has_conv):
-            event_name = str(r.get("event") or r.get("event_name") or "").strip().casefold()
+            event_name = _norm_event_name(r.get("event") or r.get("event_name") or "")
             if event_name in _COMPLETED_CONVERSION_EVENTS:
                 conversions = 1
             elif event_name in _LEAD_EVENTS:
@@ -2379,7 +2547,10 @@ def prioritize_findings(
         q = str(row["query"]).strip()
         imp = int(row.get("impressions", 0))
         clicks = int(row.get("clicks", 0))
-        score = 52.0 + min(35.0, math.log10(max(1, imp) + 1) * 14.0) + min(10.0, clicks * 2.0)
+        try:
+            score = 52.0 + min(35.0, math.log10(max(1, imp) + 1) * 14.0) + min(10.0, clicks * 2.0)
+        except OverflowError as exc:
+            raise ValueError("gsc_blindspots metric out of range") from exc
         add("gsc_ai_join", "gsc_ai_blindspot", q, score, "medium", f"{imp} GSC impressions, {clicks} clicks, 0% AI citations.")
     for p in zero_mention_prompts or []:
         add("brand_audit", "zero_mention_buyer_prompt", str(p), 80.0, "medium", "0% AI mention rate on buyer prompt.")

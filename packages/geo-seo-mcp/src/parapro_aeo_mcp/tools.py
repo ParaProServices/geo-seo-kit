@@ -249,8 +249,8 @@ TOOLS = {
                         obj(
                             {
                                 "query": string(500),
-                                "clicks": {"type": "integer", "minimum": 0},
-                                "impressions": {"type": "integer", "minimum": 0},
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                                 "position": {"type": "number", "minimum": 0},
                             },
                             "query",
@@ -259,7 +259,7 @@ TOOLS = {
                     ),
                     "minItems": 1,
                 },
-                "custom_regex": string(256),
+                "custom_regex": string(200),
             },
             "rows",
         ),
@@ -477,8 +477,8 @@ TOOLS = {
                         obj(
                             {
                                 "query": string(500),
-                                "impressions": {"type": "integer", "minimum": 0},
-                                "clicks": {"type": "integer", "minimum": 0},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                             },
                             "query",
                         ),
@@ -613,10 +613,10 @@ TOOLS = {
                             obj(
                                 {
                                     "url": string(2048),
-                                    "clicks_before": {"type": "integer", "minimum": 0},
-                                    "clicks_after": {"type": "integer", "minimum": 0},
-                                    "impressions_before": {"type": "integer", "minimum": 0},
-                                    "impressions_after": {"type": "integer", "minimum": 0},
+                                    "clicks_before": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "clicks_after": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "impressions_before": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "impressions_after": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                                     "position_before": {"type": "number", "minimum": 0},
                                     "position_after": {"type": "number", "minimum": 0},
                                 },

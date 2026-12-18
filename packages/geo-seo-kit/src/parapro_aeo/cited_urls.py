@@ -165,8 +165,11 @@ class _HeadSignalsParser(HTMLParser):
 
 def _extract_html_signals(html: str, base_url: str) -> dict[str, Any]:
     parser = _HeadSignalsParser()
-    parser.feed(html)
-    parser.close()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (AssertionError, RecursionError, ValueError) as exc:
+        raise ValueError("Malformed or excessively nested markup") from exc
     effective_base = network.resolve(base_url, parser.base_href) if parser.base_href else base_url
     canonical_url = ""
     if parser.canonicals:

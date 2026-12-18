@@ -186,14 +186,18 @@ def _normalize_host(raw: str) -> str:
     s = raw.strip().lower()
     if not s:
         return ""
-    if "://" not in s and "/" not in s and " " not in s and not s.startswith("[") and s.count(":") <= 1:
-        host = s.split(":", 1)[0]
-    else:
+    if "://" in s or "/" in s or " " in s or s.startswith("["):
         try:
             sp = urlsplit(s if "://" in s else f"https://{s}")
             host = (sp.hostname or "").lower()
         except ValueError:
-            host = ""
+            return ""
+    elif s.count(":") > 1:
+        host = s
+    elif ":" in s:
+        host = s.split(":", 1)[0]
+    else:
+        host = s
     if host.startswith("www."):
         host = host[4:]
     return host.rstrip(".")
@@ -419,7 +423,12 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                         indices = sup.get("grounding_chunk_indices")
                     if isinstance(indices, list):
                         for ci in indices:
-                            if isinstance(ci, int) and 0 <= ci < len(chunk_urls) and chunk_urls[ci]:
+                            if (
+                                isinstance(ci, int)
+                                and not isinstance(ci, bool)
+                                and 0 <= ci < len(chunk_urls)
+                                and chunk_urls[ci]
+                            ):
                                 cited_urls.append(chunk_urls[ci])
 
     # 3. Claude Web Search trace

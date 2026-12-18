@@ -95,6 +95,7 @@ REVENUE_FIELDS: tuple[str, ...] = ("revenue_usd", "revenue", "amount_usd")
 COMPLETED_CONVERSION_EVENTS: frozenset[str] = frozenset(
     {
         "purchase",
+        "purchased",
         "purchase_completed",
         "purchase_complete",
         "order_completed",
@@ -110,6 +111,7 @@ COMPLETED_CONVERSION_EVENTS: frozenset[str] = frozenset(
         "subscription_created",
         "subscription_started",
         "signup",
+        "signed_up",
         "sign_up",
         "signup_completed",
         "sign_up_completed",
@@ -120,6 +122,7 @@ LEAD_EVENTS: frozenset[str] = frozenset(
         "lead",
         "lead_submit",
         "lead_submitted",
+        "lead_captured",
         "generate_lead",
         "intake",
         "intake_submit",

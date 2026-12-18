@@ -188,8 +188,11 @@ def selected_table(source, body):
 def digest(source, body):
     if source["scope"] == "main":
         parser = MainContent()
-        parser.feed(body.decode("utf-8-sig"))
-        parser.close()
+        try:
+            parser.feed(body.decode("utf-8-sig"))
+            parser.close()
+        except (AssertionError, RecursionError, ValueError) as exc:
+            raise ValueError("Malformed or excessively nested markup") from exc
         visible = " ".join(text for kind, text in parser.parts if kind == "text")
         if not parser.finished or source["marker"] not in visible:
             raise ValueError("incomplete or unexpected page")

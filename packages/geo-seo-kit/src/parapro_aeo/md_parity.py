@@ -59,6 +59,7 @@ def extract_html_structure(html: str, base_url: str = "") -> dict[str, Any]:
 
     effective_base = resolve(base_url, doc.first("base", "href")) or base_url
     html_alt_md_links: list[str] = []
+    html_alt_md_raw_hrefs: list[str] = []
     html_canonicals: list[str] = []
     for node in doc.tags["link"]:
         rels = set(node.attrs.get("rel", "").lower().split())
@@ -73,11 +74,13 @@ def extract_html_structure(html: str, base_url: str = "") -> dict[str, Any]:
         link_type = node.attrs.get("type", "").split(";", 1)[0].strip().lower()
         if "alternate" in rels and link_type == "text/markdown":
             html_alt_md_links.append(target)
+            html_alt_md_raw_hrefs.append(href)
 
     return {
         "headings": headings,
         "words": word_count,
         "html_alt_md_links": html_alt_md_links,
+        "html_alt_md_raw_hrefs": html_alt_md_raw_hrefs,
         "html_canonicals": html_canonicals,
     }
 
@@ -214,7 +217,10 @@ def _parse_rfc8288_links(link_values: list[str], base_url: str = "") -> list[dic
                 pname = pm.group(1).strip().lower()
                 pval = (pm.group(2) if pm.group(2) is not None else pm.group(3) or "").strip()
                 params[pname] = pval
-            resolved = urljoin(base_url, href) if base_url else href
+            try:
+                resolved = urljoin(base_url, href) if base_url else href
+            except ValueError:
+                resolved = href
             try:
                 if resolved.startswith(("http://", "https://")):
                     resolved = normalized(resolved)
@@ -273,24 +279,50 @@ def _format_host_port(sp) -> str:
     return host
 
 
+def _validate_raw_http_ref(raw: str):
+    raw_sp = urlsplit(raw)
+    scheme = raw_sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+        _ = raw_sp.port
+    elif raw.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+        raise ValueError("Invalid scheme-relative URL")
+    return raw_sp
+
+
 def _norm_compare_url(url: str, base_url: str = "") -> str:
     raw = str(url or "").strip()
     if not raw:
         return ""
-    if base_url and not urlsplit(raw).scheme:
+    raw_sp = _validate_raw_http_ref(raw)
+    if base_url and not raw_sp.scheme:
+        _validate_raw_http_ref(str(base_url).strip())
         raw = urljoin(base_url, raw)
     try:
         u = normalized(raw)
     except ValueError:
         u = raw
     sp = urlsplit(u)
+    scheme = sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not sp.hostname or any(ch.isspace() for ch in sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+        _ = sp.port
     path = sp.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
     query = f"?{sp.query}" if sp.query else ""
-    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+    if scheme not in ("http", "https") or not sp.hostname:
         return f"{path}{query}"
-    return f"{sp.scheme.lower()}://{_format_host_port(sp)}{path}{query}"
+    return f"{scheme}://{_format_host_port(sp)}{path}{query}"
+
+
+def _try_norm_compare_url(url: str, base_url: str = "") -> str | None:
+    try:
+        return _norm_compare_url(url, base_url=base_url)
+    except ValueError:
+        return None
 
 
 def _headings_match(h_norm: str, candidates: list[str]) -> bool:
@@ -502,8 +534,55 @@ def audit_md_parity(
         )
 
     # 4. RFC 8288 Link (rel="alternate" on HTML, rel="canonical" on MD)
-    html_http_links = _parse_rfc8288_links(h_hdrs.get("link", []), base_url=url)
-    md_http_links = _parse_rfc8288_links(m_hdrs.get("link", []), base_url=md_url or url)
+    expected_norm = _try_norm_compare_url(url) if url else None
+    if url and expected_norm is None:
+        add_finding(
+            "md_invalid_canonical_url",
+            "high",
+            f"Supplied canonical URL `{url}` is malformed.",
+            "Provide a valid absolute HTTP(S) canonical URL.",
+            target_url,
+        )
+    valid_base = url if expected_norm is not None else ""
+    md_base_candidate = md_url or valid_base
+    md_valid_base = (
+        md_base_candidate
+        if (md_base_candidate and _try_norm_compare_url(md_base_candidate) is not None)
+        else ""
+    )
+
+    html_http_links = _parse_rfc8288_links(h_hdrs.get("link", []), base_url=valid_base)
+    md_http_links = _parse_rfc8288_links(m_hdrs.get("link", []), base_url=md_valid_base)
+
+    for raw_alt in html_struct.get("html_alt_md_raw_hrefs", []):
+        if _try_norm_compare_url(raw_alt, base_url=valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed Markdown alternate link `{raw_alt}`.",
+                "Fix malformed href syntax on alternate link.",
+                target_url,
+            )
+    for lk in html_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_compare_url(raw_lk, base_url=valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed HTTP Link header URL `{raw_lk}`.",
+                "Fix malformed URL syntax in Link header.",
+                target_url,
+            )
+    for lk in md_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_compare_url(raw_lk, base_url=md_valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed HTTP Link header URL `{raw_lk}`.",
+                "Fix malformed URL syntax in Link header.",
+                md_target_url,
+            )
 
     http_alt_md = [
         lk["href"]
@@ -533,9 +612,8 @@ def audit_md_parity(
     elif html_tag_alt_md:
         has_alternate_link = True
 
-    md_canonical_links = [
-        lk["href"] for lk in md_http_links if "canonical" in lk["rel"].split()
-    ]
+    md_canon_entries = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canonical_links = [lk["href"] for lk in md_canon_entries]
     has_canonical_link: bool | None = None
     canonical_matches_url: bool | None = None
     if m_hdrs:
@@ -548,10 +626,11 @@ def audit_md_parity(
                 "Emit `Link: <https://your-site/page>; rel=\"canonical\"` on Markdown responses.",
                 md_target_url,
             )
-        elif url:
-            expected_norm = _norm_compare_url(url)
+        elif expected_norm is not None:
             canonical_matches_url = any(
-                _norm_compare_url(c, base_url=md_url or url) == expected_norm for c in md_canonical_links
+                (cn := _try_norm_compare_url(lk.get("raw_href", lk["href"]), base_url=md_valid_base)) is not None
+                and cn == expected_norm
+                for lk in md_canon_entries
             )
             if not canonical_matches_url:
                 add_finding(

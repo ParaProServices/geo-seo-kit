@@ -188,8 +188,11 @@ def parse(text, kind=""):
         text,
     ):
         p = Surface()
-        p.feed(text)
-        p.close()
+        try:
+            p.feed(text)
+            p.close()
+        except (AssertionError, RecursionError, ValueError) as exc:
+            raise ValueError("Malformed or excessively nested markup") from exc
         p.flush()
         if p.ld is not None:
             raise ValueError("Unclosed JSON-LD script")

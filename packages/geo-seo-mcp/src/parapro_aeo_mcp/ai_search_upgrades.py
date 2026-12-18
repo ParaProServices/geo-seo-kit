@@ -663,9 +663,9 @@ _BUILTIN_NO_LEGAL_ADVICE_PAT = (
 )
 _BUILTIN_NO_PRIVILEGE_PAT = r"\battorney[- ]client\s+privilege\b"
 _BUILTIN_OK_ORA_PAT = (
-    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|records?)\s+){0,2}"
+    r"\b(?:oklahoma(?:'s)?|ok)\s+(?:(?:state|public|court|doc|corrections|records?)\s+){0,2}"
     r"(?:foia(?:[- ]public)?|freedom\s+of\s+information\s+act)\b"
-    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:for|in|under)\s+oklahoma\b"
+    r"|\b(?:foia|freedom\s+of\s+information\s+act)\s+(?:requests?\s+)?(?:for|in|under)\s+oklahoma\b"
 )
 _BUILTIN_TREATMENT_PAT = (
     r"\b(?:checks?|verifies?|tracks?|analyzes?|performs?|provides?|includes?)\s+"
@@ -775,13 +775,20 @@ class _ClaimTextExtractor(HTMLParser):
         return " ".join(html.unescape("".join(self._parts)).split())
 
 
+def _feed_html(parser: HTMLParser, html_text: str) -> None:
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except (AssertionError, RecursionError, ValueError) as exc:
+        raise ValueError("Malformed or excessively nested markup") from exc
+
+
 def _strip_html_text(content: str) -> str:
     raw = str(content or "")
     if "<" not in raw or ">" not in raw:
         return " ".join(raw.split())
     parser = _ClaimTextExtractor()
-    parser.feed(raw)
-    parser.close()
+    _feed_html(parser, raw)
     return parser.text()
 
 
@@ -2287,8 +2294,7 @@ def _safe_urljoin(base_url: str, href: str) -> str:
 
 def _extract_head_signals(html_text: str, base_url: str) -> dict[str, Any]:
     parser = _HeadSignalsParser()
-    parser.feed(html_text)
-    parser.close()
+    _feed_html(parser, html_text)
     effective_base = _safe_urljoin(base_url, parser.base_href) if parser.base_href else base_url
     canonical_url = ""
     if parser.canonicals:
@@ -3183,8 +3189,7 @@ class _ProfileHtmlParser(HTMLParser):
 
 def _extract_profile_html(html_text: str) -> dict[str, Any]:
     parser = _ProfileHtmlParser()
-    parser.feed(html_text)
-    parser.close()
+    _feed_html(parser, html_text)
     return {
         "title": parser.title,
         "description": parser.description,

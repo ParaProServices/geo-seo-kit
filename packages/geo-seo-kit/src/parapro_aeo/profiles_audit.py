@@ -200,8 +200,11 @@ class _ProfileHtmlParser(HTMLParser):
 
 def _extract_profile_html(html: str) -> dict[str, Any]:
     parser = _ProfileHtmlParser()
-    parser.feed(html)
-    parser.close()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (AssertionError, RecursionError, ValueError) as exc:
+        raise ValueError("Malformed or excessively nested markup") from exc
     return {
         "title": parser.title,
         "description": parser.description,

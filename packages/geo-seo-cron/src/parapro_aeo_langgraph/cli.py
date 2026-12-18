@@ -2,10 +2,11 @@
 
 import argparse
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -24,6 +25,32 @@ from .state import (
 WEEK_FILE_RE = re.compile(r"^([0-9]{4}-W[0-9]{2})(\.partial)?\.json$")
 MAX_BYTES = 8 * 1024 * 1024
 _usd_to_micros_floor = usd_to_micros_floor
+
+
+def _is_linked(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc) and is_junc():
+        return True
+    os_is_junc = getattr(os.path, "isjunction", None)
+    if callable(os_is_junc) and os_is_junc(path):
+        return True
+    try:
+        st = os.lstat(path)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _parse_decimal_arg(raw: str) -> Decimal:
+    try:
+        return Decimal(raw)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"invalid decimal value: {raw!r}") from exc
 
 
 def _reject_network_path(path: Path) -> None:
@@ -212,9 +239,11 @@ def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_content
         raise ValueError(
             f"{json_path.name}: serialized snapshot exceeds maximum size ({MAX_BYTES} bytes)"
         )
+    if _is_linked(md_path.parent):
+        raise ValueError(f"refusing to write into linked directory {md_path.parent}")
     for target in (md_path, json_path):
-        if target.is_symlink():
-            raise ValueError(f"refusing to overwrite symlink {target}")
+        if _is_linked(target):
+            raise ValueError(f"refusing to overwrite linked path {target}")
     md_stage = _stage(md_path.parent, md_contents)
     json_stage: Path | None = None
     md_backup: Path | None = None
@@ -367,8 +396,8 @@ def execute(
             return 3
         return 5 if result["regressions"] else 0
 
-    if out_dir.is_symlink():
-        raise ValueError(f"refusing to use symlink output directory {out_dir}")
+    if _is_linked(out_dir):
+        raise ValueError(f"refusing to use linked output directory {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     with _dir_lock(out_dir):
         baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
@@ -415,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--max-budget-usd",
-        type=Decimal,
+        type=_parse_decimal_arg,
         default=None,
         help="optional invocation-time USD spend cap (fail-closed ceiling)",
     )

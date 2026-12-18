@@ -111,22 +111,40 @@ def _format_host_port(sp) -> str:
     return host
 
 
+def _validate_raw_http_ref(raw: str):
+    raw_sp = urlsplit(raw)
+    scheme = raw_sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+        _ = raw_sp.port
+    elif raw.startswith("//") and (not raw_sp.hostname or any(ch.isspace() for ch in raw_sp.netloc)):
+        raise ValueError("Invalid scheme-relative URL")
+    return raw_sp
+
+
 def _norm_url_pair(url: str, base_url: str = "") -> tuple[str, str]:
     """Return (normalized_with_fragment, normalized_without_fragment) for reliable noindex matching."""
     raw = str(url or "").strip()
     if not raw:
         return ("", "")
-    sp_raw = urlsplit(raw)
+    sp_raw = _validate_raw_http_ref(raw)
     if base_url and not sp_raw.scheme:
+        _validate_raw_http_ref(str(base_url).strip())
         raw = urljoin(base_url, raw)
     sp = urlsplit(raw)
-    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+    scheme = sp.scheme.lower()
+    if scheme in ("http", "https"):
+        if not sp.hostname or any(ch.isspace() for ch in sp.netloc):
+            raise ValueError("Invalid HTTP(S) URL")
+        _ = sp.port
+    if scheme not in ("http", "https") or not sp.hostname:
         return (raw.casefold(), raw.split("#", 1)[0].casefold())
     try:
         base = normalized(raw)
     except ValueError:
         path = sp.path or "/"
-        base = f"{sp.scheme.lower()}://{_format_host_port(sp)}{path}" + (f"?{sp.query}" if sp.query else "")
+        base = f"{scheme}://{_format_host_port(sp)}{path}" + (f"?{sp.query}" if sp.query else "")
     bs = urlsplit(base)
     path = bs.path or "/"
     if path != "/" and path.endswith("/"):
@@ -136,6 +154,13 @@ def _norm_url_pair(url: str, base_url: str = "") -> tuple[str, str]:
     )
     with_frag = f"{no_frag}#{sp.fragment}" if sp.fragment else no_frag
     return (with_frag, no_frag)
+
+
+def _try_norm_url_pair(url: str, base_url: str = "") -> tuple[str, str] | None:
+    try:
+        return _norm_url_pair(url, base_url=base_url)
+    except ValueError:
+        return None
 
 
 def _extract_noindex_signals(html: str | None, x_robots_tags: list[str]) -> tuple[bool, list[str]]:
@@ -296,16 +321,35 @@ def audit_schema(
 
     # 2. Detect page noindex status
     page_is_noindex, page_noindex_sources = _extract_noindex_signals(html, x_robots_tags or [])
+    page_norm = _try_norm_url_pair(url) if url else None
+    if url and page_norm is None:
+        add_finding(
+            "schema_invalid_canonical_url",
+            "medium",
+            f"Malformed canonical URL `{url}`.",
+            "Provide a valid absolute HTTP(S) canonical URL.",
+        )
+    valid_base = url if page_norm is not None else ""
+
     noindex_index: dict[str, str] = {}
     noindex_urls_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
     for nu in noindex_urls_clean:
-        wf, nf = _norm_url_pair(nu, base_url=url)
+        normed_nu = _try_norm_url_pair(nu, base_url=valid_base)
+        if normed_nu is None:
+            add_finding(
+                "schema_invalid_url",
+                "medium",
+                f"Malformed noindex URL `{nu}`.",
+                "Provide valid absolute HTTP(S) URLs in noindex_urls.",
+            )
+            continue
+        wf, nf = normed_nu
         if wf:
             noindex_index[wf] = nu
         if nf:
             noindex_index[nf] = nu
-    if url:
-        u_wf, u_nf = _norm_url_pair(url)
+    if page_norm is not None:
+        u_wf, u_nf = page_norm
         if u_wf in noindex_index or u_nf in noindex_index:
             page_is_noindex = True
             page_noindex_sources.append("noindex_urls_list")
@@ -327,7 +371,7 @@ def audit_schema(
             sp_raw = urlsplit(raw)
         except ValueError:
             return raw
-        key = urljoin(url, raw) if url and not sp_raw.scheme else raw
+        key = urljoin(valid_base, raw) if valid_base and not sp_raw.scheme else raw
         # Canonicalize scheme, host, normalized non-default port, and empty root path
         # so `#org`, `https://site#org`, and `https://site/#org` map to one canonical key.
         try:
@@ -351,6 +395,7 @@ def audit_schema(
     edges: dict[str, set[str]] = defaultdict(set)
     leaked_refs: list[dict[str, Any]] = []
     seen_leaks: set[tuple[str, str, str]] = set()
+    seen_bad_urls: set[tuple[str, str]] = set()
     unique_types: set[str] = set()
     pending_faq_refs: list[tuple[str, str]] = []
     pending_dataset_creator_refs: list[tuple[int, str, str]] = []
@@ -374,13 +419,24 @@ def audit_schema(
             )
 
     def _check_leakage(node: dict[str, Any], node_id: str, node_types: list[str]) -> None:
-        if not noindex_index:
-            return
         for field_name in _LEAKAGE_FIELDS:
             if field_name not in node:
                 continue
             for val in _extract_urls_from_value(node[field_name]):
-                wf, nf = _norm_url_pair(val, base_url=url)
+                normed = _try_norm_url_pair(val, base_url=valid_base)
+                if normed is None:
+                    if (field_name, val) not in seen_bad_urls:
+                        seen_bad_urls.add((field_name, val))
+                        add_finding(
+                            "schema_invalid_url",
+                            "medium",
+                            f"JSON-LD `{field_name}` contains malformed URL `{val}`.",
+                            "Fix malformed URL syntax in JSON-LD.",
+                        )
+                    continue
+                if not noindex_index:
+                    continue
+                wf, nf = normed
                 matched = noindex_index.get(wf) or noindex_index.get(nf)
                 if matched:
                     sig = (field_name, val, matched)
@@ -433,6 +489,8 @@ def audit_schema(
 
         node_id = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
         node_key = _id_key(node_id) if node_id else ""
+        raw_types = _as_list(node.get("@type"))
+        invalid_raw_types = [t for t in raw_types if not (isinstance(t, str) and t.strip())]
         types = _types(node)
 
         if parent_key and node_key:
@@ -446,9 +504,17 @@ def audit_schema(
             )
             raw_defined_ids.add(node_id)
 
+        if invalid_raw_types:
+            add_finding(
+                "schema_invalid_type",
+                "high",
+                f"JSON-LD node in block #{block_num} has invalid `@type` entry: {invalid_raw_types!r}.",
+                "Use non-empty Schema.org class name strings in `@type`.",
+            )
+
         if not types:
             # Top-level or nested node without @type and not an @id-only ref
-            if is_top_level or extra_keys:
+            if not invalid_raw_types and (is_top_level or extra_keys):
                 add_finding(
                     "schema_missing_type",
                     "high",
@@ -680,11 +746,10 @@ def audit_schema(
 
     defined_keys = set(defined_ids_by_key.keys())
     dangling_refs = sorted(ref_id for ref_id in referenced_ids if _id_key(ref_id) not in defined_keys)
-    page_base_nf = _norm_url_pair(url)[1] if url else ""
+    page_base_nf = page_norm[1] if page_norm is not None else ""
     for dref in dangling_refs:
-        is_local_frag = dref.startswith("#") or (
-            page_base_nf and "#" in dref and _norm_url_pair(dref, base_url=url)[1] == page_base_nf
-        )
+        dref_norm = _try_norm_url_pair(dref, base_url=valid_base) if (page_base_nf and "#" in dref) else None
+        is_local_frag = dref.startswith("#") or (dref_norm is not None and dref_norm[1] == page_base_nf)
         sev = "high" if is_local_frag else "medium"
         add_finding(
             "schema_dangling_id_ref",

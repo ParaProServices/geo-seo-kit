@@ -1,10 +1,11 @@
 """Offline adapter that builds a validated run_config.json from aeo-kit outputs."""
 
 import argparse
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import os
 import re
+import stat
 import sys
 from datetime import date
 from pathlib import Path
@@ -16,6 +17,32 @@ from .state import initial_state, prior_week, usd_to_micros_floor
 MAX_BYTES = 8 * 1024 * 1024
 _ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _usd_to_micros_floor = usd_to_micros_floor
+
+
+def _is_linked(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc) and is_junc():
+        return True
+    os_is_junc = getattr(os.path, "isjunction", None)
+    if callable(os_is_junc) and os_is_junc(path):
+        return True
+    try:
+        st = os.lstat(path)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _parse_decimal_arg(raw: str) -> Decimal:
+    try:
+        return Decimal(raw)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"invalid decimal value: {raw!r}") from exc
 
 
 def _reject_network_path(path: Path) -> None:
@@ -240,8 +267,8 @@ def build_config(
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     _reject_network_path(path)
-    if path.is_symlink():
-        raise ValueError(f"refusing to overwrite symlink {path}")
+    if _is_linked(path) or _is_linked(path.parent):
+        raise ValueError(f"refusing to write to linked path {path}")
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_BYTES:
         raise ValueError(
@@ -290,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-cost-micros", type=int, default=None)
     parser.add_argument(
         "--max-budget-usd",
-        type=Decimal,
+        type=_parse_decimal_arg,
         default=None,
         help="Optional USD spend cap converted to max_cost_micros (mutually exclusive with --max-cost-micros)",
     )

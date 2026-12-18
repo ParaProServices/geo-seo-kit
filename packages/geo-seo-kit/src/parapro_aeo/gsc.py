@@ -130,12 +130,147 @@ def load_gsc_rows(path: Path):
     return rows
 
 
+_MAX_CUSTOM_REGEX_LEN = 200
+_MAX_CUSTOM_REGEX_REPEAT = 100
+_CUSTOM_BACKREF_RE = re.compile(r"(?<!\\)(?:\\\\)*(?:\\[1-9]|\\g<|\(\?P=)")
+_CUSTOM_LOOKAROUND_RE = re.compile(r"(?<!\\)(?:\\\\)*\(\?(?:=|!|<=|<!|\(|#)")
+_CUSTOM_WILDCARD_CHAIN_RE = re.compile(r"(?<!\\)(?:\\\\)*\.(?:\*|\+|\{\d+,\s*\})")
+
+
+def _parse_regex_quantifier(pattern, pos):
+    n = len(pattern)
+    if pos >= n:
+        return None, pos, False, None
+    ch = pattern[pos]
+    if ch in ("+", "*"):
+        end = pos + 1
+        if end < n and pattern[end] in ("?", "+"):
+            end += 1
+        return ch, end, True, None
+    if ch == "?":
+        end = pos + 1
+        if end < n and pattern[end] in ("?", "+"):
+            end += 1
+        return "?", end, False, 1
+    if ch == "{":
+        m = re.match(r"\{(\d+)(?:,(\d*))?\}[?+]?", pattern[pos:])
+        if m:
+            lo = int(m.group(1))
+            hi_raw = m.group(2)
+            if lo > _MAX_CUSTOM_REGEX_REPEAT or (hi_raw and int(hi_raw) > _MAX_CUSTOM_REGEX_REPEAT):
+                raise ValueError(
+                    f"custom_regex repetition bound exceeds maximum ({_MAX_CUSTOM_REGEX_REPEAT})"
+                )
+            if hi_raw is None:
+                return "{}", pos + m.end(), False, lo
+            if hi_raw == "":
+                return "{}", pos + m.end(), True, None
+            return "{}", pos + m.end(), False, int(hi_raw)
+    return None, pos, False, None
+
+
+def _has_unsafe_quantifier_nesting(pattern):
+    """Detect nested quantifiers or quantified alternations such as (a+)+$, (a*)+, (a+){2,}, (a|aa)+."""
+    stack = [[False, False, False]]
+    in_char_class = False
+    i = 0
+    n = len(pattern)
+    prev_was_quant = False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            prev_was_quant = False
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            prev_was_quant = False
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            continue
+        if ch == "(":
+            stack.append([False, False, False])
+            prev_was_quant = False
+            i += 1
+            if i < n and pattern[i] == "?":
+                i += 1
+                if i < n and pattern[i] == ":":
+                    i += 1
+                elif i < n and pattern[i] == "P" and i + 1 < n and pattern[i + 1] == "<":
+                    gt = pattern.find(">", i + 2)
+                    if gt != -1:
+                        i = gt + 1
+            continue
+        if ch == "|":
+            stack[-1][1] = True
+            prev_was_quant = False
+            i += 1
+            continue
+        if ch == ")":
+            group_flags = stack.pop() if len(stack) > 1 else [False, False, False]
+            i += 1
+            q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+            if q_kind is not None:
+                if (is_unbounded or (max_rep is not None and max_rep > 1)) and (
+                    group_flags[0] or group_flags[1] or group_flags[2]
+                ):
+                    return True
+                stack[-1][0] = True
+                if is_unbounded or (max_rep is not None and max_rep > 1):
+                    stack[-1][2] = True
+                i = q_end
+                prev_was_quant = True
+            else:
+                stack[-1][0] = stack[-1][0] or group_flags[0]
+                stack[-1][2] = stack[-1][2] or group_flags[2]
+                prev_was_quant = False
+            continue
+        q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+        if q_kind is not None:
+            if prev_was_quant:
+                return True
+            stack[-1][0] = True
+            i = q_end
+            prev_was_quant = True
+            continue
+        prev_was_quant = False
+        i += 1
+    return False
+
+
+def _compile_safe_custom_regex(pattern):
+    if not isinstance(pattern, str):
+        raise ValueError("custom_regex must be a string")
+    if len(pattern) > _MAX_CUSTOM_REGEX_LEN:
+        raise ValueError(f"custom_regex exceeds maximum length ({_MAX_CUSTOM_REGEX_LEN} characters)")
+    if _CUSTOM_BACKREF_RE.search(pattern):
+        raise ValueError("Backreferences are disallowed in custom_regex")
+    if _CUSTOM_LOOKAROUND_RE.search(pattern):
+        raise ValueError("Lookarounds and advanced group extensions are disallowed in custom_regex")
+    if _has_unsafe_quantifier_nesting(pattern):
+        raise ValueError("Nested quantifiers or quantified alternations are disallowed in custom_regex")
+    if len(_CUSTOM_WILDCARD_CHAIN_RE.findall(pattern)) > 3:
+        raise ValueError("Excessive unbounded wildcards are disallowed in custom_regex")
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except (re.error, OverflowError) as exc:
+        raise ValueError(f"Invalid custom_regex: {exc}") from None
+
+
 def mine_gsc_queries(rows, *, custom_regex=None, top_n=50, min_impressions=0):
     """Filter GSC query rows into conversational (7+ word), question, custom, and high-CTR buckets."""
     require(isinstance(rows, list), "rows must be a list")
     require(isinstance(top_n, int) and top_n > 0, "top_n must be positive")
     require(isinstance(min_impressions, int) and min_impressions >= 0, "min_impressions must be >= 0")
-    custom_re = re.compile(custom_regex, re.IGNORECASE) if custom_regex else None
+    custom_re = _compile_safe_custom_regex(custom_regex) if custom_regex else None
 
     long_queries = []
     question_queries = []
