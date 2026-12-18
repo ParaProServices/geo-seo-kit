@@ -878,8 +878,21 @@ class SiteVerifyV050Tests(unittest.TestCase):
         sv = rep["agent_readiness"]["agent_skills_verification"]
         self.assertTrue(sv["checked"])
         self.assertFalse(sv["valid_schema"])
-        self.assertIn("invalid UTF-8 or JSON in /.well-known/agent-skills/index.json", sv["schema_errors"])
+        self.assertTrue(sv["schema_errors"])
         self.assertIn("agent_skills_schema_invalid", {f["code"] for f in rep["findings"]})
+
+        # Deterministic cross-platform RecursionError check inside _verify_agent_skills_v020
+        # (Linux C-stack may parse 5,000 nested brackets without hitting RecursionError)
+        with (
+            patch.object(v, "get_once", side_effect=lambda url, **kw: routes[url]),
+            patch.object(v.time, "sleep"),
+            patch.object(v.json, "loads", side_effect=RecursionError("maximum recursion depth exceeded")),
+        ):
+            rep_rec = v.verify_setup(SEED, dns_fixtures={}, check_agent_ready=True)
+        sv_rec = rep_rec["agent_readiness"]["agent_skills_verification"]
+        self.assertFalse(sv_rec["valid_schema"])
+        self.assertIn("invalid UTF-8 or JSON in /.well-known/agent-skills/index.json", sv_rec["schema_errors"])
+        self.assertIn("agent_skills_schema_invalid", {f["code"] for f in rep_rec["findings"]})
 
         # Defence-in-depth: handle_tool() catches RecursionError cleanly
         with patch.object(v, "verify_setup", side_effect=RecursionError("maximum recursion depth exceeded")):
