@@ -28,7 +28,31 @@ AI_SCOPE_NOTE = (
     "Google Search Console scope=generativeAi includes branded searches (no query-level brand "
     "filter is available) and returns clicks, impressions, and CTR only (no average position)."
 )
-_FORBIDDEN_AI_POSITION_KEYS = frozenset({"position", "position_before", "position_after"})
+_FORBIDDEN_AI_POSITION_KEYS = frozenset(
+    {
+        "position",
+        "position_before",
+        "position_after",
+        "position_delta",
+        "positionbefore",
+        "positionafter",
+        "positiondelta",
+        "avg_position",
+        "average_position",
+        "averageposition",
+        "avgposition",
+        "avg_position_before",
+        "avg_position_after",
+        "average_position_before",
+        "average_position_after",
+        "pos",
+    }
+)
+_AI_CSV_POSITION_COL_RE = re.compile(
+    r"(?:^|[\s_\-.])(?:(?:avg\.?|average)[\s_\-]?)?position(?:[\s_\-]?(?:before|after|delta))?(?:$|[\s_\-.(])"
+    r"|(?:^|[\s_\-.])pos(?:[\s_\-]?(?:before|after|delta))?(?:$|[\s_\-.(])",
+    re.I,
+)
 _FORBIDDEN_DIMENSION_KEYS = frozenset(
     {
         "page",
@@ -316,7 +340,11 @@ def parse_gsc_delta_csv(
         pos_cols = [
             name
             for name in fieldnames
-            if name and re.search(r"\bposition(?:_before|_after)?\b", name, re.I)
+            if name
+            and (
+                _norm_ai_key(name) in _FORBIDDEN_AI_POSITION_KEYS
+                or bool(_AI_CSV_POSITION_COL_RE.search(name))
+            )
         ]
         if pos_cols:
             raise ValueError(
@@ -389,9 +417,13 @@ def parse_gsc_delta_csv(
     return rows, inferred_window
 
 
+def _norm_ai_key(key: str) -> str:
+    return re.sub(r"[\s\-]+", "_", key.strip().casefold())
+
+
 def _check_no_ai_position_keys(item: dict[str, Any], label: str) -> None:
     for key in item:
-        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS:
+        if isinstance(key, str) and _norm_ai_key(key) in _FORBIDDEN_AI_POSITION_KEYS:
             raise ValueError(
                 f"{label} contains '{key}'; Google Search Console returns no position metric for "
                 "scope=generativeAi, indicating a connector dropped the scope parameter and "

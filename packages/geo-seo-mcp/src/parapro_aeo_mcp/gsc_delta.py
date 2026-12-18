@@ -16,7 +16,30 @@ AI_DATA_START = "2026-05-18"
 _AI_DATA_START_DATE = date(2026, 5, 18)
 _MAX_SAFE_INT = 1_000_000_000_000_000
 _MAX_SAFE_POSITION = 10_000.0
-_FORBIDDEN_AI_POSITION_KEYS = frozenset({"position", "position_before", "position_after"})
+_FORBIDDEN_AI_POSITION_KEYS = frozenset(
+    {
+        "position",
+        "position_before",
+        "position_after",
+        "position_delta",
+        "avg_position",
+        "average_position",
+        "averageposition",
+        "avgposition",
+        "pos",
+        "pos_before",
+        "pos_after",
+        "avg_position_before",
+        "avg_position_after",
+        "average_position_before",
+        "average_position_after",
+    }
+)
+_FORBIDDEN_AI_POSITION_CSV_RE = re.compile(
+    r"(?:^|[\s_-])(?:(?:avg|average)[\s_-]*)?position(?:[\s_-]*(?:before|after|delta))?(?:$|[\s_-])"
+    r"|(?:^|[\s_-])pos(?:[\s_-]*(?:before|after|delta))?(?:$|[\s_-])",
+    re.I,
+)
 _DIMENSION_KEYS = frozenset({"page", "url", "query"})
 REQUIRED_ROW_METRICS = (
     "clicks_before",
@@ -277,7 +300,7 @@ def _parse_csv(text, scope="overall"):
         pos_cols = [
             name
             for name in fieldnames
-            if name and re.search(r"\bposition(?:_before|_after)?\b", name, re.I)
+            if name and (_is_forbidden_ai_position_key(name) or _FORBIDDEN_AI_POSITION_CSV_RE.search(name))
         ]
         if pos_cols:
             raise ValueError(
@@ -472,11 +495,18 @@ def _find_clean_baseline_end(candidate, intervals):
     return current
 
 
+def _is_forbidden_ai_position_key(key):
+    if not isinstance(key, str):
+        return False
+    norm = re.sub(r"[\s\-]+", "_", key.strip().casefold())
+    return norm in _FORBIDDEN_AI_POSITION_KEYS
+
+
 def _find_position_leak_key(obj):
     if not isinstance(obj, dict):
         return None
     for key in obj:
-        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS:
+        if _is_forbidden_ai_position_key(key):
             return key
     return None
 

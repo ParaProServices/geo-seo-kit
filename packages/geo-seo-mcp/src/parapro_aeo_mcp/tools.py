@@ -104,6 +104,40 @@ def array(items, max_items=64):
     return {"type": "array", "items": items, "maxItems": max_items}
 
 
+_SCOREBOARD_QUERY_ROW = {
+    "type": "object",
+    "minProperties": 1,
+    "properties": {
+        "query": {"type": "string", "maxLength": 500},
+        "url": {"type": "string", "maxLength": 2048},
+        "page": {"type": "string", "maxLength": 2048},
+        "keys": array({"type": "string", "maxLength": 2048}, max_items=16),
+    },
+    "additionalProperties": True,
+}
+_SCOREBOARD_AI_QUERY_ROW = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "maxLength": 500},
+        "url": {"type": "string", "maxLength": 2048},
+        "page": {"type": "string", "maxLength": 2048},
+        "keys": array({"type": "string", "maxLength": 2048}, max_items=16),
+    },
+    "additionalProperties": True,
+}
+_SCOREBOARD_PAGE_ROW = {
+    "type": "object",
+    "minProperties": 1,
+    "properties": {
+        "url": {"type": "string", "maxLength": 2048},
+        "page": {"type": "string", "maxLength": 2048},
+        "query": {"type": "string", "maxLength": 500},
+        "keys": array({"type": "string", "maxLength": 2048}, max_items=16),
+    },
+    "additionalProperties": True,
+}
+
+
 URL = {**string(4096), "pattern": r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$"}
 TERMS = array(string(200))
 FACTS = obj(
@@ -855,7 +889,7 @@ TOOLS = {
                                 "expected_title": string(1000),
                                 "expected_title_substring": string(1000),
                                 "expected_canonical": string(2048),
-                                "html": {"type": "string", "maxLength": 1_000_000},
+                                "html": {"type": "string", "maxLength": 250_000},
                                 "status_code": {"type": ["integer", "null"], "minimum": 0, "maximum": 599},
                                 "window_days": {"type": "integer", "minimum": 1, "maximum": 365},
                                 "gsc_lag_days": {"type": "integer", "minimum": 0, "maximum": 30},
@@ -909,14 +943,14 @@ TOOLS = {
                                     "end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                                     "queries": {
                                         "anyOf": [
-                                            array({"type": "object", "minProperties": 1}, max_items=5000),
+                                            array(_SCOREBOARD_QUERY_ROW, max_items=5000),
                                             {"type": "object"},
                                             {"type": "null"},
                                         ]
                                     },
                                     "rows": {
                                         "anyOf": [
-                                            array({"type": "object", "minProperties": 1}, max_items=5000),
+                                            array(_SCOREBOARD_QUERY_ROW, max_items=5000),
                                             {"type": "object"},
                                             {"type": "null"},
                                         ]
@@ -927,13 +961,13 @@ TOOLS = {
                                     "non_brand_impressions": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
                                     "ai_queries": {
                                         "anyOf": [
-                                            array({"type": "object"}, max_items=5000),
+                                            array(_SCOREBOARD_AI_QUERY_ROW, max_items=5000),
                                             {"type": "null"},
                                         ]
                                     },
                                     "ai_rows": {
                                         "anyOf": [
-                                            array({"type": "object"}, max_items=5000),
+                                            array(_SCOREBOARD_AI_QUERY_ROW, max_items=5000),
                                             {"type": "null"},
                                         ]
                                     },
@@ -954,13 +988,13 @@ TOOLS = {
                 "brand_regex": string(200),
                 "pages": {
                     "anyOf": [
-                        array({"type": "object", "minProperties": 1}, max_items=5000),
+                        array(_SCOREBOARD_PAGE_ROW, max_items=5000),
                         {"type": "object"},
                     ]
                 },
                 "ai_pages": {
                     "anyOf": [
-                        array({"type": "object", "minProperties": 1}, max_items=5000),
+                        array(_SCOREBOARD_PAGE_ROW, max_items=5000),
                         {"type": "object"},
                     ]
                 },
@@ -1058,10 +1092,14 @@ def validate(value, schema, path="arguments"):
             if key not in value:
                 raise ValueError(f"Missing {path}.{key}")
         if "properties" in schema:
+            allow_extra = schema.get("additionalProperties", False) is True
             for key, child in value.items():
                 if key not in schema["properties"]:
-                    raise ValueError(f"Unexpected field in {path}")
-                validate(child, schema["properties"][key], f"{path}.{key}")
+                    if not allow_extra:
+                        raise ValueError(f"Unexpected field in {path}")
+                    _reject_nonfinite_nested(child, f"{path}.{key}")
+                else:
+                    validate(child, schema["properties"][key], f"{path}.{key}")
         else:
             _reject_nonfinite_nested(value, path)
     if isinstance(value, list):

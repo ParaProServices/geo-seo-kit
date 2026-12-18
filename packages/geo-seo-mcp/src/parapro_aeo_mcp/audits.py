@@ -686,9 +686,12 @@ def _parse_regex_quantifier(pattern, pos):
             end += 1
         return "?", end, False, 0, 1
     if ch == "{":
-        m = re.match(r"\{(?:(\d+)(?:,(\d*))?|,(\d+))\}[?+]?", pattern[pos:])
+        m = re.match(r"\{(?:(\d+)(?:,(\d*))?|,(\d*))\}[?+]?", pattern[pos:])
         if m:
             if m.group(3) is not None:
+                if m.group(3) == "":
+                    # Python re compiles `{,}` as `{0,}` (unbounded wide quantifier).
+                    return "{}", pos + m.end(), True, 0, None
                 hi = int(m.group(3))
                 if hi > _MAX_CUSTOM_REGEX_REPEAT:
                     raise ValueError(
@@ -719,8 +722,8 @@ def _has_unsafe_quantifier_nesting(pattern):
     alternation groups, >16 pipes, or unbounded quantifiers combined with
     high alternation/optional branching.
     """
-    # [has_any_quantifier, has_alternation, has_nested_group_quant, group_pipes]
-    stack = [[False, False, False, 0]]
+    # [has_any_quantifier, has_direct_alt, has_nested_group_quant, group_pipes, has_any_alt]
+    stack = [[False, False, False, 0, False]]
     in_char_class = False
     i = 0
     n = len(pattern)
@@ -751,7 +754,7 @@ def _has_unsafe_quantifier_nesting(pattern):
                 i += 1
             continue
         if ch == "(":
-            stack.append([False, False, False, 0])
+            stack.append([False, False, False, 0, False])
             prev_was_quant = False
             i += 1
             if i < n and pattern[i] == "?":
@@ -769,6 +772,7 @@ def _has_unsafe_quantifier_nesting(pattern):
         if ch == "|":
             stack[-1][1] = True
             stack[-1][3] += 1
+            stack[-1][4] = True
             pipes += 1
             if pipes > _MAX_CUSTOM_REGEX_PIPES:
                 return True
@@ -776,7 +780,7 @@ def _has_unsafe_quantifier_nesting(pattern):
             i += 1
             continue
         if ch == ")":
-            group_flags = stack.pop() if len(stack) > 1 else [False, False, False, 0]
+            group_flags = stack.pop() if len(stack) > 1 else [False, False, False, 0, False]
             if group_flags[1]:
                 alt_groups += 1
                 branch_product *= group_flags[3] + 1
@@ -796,17 +800,19 @@ def _has_unsafe_quantifier_nesting(pattern):
                     if opt_quants > _MAX_CUSTOM_REGEX_OPT_QUANTS:
                         return True
                 if (is_unbounded or (hi is not None and hi > 1)) and (
-                    group_flags[0] or group_flags[1] or group_flags[2]
+                    group_flags[0] or group_flags[1] or group_flags[2] or group_flags[4]
                 ):
                     return True
                 stack[-1][0] = True
                 if is_unbounded or (hi is not None and hi > 1):
                     stack[-1][2] = True
+                stack[-1][4] = stack[-1][4] or group_flags[4]
                 i = q_end
                 prev_was_quant = True
             else:
                 stack[-1][0] = stack[-1][0] or group_flags[0]
                 stack[-1][2] = stack[-1][2] or group_flags[2]
+                stack[-1][4] = stack[-1][4] or group_flags[4]
                 prev_was_quant = False
             continue
         q_kind, q_end, is_unbounded, lo, hi = _parse_regex_quantifier(pattern, i)

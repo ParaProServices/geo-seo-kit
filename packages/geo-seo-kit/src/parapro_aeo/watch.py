@@ -53,11 +53,63 @@ DEFAULT_TIMEOUT = network.DEFAULT_TIMEOUT
 _MAX_SAFE_COUNT = 10**15
 _MAX_WINDOW_DAYS = 365
 _MAX_GSC_LAG_DAYS = 30
+_MAX_WATCH_HTML_CHARS = 500_000
+_MAX_UNCLOSED_MARKUP_TOKENS = 64
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _INVALID_URL_CHARS_RE = re.compile(r'[\s\x00-\x1f\x7f\\<>"]|%(?![\da-fA-F]{2})')
+_CDATA_OPEN_RE = re.compile(r"<!\[cdata\[", re.IGNORECASE)
 
 _PUBLISH_DATE_KEYS = ("shipped_at", "published_at", "published_date")
+_ALLOWED_WATCH_ITEM_KEYS = frozenset(
+    {
+        "url",
+        "shipped_at",
+        "published_at",
+        "published_date",
+        "expected_title",
+        "expected_title_substring",
+        "expected_canonical",
+        "expected_json_ld_types",
+        "html",
+        "status",
+        "status_code",
+        "window_days",
+        "gsc_lag_days",
+        "window_complete",
+        "current_window_days",
+        "ai_window_complete",
+        "ai_current_window_days",
+        "baseline_clicks_7d",
+        "baseline_clicks",
+        "current_clicks_7d",
+        "current_clicks",
+        "baseline_impr_7d",
+        "baseline_impressions_7d",
+        "baseline_impressions",
+        "current_impr_7d",
+        "current_impressions_7d",
+        "current_impressions",
+        "traffic_ok",
+        "gsc_ok",
+        "gsc_error",
+        "traffic_error",
+        "baseline_ai_clicks_7d",
+        "baseline_ai_clicks",
+        "current_ai_clicks_7d",
+        "current_ai_clicks",
+        "baseline_ai_impr_7d",
+        "baseline_ai_impressions_7d",
+        "baseline_ai_impressions",
+        "current_ai_impr_7d",
+        "current_ai_impressions_7d",
+        "current_ai_impressions",
+        "ai_traffic_ok",
+        "ai_gsc_ok",
+        "ai_gsc_error",
+        "ai_traffic_error",
+    }
+)
 _AI_FIELD_RENAME_MAP = (
     ("baseline_clicks", "baseline_ai_clicks_7d"),
     ("current_clicks", "current_ai_clicks_7d"),
@@ -204,6 +256,10 @@ class _WatchHTMLParser(HTMLParser):
             return
 
         if tag_l == "title" and self._svg_depth == 0:
+            if self._in_title:
+                cleaned_prev = _clean_ws("".join(self._title_parts))
+                if cleaned_prev:
+                    self.titles.append(cleaned_prev)
             self._in_title = True
             self._title_parts = []
             return
@@ -238,7 +294,9 @@ class _WatchHTMLParser(HTMLParser):
             return
 
         if tag_l == "title" and self._in_title:
-            self.titles.append(_clean_ws("".join(self._title_parts)))
+            cleaned_title = _clean_ws("".join(self._title_parts))
+            if cleaned_title:
+                self.titles.append(cleaned_title)
             self._in_title = False
             self._title_parts = []
             return
@@ -254,6 +312,38 @@ class _WatchHTMLParser(HTMLParser):
         elif self._in_json_ld:
             self._json_ld_parts.append(data)
 
+    def close(self) -> None:
+        super().close()
+        if self._in_title:
+            cleaned_title = _clean_ws("".join(self._title_parts))
+            if cleaned_title:
+                self.titles.append(cleaned_title)
+            self._in_title = False
+            self._title_parts = []
+        if self._in_json_ld:
+            self.json_ld_blocks.append("".join(self._json_ld_parts))
+            self._in_json_ld = False
+            self._json_ld_parts = []
+
+
+def _prescreen_watch_html(html: str) -> None:
+    """Reject oversized or pathological unclosed markup in O(N) before HTMLParser."""
+    if len(html) > _MAX_WATCH_HTML_CHARS:
+        raise ValueError(
+            f"HTML exceeds maximum supported length ({_MAX_WATCH_HTML_CHARS} characters)"
+        )
+    if sum(1 for seg in html.split("<")[1:] if ">" not in seg) > _MAX_UNCLOSED_MARKUP_TOKENS:
+        raise ValueError("Malformed HTML: excessive unclosed '<' markup tokens")
+    if sum(1 for seg in html.split("<!--")[1:] if "-->" not in seg) > _MAX_UNCLOSED_MARKUP_TOKENS:
+        raise ValueError("Malformed HTML: excessive unclosed HTML comments")
+    if (
+        sum(1 for seg in _CDATA_OPEN_RE.split(html)[1:] if "]]>" not in seg)
+        > _MAX_UNCLOSED_MARKUP_TOKENS
+    ):
+        raise ValueError("Malformed HTML: excessive unclosed CDATA sections")
+    if sum(1 for seg in html.split("<![")[1:] if "]>" not in seg) > _MAX_UNCLOSED_MARKUP_TOKENS:
+        raise ValueError("Malformed HTML: excessive unclosed marked sections")
+
 
 def inspect_html(
     html: str,
@@ -263,7 +353,8 @@ def inspect_html(
     """Inspect HTML for title, meta description, canonical link, and JSON-LD validity.
 
     Guards against Python's stdlib ``HTMLParser`` raising ``AssertionError`` on
-    malformed marked sections (e.g. ``<![unknown]>``), raising ``ValueError`` instead.
+    malformed marked sections (e.g. ``<![unknown]>``) or taking quadratic time on
+    pathological unclosed markup, raising ``ValueError`` instead.
     """
     require(isinstance(html, str), "html must be a string")
     if expected_title is not None:
@@ -277,18 +368,14 @@ def inspect_html(
             "expected_title_substring must be a string or None",
         )
 
+    _prescreen_watch_html(html)
+
     parser = _WatchHTMLParser()
     try:
         parser.feed(html)
         parser.close()
     except (AssertionError, RecursionError) as exc:
         raise ValueError(f"Malformed HTML marked section or markup: {exc}") from exc
-
-    # Flush unclosed <title> or <script type="application/ld+json"> tags deterministically.
-    if parser._in_title:
-        parser.titles.append(_clean_ws("".join(parser._title_parts)))
-    if parser._in_json_ld:
-        parser.json_ld_blocks.append("".join(parser._json_ld_parts))
 
     title = parser.titles[0] if parser.titles else ""
     meta_description = parser.meta_descriptions[0] if parser.meta_descriptions else ""
@@ -700,6 +787,10 @@ def evaluate_regression(
         wait_reasons.append(
             f"only {max(0, finalized_days)}/{req_days} finalized days after {lag_days}-day GSC lag"
         )
+    if shipped_date is None and window_complete is None:
+        wait_reasons.append(
+            "missing publish date (shipped_at/published_at/published_date) and window_complete is not explicitly True"
+        )
 
     if wait_reasons:
         return {
@@ -1014,8 +1105,18 @@ def evaluate_watch_batch(
     ai_anomaly_count = 0
     ai_data_error_count = 0
 
+    # Validate all item shapes and keys upfront before any live network I/O.
     for idx, item in enumerate(items):
         require(isinstance(item, dict), f"watch item at index {idx} must be an object")
+        unknown_keys = sorted(
+            str(k) for k in item if not isinstance(k, str) or k not in _ALLOWED_WATCH_ITEM_KEYS
+        )
+        if unknown_keys:
+            raise ValueError(
+                f"Unexpected watch item field(s) at index {idx}: {', '.join(unknown_keys)}"
+            )
+
+    for idx, item in enumerate(items):
         url = item.get("url")
         expected_title = item.get("expected_title")
         if expected_title is not None:

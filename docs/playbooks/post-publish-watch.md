@@ -47,8 +47,8 @@ geo-seo watch --baseline watch-baseline.json --as-of 2026-06-24 --window-days 7 
 
 | Status | Trigger | Recommended Action |
 | --- | --- | --- |
-| `waiting_for_data` | `as_of < ready_date` or current metrics omitted | Wait until `ready_date`; do not roll back on partial data |
-| `data_error` | `gsc_error` or `ai_gsc_error` set | Fix export/API credential or quota issue and re-run |
+| `waiting_for_data` | `as_of < ready_date`, `window_complete: false`, or publish date (`shipped_at`/`published_at`/`published_date`) omitted without explicit `window_complete: true` | Wait until `ready_date` (or supply a publish date / explicit `window_complete: true`); do not roll back on partial or undated data |
+| `data_error` | `gsc_error` or `ai_gsc_error` set, or required baseline/current traffic metrics omitted on a complete window | Fix export/API credential, quota, or missing-metric issue and re-run |
 | `rollback_alert` | Complete window with baseline > 0 and confirmed `0` current clicks & impressions (`rollback_recommended: true`) | Immediately inspect HTTP status (`status_code`), `robots.txt`, `noindex`, canonical tag, and consider reverting the deploy |
 | `alert` | Complete window drop `>= drop_threshold_pct` (default `25.0%`), HTTP `>= 400`, or HTML/JSON-LD defect | Run `aeo_classify_gsc_delta` (check whether loss is `POSITION`, `DEMAND`, or `CTR_AIO`) and fix any HTML/schema regression |
 | `ok` | HTML healthy and traffic within threshold | Archive baseline snapshot with `aeo_check_source_freshness` (if tracking primary sources) and close the watch item |

@@ -14,6 +14,11 @@ AI_DATA_START = "2026-05-18"
 _AI_DATA_START_DATE = date(2026, 5, 18)
 _MAX_SAFE_INT = 1_000_000_000_000_000
 _MAX_SAFE_POSITION = 10_000.0
+_MAX_SCOREBOARD_QUERY_LEN = 500
+_MAX_SCOREBOARD_URL_LEN = 2048
+_MAX_WATCH_ITEM_HTML_LEN = 250_000
+_MAX_WATCH_BATCH_HTML_LEN = 1_000_000
+_MAX_UNCLOSED_MARKUP_TOKENS = 64
 _STRIKING_POS_MIN = 4.0
 _STRIKING_POS_MAX = 15.0
 DEFAULT_MIN_BASELINE_CLICKS = 10
@@ -24,9 +29,58 @@ DEFAULT_T1_REGEX = (
     r"blog/[^/]*(-vs-|alternative|compared)[^/]*$)"
 )
 _DEFAULT_T1_RE = re.compile(DEFAULT_T1_REGEX, re.IGNORECASE)
+_CDATA_OPEN_RE = re.compile(r"<!\[cdata\[", re.IGNORECASE)
 
-_FORBIDDEN_AI_POSITION_KEYS = frozenset({"position", "position_before", "position_after"})
+_FORBIDDEN_AI_POSITION_KEYS = frozenset(
+    {
+        "position",
+        "position_before",
+        "position_after",
+        "position_delta",
+        "avg_position",
+        "average_position",
+        "averageposition",
+        "avgposition",
+        "pos",
+        "pos_before",
+        "pos_after",
+        "avg_position_before",
+        "avg_position_after",
+        "average_position_before",
+        "average_position_after",
+    }
+)
 _DIMENSION_KEYS = frozenset({"page", "url", "query"})
+_WATCH_ITEM_ALLOWED_KEYS = frozenset(
+    {
+        "url",
+        "shipped_at",
+        "published_at",
+        "published_date",
+        "expected_title",
+        "expected_title_substring",
+        "expected_canonical",
+        "html",
+        "status_code",
+        "window_days",
+        "gsc_lag_days",
+        "window_complete",
+        "baseline_clicks_7d",
+        "current_clicks_7d",
+        "baseline_impr_7d",
+        "current_impr_7d",
+        "baseline_impressions_7d",
+        "current_impressions_7d",
+        "gsc_error",
+        "baseline_ai_clicks_7d",
+        "current_ai_clicks_7d",
+        "baseline_ai_impr_7d",
+        "current_ai_impr_7d",
+        "baseline_ai_impressions_7d",
+        "current_ai_impressions_7d",
+        "ai_gsc_error",
+    }
+)
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_PREFIX_RE = re.compile(
@@ -187,6 +241,30 @@ def _host_allowed(url, allowed_hosts):
     return any(host == h or host.endswith(f".{h}") for h in allowed_hosts)
 
 
+def _has_excessive_unclosed(segments, closer, limit=_MAX_UNCLOSED_MARKUP_TOKENS):
+    unclosed = 0
+    for seg in segments:
+        if closer not in seg:
+            unclosed += 1
+            if unclosed > limit:
+                return True
+    return False
+
+
+def _screen_hostile_html(html):
+    """Fast O(N) pre-screen rejecting oversized or quadratically malformed HTML markup."""
+    if len(html) > _MAX_WATCH_ITEM_HTML_LEN:
+        raise ValueError(
+            f"html exceeds maximum length ({_MAX_WATCH_ITEM_HTML_LEN} characters)"
+        )
+    if "<" in html and _has_excessive_unclosed(html.split("<")[1:], ">"):
+        raise ValueError("Malformed HTML: excessive unclosed '<' markup tokens")
+    if "<!--" in html and _has_excessive_unclosed(html.split("<!--")[1:], "-->"):
+        raise ValueError("Malformed HTML: excessive unclosed HTML comments")
+    if "<![" in html and _has_excessive_unclosed(_CDATA_OPEN_RE.split(html)[1:], "]]>"):
+        raise ValueError("Malformed HTML: excessive unclosed CDATA sections")
+
+
 class _PublishWatchHtmlParser(HTMLParser):
     """Offline HTML signal extractor ignoring <svg><title> and guarding marked sections."""
 
@@ -207,6 +285,18 @@ class _PublishWatchHtmlParser(HTMLParser):
         except (AssertionError, RecursionError, ValueError) as exc:
             raise ValueError("Malformed or excessively nested HTML markup") from exc
 
+    def _flush_title(self):
+        if self._in_title:
+            self._in_title = False
+            text = _clean_ws("".join(self._title_buf))
+            if text:
+                self.titles.append(text)
+            self._title_buf = []
+
+    def close(self):
+        super().close()
+        self._flush_title()
+
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
         attr_map = {k.lower(): (v if v is not None else "") for k, v in attrs if k}
@@ -215,6 +305,7 @@ class _PublishWatchHtmlParser(HTMLParser):
             return
         if t == "title":
             if self._svg_depth == 0:
+                self._flush_title()
                 self._in_title = True
                 self._title_buf = []
             return
@@ -254,11 +345,7 @@ class _PublishWatchHtmlParser(HTMLParser):
                 self._svg_depth -= 1
             return
         if t == "title" and self._in_title:
-            self._in_title = False
-            text = _clean_ws("".join(self._title_buf))
-            if text:
-                self.titles.append(text)
-            self._title_buf = []
+            self._flush_title()
             return
         if t == "script" and self._in_jsonld:
             self._in_jsonld = False
@@ -287,6 +374,7 @@ def _inspect_html_offline(
     if expected_canonical is not None and not isinstance(expected_canonical, str):
         raise ValueError("expected_canonical must be a string")
 
+    _screen_hostile_html(html)
     parser = _PublishWatchHtmlParser(html)
     title = parser.titles[0] if parser.titles else None
     meta_description = parser.meta_descriptions[0] if parser.meta_descriptions else None
@@ -301,7 +389,7 @@ def _inspect_html_offline(
             continue
         try:
             parsed = json.loads(stripped, parse_constant=_reject_json_constant)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             jsonld_errors.append(f"JSON-LD block #{idx} invalid JSON: {exc}")
             continue
         if not isinstance(parsed, (dict, list)):
@@ -397,6 +485,7 @@ def _evaluate_traffic_scope(
     min_baseline_clicks,
     min_baseline_impressions,
     is_ai,
+    wait_reason=None,
 ):
     prefix = "AI " if is_ai else ""
     code_prefix = "ai_" if is_ai else ""
@@ -427,20 +516,20 @@ def _evaluate_traffic_scope(
         )
 
     if not window_complete:
-        return (
-            {
-                "scope": scope_name,
-                "status": "waiting_for_data",
-                "baseline_clicks_7d": baseline_clicks,
-                "current_clicks_7d": current_clicks,
-                "baseline_impr_7d": baseline_impr,
-                "current_impr_7d": current_impr,
-                "clicks_drop_pct": None,
-                "impr_drop_pct": None,
-                "rollback_recommended": False,
-            },
-            [],
-        )
+        waiting = {
+            "scope": scope_name,
+            "status": "waiting_for_data",
+            "baseline_clicks_7d": baseline_clicks,
+            "current_clicks_7d": current_clicks,
+            "baseline_impr_7d": baseline_impr,
+            "current_impr_7d": current_impr,
+            "clicks_drop_pct": None,
+            "impr_drop_pct": None,
+            "rollback_recommended": False,
+        }
+        if wait_reason:
+            waiting["reason"] = wait_reason
+        return waiting, []
 
     metric_fields = (
         ("baseline_ai_clicks_7d", baseline_clicks),
@@ -602,9 +691,29 @@ def evaluate_publish_watch(
         "ai_data_errors": 0,
     }
 
+    # Validate item types, allowed keys, and per-item / batch HTML length caps upfront
+    total_html_chars = 0
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"items[{idx}] must be an object")
+        unknown_keys = sorted(k for k in item if k not in _WATCH_ITEM_ALLOWED_KEYS)
+        if unknown_keys:
+            raise ValueError(f"items[{idx}] has unexpected field(s): {', '.join(unknown_keys)}")
+        raw_html = item.get("html")
+        if raw_html is not None:
+            if not isinstance(raw_html, str):
+                raise ValueError(f"items[{idx}].html must be a string")
+            if len(raw_html) > _MAX_WATCH_ITEM_HTML_LEN:
+                raise ValueError(
+                    f"items[{idx}].html exceeds maximum length ({_MAX_WATCH_ITEM_HTML_LEN} characters)"
+                )
+            total_html_chars += len(raw_html)
+            if total_html_chars > _MAX_WATCH_BATCH_HTML_LEN:
+                raise ValueError(
+                    f"Total html across items exceeds batch maximum ({_MAX_WATCH_BATCH_HTML_LEN} characters)"
+                )
+
+    for idx, item in enumerate(items):
         raw_url = item.get("url")
         if not isinstance(raw_url, str) or not raw_url.strip():
             raise ValueError(f"items[{idx}].url must be a non-empty string")
@@ -636,6 +745,7 @@ def evaluate_publish_watch(
             allow_datetime=True,
         )
 
+        wait_reason = None
         if pub_date is not None:
             days_since_publish = (eval_date - pub_date).days
             settled_days = days_since_publish - item_lag
@@ -646,11 +756,32 @@ def evaluate_publish_watch(
                     f"items[{idx}].published_at date arithmetic overflow computing ready_date"
                 ) from exc
             window_complete = (settled_days >= item_win) and (wc_override is not False)
+            if not window_complete:
+                if wc_override is False:
+                    wait_reason = (
+                        "window_complete is explicitly false; waiting for settled post-publish window."
+                    )
+                else:
+                    wait_reason = (
+                        f"Post-publish window incomplete (settled_days={settled_days} < window_days={item_win} "
+                        f"with {item_lag}-day GSC lag; ready_date={ready_date})."
+                    )
         else:
             days_since_publish = None
             settled_days = None
             ready_date = None
-            window_complete = True if wc_override is None else wc_override
+            # Fail closed when no publish date is provided unless window_complete=True is passed explicitly.
+            window_complete = wc_override is True
+            if not window_complete:
+                if wc_override is False:
+                    wait_reason = (
+                        "window_complete is explicitly false; waiting for settled post-publish window."
+                    )
+                else:
+                    wait_reason = (
+                        "Missing publish date (published_at / shipped_at / published_date); "
+                        "pass a publish date or explicit window_complete=true to evaluate traffic regressions."
+                    )
 
         item_alerts = []
 
@@ -716,7 +847,12 @@ def evaluate_publish_watch(
         overall_supplied = any(
             v is not None for v in (b_clicks, c_clicks, b_impr, c_impr, gsc_error)
         )
-        if overall_supplied or not window_complete or (pub_date is not None and wc_override is True):
+        should_eval_overall = (
+            overall_supplied
+            or wc_override is False
+            or (pub_date is not None and (not window_complete or wc_override is True))
+        )
+        if should_eval_overall:
             traffic, t_alerts = _evaluate_traffic_scope(
                 url=url,
                 baseline_clicks=b_clicks,
@@ -729,6 +865,7 @@ def evaluate_publish_watch(
                 min_baseline_clicks=min_clicks,
                 min_baseline_impressions=min_impr,
                 is_ai=False,
+                wait_reason=wait_reason,
             )
             item_alerts.extend(t_alerts)
         else:
@@ -782,6 +919,7 @@ def evaluate_publish_watch(
                 min_baseline_clicks=min_clicks,
                 min_baseline_impressions=min_impr,
                 is_ai=True,
+                wait_reason=wait_reason,
             )
             item_alerts.extend(ai_alerts)
             if ai_traffic["status"] == "data_error":
@@ -822,6 +960,7 @@ def evaluate_publish_watch(
                 "settled_days": settled_days,
                 "window_complete": window_complete,
                 "ready_date": ready_date,
+                "wait_reason": wait_reason if item_status == "waiting_for_data" else None,
                 "status_code": status_code,
                 "html_check": html_check,
                 "traffic": traffic,
@@ -903,9 +1042,34 @@ def _linear_regression(points):
     }
 
 
+def _validate_scoreboard_row_strings(row, label, *, default_key_limit):
+    """Enforce query (500) and url/page (2048) length caps before any regex or aggregation runs."""
+    raw_q = row.get("query")
+    if isinstance(raw_q, str) and len(raw_q) > _MAX_SCOREBOARD_QUERY_LEN:
+        raise ValueError(
+            f"{label}.query exceeds maximum length ({_MAX_SCOREBOARD_QUERY_LEN} characters)"
+        )
+    for field in ("url", "page"):
+        raw_u = row.get(field)
+        if isinstance(raw_u, str) and len(raw_u) > _MAX_SCOREBOARD_URL_LEN:
+            raise ValueError(
+                f"{label}.{field} exceeds maximum length ({_MAX_SCOREBOARD_URL_LEN} characters)"
+            )
+    raw_keys = row.get("keys")
+    if isinstance(raw_keys, list):
+        for k_idx, key_val in enumerate(raw_keys):
+            if isinstance(key_val, str):
+                limit = default_key_limit if k_idx == 0 else _MAX_SCOREBOARD_URL_LEN
+                if len(key_val) > limit:
+                    raise ValueError(
+                        f"{label}.keys[{k_idx}] exceeds maximum length ({limit} characters)"
+                    )
+
+
 def _extract_query_text(row, label):
     if not isinstance(row, dict):
         raise ValueError(f"{label} must be an object")
+    _validate_scoreboard_row_strings(row, label, default_key_limit=_MAX_SCOREBOARD_QUERY_LEN)
     q = row.get("query")
     if q is None and isinstance(row.get("keys"), list) and row["keys"]:
         q = row["keys"][0]
@@ -917,6 +1081,7 @@ def _extract_query_text(row, label):
 def _extract_page_url(row, label):
     if not isinstance(row, dict):
         raise ValueError(f"{label} must be an object")
+    _validate_scoreboard_row_strings(row, label, default_key_limit=_MAX_SCOREBOARD_URL_LEN)
     url = row.get("url") or row.get("page")
     if url is None and isinstance(row.get("keys"), list) and row["keys"]:
         url = row["keys"][0]
@@ -925,13 +1090,17 @@ def _extract_page_url(row, label):
     return url.strip()
 
 
+def _is_forbidden_ai_position_key(key):
+    if not isinstance(key, str):
+        return False
+    norm = re.sub(r"[\s\-]+", "_", key.strip().casefold())
+    return norm in _FORBIDDEN_AI_POSITION_KEYS
+
+
 def _has_position_leak(obj):
     if not isinstance(obj, dict):
         return False
-    return any(
-        isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS
-        for key in obj
-    )
+    return any(_is_forbidden_ai_position_key(key) for key in obj)
 
 
 def _check_envelope_error(payload, label):
@@ -1049,6 +1218,10 @@ def _normalize_t2_paths(t2_paths):
     for idx, p in enumerate(t2_paths):
         if not isinstance(p, str) or not p.strip():
             raise ValueError(f"t2_paths[{idx}] must be a non-empty string")
+        if len(p) > _MAX_SCOREBOARD_URL_LEN:
+            raise ValueError(
+                f"t2_paths[{idx}] exceeds maximum length ({_MAX_SCOREBOARD_URL_LEN} characters)"
+            )
         cleaned = p.strip()
         if cleaned.startswith(("http://", "https://")):
             cleaned = urlsplit(cleaned).path or "/"
@@ -1212,6 +1385,7 @@ def _unpack_page_collection(payload, label, *, reject_position=False):
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(f"{label}[{idx}] must be an object")
+        _validate_scoreboard_row_strings(row, f"{label}[{idx}]", default_key_limit=_MAX_SCOREBOARD_URL_LEN)
         if reject_position and _has_position_leak(row):
             return (
                 None,
@@ -1522,13 +1696,18 @@ def compute_seo_scoreboard(
                     if len(rows_to_scan) == 0:
                         ai_block["empty_rows"] = True
 
-            # Strict presence-based position-leak guard on generativeAi rows
+            # Strict presence-based position-leak guard and string-length caps on generativeAi rows
             if error_code is None:
                 for r_idx, r in enumerate(rows_to_scan):
                     if not isinstance(r, dict):
                         error_code = "malformed_gsc_response"
                         error_msg = f"weeks[{idx}].ai_queries[{r_idx}] must be an object"
                         break
+                    _validate_scoreboard_row_strings(
+                        r,
+                        f"weeks[{idx}].ai_queries[{r_idx}]",
+                        default_key_limit=_MAX_SCOREBOARD_QUERY_LEN,
+                    )
                     if _has_position_leak(r):
                         leak_found = True
                         error_code = "position_leak"

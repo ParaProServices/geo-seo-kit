@@ -31,8 +31,27 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _MAX_SAFE_COUNT = 10**15
 _MAX_SAFE_POSITION = 10_000.0
+_MAX_SCOREBOARD_QUERY_LEN = 500
+_MAX_SCOREBOARD_URL_LEN = 2048
 _FORBIDDEN_AI_POSITION_KEYS = frozenset(
-    {"position", "position_before", "position_after"}
+    {
+        "position",
+        "position_before",
+        "position_after",
+        "position_delta",
+        "positionbefore",
+        "positionafter",
+        "positiondelta",
+        "avg_position",
+        "average_position",
+        "averageposition",
+        "avgposition",
+        "avg_position_before",
+        "avg_position_after",
+        "average_position_before",
+        "average_position_after",
+        "pos",
+    }
 )
 _FORBIDDEN_DIMENSION_KEYS = frozenset(
     {
@@ -55,6 +74,10 @@ class _AiScopeDataError(ValueError):
     """Internal marker for AI-scoped data validation errors."""
 
 
+class _InputLengthError(ValueError):
+    """Internal marker for oversized query/URL inputs rejected before regex evaluation."""
+
+
 def _compile_brand_regex(pattern: str | None) -> re.Pattern[str]:
     require(
         isinstance(pattern, str) and bool(pattern.strip()),
@@ -65,7 +88,14 @@ def _compile_brand_regex(pattern: str | None) -> re.Pattern[str]:
 
 
 def _compile_t1_regex(pattern: str | None) -> re.Pattern[str]:
-    if pattern is None or pattern == DEFAULT_T1_REGEX:
+    if pattern is None:
+        return _DEFAULT_T1_RE
+    require(
+        isinstance(pattern, str) and bool(pattern.strip()),
+        "t1_regex must be a non-empty regex string",
+    )
+    assert isinstance(pattern, str)
+    if pattern == DEFAULT_T1_REGEX:
         return _DEFAULT_T1_RE
     return gsc._compile_safe_custom_regex(pattern)
 
@@ -176,6 +206,10 @@ def _multiplier(current: int, baseline: int) -> float | None:
 
 def _normalize_page_path(raw: str) -> str:
     require(isinstance(raw, str) and raw.strip(), "Page URL or path must be a non-empty string")
+    if len(raw) > _MAX_SCOREBOARD_URL_LEN:
+        raise _InputLengthError(
+            f"Page URL or path exceeds maximum length ({_MAX_SCOREBOARD_URL_LEN} characters)"
+        )
     text = raw.strip()
     parsed = urlsplit(text)
     path = parsed.path
@@ -249,9 +283,13 @@ def _check_dimensionless_dict(d: dict[str, Any], label: str) -> None:
             )
 
 
+def _norm_ai_key(key: str) -> str:
+    return re.sub(r"[\s\-]+", "_", key.strip().casefold())
+
+
 def _check_no_ai_position(row: dict[str, Any], label: str) -> None:
     for key in row:
-        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS:
+        if isinstance(key, str) and _norm_ai_key(key) in _FORBIDDEN_AI_POSITION_KEYS:
             raise _AiScopeDataError(
                 f"{label} contains '{key}'; Google Search Console returns no position metric "
                 "for scope=generativeAi, which indicates a connector dropped the scope parameter "
@@ -367,6 +405,10 @@ def _extract_query_text(row: dict[str, Any], label: str) -> str:
         raw = row["keys"][0]
     require(isinstance(raw, str) and raw.strip(), f"{label} missing query string")
     assert isinstance(raw, str)
+    if len(raw) > _MAX_SCOREBOARD_QUERY_LEN:
+        raise _InputLengthError(
+            f"{label} query exceeds maximum length ({_MAX_SCOREBOARD_QUERY_LEN} characters)"
+        )
     return raw.strip()
 
 
@@ -376,6 +418,10 @@ def _extract_page_url(row: dict[str, Any], label: str) -> str:
         raw = row["keys"][0]
     require(isinstance(raw, str) and raw.strip(), f"{label} missing page URL or path")
     assert isinstance(raw, str)
+    if len(raw) > _MAX_SCOREBOARD_URL_LEN:
+        raise _InputLengthError(
+            f"{label} page URL exceeds maximum length ({_MAX_SCOREBOARD_URL_LEN} characters)"
+        )
     return raw.strip()
 
 
@@ -1257,7 +1303,7 @@ def classify_pages(
         elif (
             path != "/"
             and pos is not None
-            and striking_min_pos <= pos <= striking_max_pos
+            and min_pos <= pos <= max_pos
         ):
             t4.append(p)
         else:
@@ -1276,7 +1322,7 @@ def classify_pages(
             t4,
             name="striking_distance",
             status="ok",
-            position_range=[striking_min_pos, striking_max_pos],
+            position_range=[min_pos, max_pos],
         ),
     }
 
@@ -1310,6 +1356,8 @@ def classify_ai_pages(
             }
         assert raw_ai_rows is not None
         norm_ai = _aggregate_page_rows(raw_ai_rows, label="ai_pages", include_position=False)
+    except _InputLengthError:
+        raise
     except ValueError as exc:
         return {
             "ok": False,
@@ -1368,7 +1416,7 @@ def classify_ai_pages(
                 else:
                     matched_t4_count += 1
                     enriched = {**p, "overall_position": pos}
-                    if striking_min_pos <= pos <= striking_max_pos:
+                    if min_pos <= pos <= max_pos:
                         t4.append(enriched)
                     else:
                         t3.append(enriched)
@@ -1393,7 +1441,7 @@ def classify_ai_pages(
     track_4_extra: dict[str, Any] = {
         "name": "striking_distance",
         "status": t4_status,
-        "position_range": [striking_min_pos, striking_max_pos],
+        "position_range": [min_pos, max_pos],
         "matched_pages": matched_t4_count,
         "unmatched_pages": unmatched_t4_count,
     }

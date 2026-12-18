@@ -629,18 +629,27 @@ class AstraReviewRegressionTests(unittest.TestCase):
             "aeo_evaluate_publish_watch",
             {
                 "as_of": "2026-06-15",
-                "items": [{"url": "https://x.test", **{**base, "current_impr_7d": None}}],
+                "items": [
+                    {"url": "https://x.test", "window_complete": True, **{**base, "current_impr_7d": None}}
+                ],
             },
         )["items"][0]
         self.assertEqual(res_b02_a["status"], "data_error")
         self.assertFalse(res_b02_a["traffic"]["rollback_recommended"])
 
-        # B02: current-only without baseline -> data_error (NEVER ok!)
+        # B02: current-only without baseline on complete window -> data_error (NEVER ok!)
         res_b02_b = call(
             "aeo_evaluate_publish_watch",
             {
                 "as_of": "2026-06-15",
-                "items": [{"url": "https://x.test", "current_clicks_7d": 12, "current_impr_7d": 100}],
+                "items": [
+                    {
+                        "url": "https://x.test",
+                        "window_complete": True,
+                        "current_clicks_7d": 12,
+                        "current_impr_7d": 100,
+                    }
+                ],
             },
         )["items"][0]
         self.assertEqual(res_b02_b["status"], "data_error")
@@ -697,6 +706,7 @@ class AstraReviewRegressionTests(unittest.TestCase):
                 "items": [
                     {
                         "url": "https://x.test",
+                        "published_at": "2026-06-01",
                         "baseline_clicks_7d": 10000,
                         "current_clicks_7d": 7501,
                         "baseline_impr_7d": 1000,
@@ -715,6 +725,7 @@ class AstraReviewRegressionTests(unittest.TestCase):
                 "items": [
                     {
                         "url": "https://x.test",
+                        "published_at": "2026-06-01",
                         "baseline_clicks_7d": 10000,
                         "current_clicks_7d": 7500,
                         "baseline_impr_7d": 1000,
@@ -733,6 +744,7 @@ class AstraReviewRegressionTests(unittest.TestCase):
                 "items": [
                     {
                         "url": "https://x.test",
+                        "window_complete": True,
                         "baseline_clicks_7d": 1,
                         "current_clicks_7d": 0,
                         "baseline_impr_7d": 10,
@@ -756,6 +768,7 @@ class AstraReviewRegressionTests(unittest.TestCase):
                 "items": [
                     {
                         "url": "https://x.test",
+                        "window_complete": True,
                         "baseline_clicks_7d": 1,
                         "current_clicks_7d": 0,
                         "baseline_impressions_7d": 10,
@@ -1275,6 +1288,472 @@ class AstraReviewRegressionTests(unittest.TestCase):
         for bad_n in (True, False, 0, 51, -1):
             with self.assertRaises(ValueError):
                 prioritize_findings(orphan_urls=["/a"], top_n=bad_n)
+
+
+class FableDeltaAuditRegressionTests(unittest.TestCase):
+    """Regression tests for Fable 5.2 delta audit findings (M1, M2, M3, M4, N2, N8, N9)."""
+
+    def test_m1_regex_screener_empty_brace_and_nested_alt_propagation(self):
+        from parapro_aeo_mcp.audits import _compile_safe_custom_regex
+
+        hostile_patterns = (
+            "(a{,}){,}b",
+            "(a{,}a{,}){,}b",
+            "((a{,}))+b",
+            "a{,}a{,}b",
+            "((a|aa))+b",
+            "(?:(a|aa))+b",
+            "(?:(?:a|aa))*b",
+            "((a|aa)){2,}b",
+            r"((\w|\w\w))+$",
+        )
+        base_weeks = [
+            {
+                "week_start": "2026-06-01",
+                "queries": [{"query": "a" * 500, "clicks": 1, "impressions": 10}],
+            }
+        ]
+        pages = [{"url": "https://example.invalid/" + "a" * 450, "clicks": 1, "impressions": 10, "position": 5.0}]
+        session = _ready_session()
+
+        for idx, pat in enumerate(hostile_patterns, start=200):
+            with self.subTest(pattern=pat):
+                t0 = time.perf_counter()
+                with self.assertRaises(ValueError):
+                    _compile_safe_custom_regex(pat)
+                with self.assertRaises(ValueError):
+                    compute_seo_scoreboard(base_weeks, brand_regex=pat)
+                with self.assertRaises(ValueError):
+                    compute_seo_scoreboard(base_weeks, brand_regex="acme", pages=pages, t1_regex=pat)
+                resp = session.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": idx,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "aeo_compute_seo_scoreboard",
+                            "arguments": {"weeks": base_weeks, "brand_regex": pat},
+                        },
+                    }
+                )
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertNotIn("error", resp, resp)
+                self.assertTrue(resp["result"]["isError"], resp)
+                self.assertLess(dt_ms, 50.0, f"Pattern {pat!r} took {dt_ms:.2f}ms")
+
+        # Benign unquantified nested groups and bounded optional quantifiers remain accepted
+        for safe_pat in ("((pricing|cost))", "((a|b))((c|d))", "a{,1}b"):
+            with self.subTest(safe_pattern=safe_pat):
+                compiled = _compile_safe_custom_regex(safe_pat)
+                self.assertIsNotNone(compiled)
+
+    def test_m2_scoreboard_query_and_url_length_caps_block_quadratic_regex(self):
+        session = _ready_session()
+        long_q = "a" * 60_000
+        long_url = "https://example.invalid/" + "a" * 2_500
+
+        # 60,000-char query with quadratic-on-unbounded-input brand_regex="a*b" rejected in <50ms
+        t0 = time.perf_counter()
+        resp = session.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 301,
+                "method": "tools/call",
+                "params": {
+                    "name": "aeo_compute_seo_scoreboard",
+                    "arguments": {
+                        "brand_regex": "a*b",
+                        "weeks": [
+                            {
+                                "week_start": "2026-06-01",
+                                "queries": [{"query": long_q, "clicks": 1, "impressions": 10}],
+                            }
+                        ],
+                    },
+                },
+            }
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertNotIn("error", resp, resp)
+        self.assertTrue(resp["result"]["isError"], resp)
+        self.assertLess(dt_ms, 50.0, f"M2 60k query rejection took {dt_ms:.2f}ms")
+
+        # Direct Python calls and all row entry points enforce 500-char query and 2048-char url/page caps
+        oversized_cases = (
+            {
+                "weeks": [{"week_start": "2026-06-01", "queries": [{"query": "a" * 501, "clicks": 1, "impressions": 10}]}],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [{"week_start": "2026-06-01", "rows": [{"query": "a" * 501, "clicks": 1, "impressions": 10}]}],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [
+                    {
+                        "week_start": "2026-06-01",
+                        "queries": {"rows": [{"keys": ["a" * 501], "clicks": 1, "impressions": 10}]},
+                    }
+                ],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [
+                    {
+                        "week_start": "2026-06-01",
+                        "queries": [],
+                        "ai_queries": [{"query": "a" * 501, "clicks": 1, "impressions": 10}],
+                    }
+                ],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [
+                    {
+                        "week_start": "2026-06-01",
+                        "queries": [],
+                        "ai_rows": [{"keys": ["a" * 501], "clicks": 1, "impressions": 10}],
+                    }
+                ],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [
+                    {
+                        "week_start": "2026-06-01",
+                        "queries": [],
+                        "ai_response": {"rows": [{"query": "a" * 501, "clicks": 1, "impressions": 10}]},
+                    }
+                ],
+                "brand_regex": "a*b",
+            },
+            {
+                "weeks": [{"week_start": "2026-06-01", "queries": []}],
+                "brand_regex": "acme",
+                "pages": [{"url": long_url, "clicks": 1, "impressions": 10, "position": 5.0}],
+            },
+            {
+                "weeks": [{"week_start": "2026-06-01", "queries": []}],
+                "brand_regex": "acme",
+                "pages": [{"page": long_url, "clicks": 1, "impressions": 10, "position": 5.0}],
+            },
+            {
+                "weeks": [{"week_start": "2026-06-01", "queries": []}],
+                "brand_regex": "acme",
+                "ai_pages": [{"url": long_url, "clicks": 1, "impressions": 10}],
+            },
+        )
+        for case_idx, kwargs in enumerate(oversized_cases, start=310):
+            with self.subTest(case=case_idx):
+                with self.assertRaises(ValueError):
+                    compute_seo_scoreboard(**kwargs)
+                resp_c = session.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": case_idx,
+                        "method": "tools/call",
+                        "params": {"name": "aeo_compute_seo_scoreboard", "arguments": kwargs},
+                    }
+                )
+                self.assertNotIn("error", resp_c, resp_c)
+                self.assertTrue(resp_c["result"]["isError"], resp_c)
+
+        # Boundary: exact 500-char query and 2048-char url succeed
+        exact_q = "q" * 500
+        exact_url = "https://example.invalid/" + "p" * (2048 - len("https://example.invalid/"))
+        ok_res = call(
+            "aeo_compute_seo_scoreboard",
+            {
+                "brand_regex": "a*b",
+                "weeks": [{"week_start": "2026-06-01", "queries": [{"query": exact_q, "clicks": 1, "impressions": 10}]}],
+                "pages": [{"url": exact_url, "clicks": 1, "impressions": 10, "position": 5.0}],
+            },
+        )
+        self.assertTrue(ok_res["ok"])
+
+    def test_m3_hostile_html_pre_screen_and_item_batch_caps(self):
+        from parapro_aeo_mcp.watch_scoreboard import _inspect_html_offline
+
+        session = _ready_session()
+        shapes = ("<x", "<!--", "<!-- >", "<?", "</", "<![CDATA[", "<![CDATA[ >", "<!")
+
+        # All 8 hostile shapes at 100,000 and 250,000 chars fail fast (<0.1s) with ValueError / isError=True
+        req_id = 400
+        for token in shapes:
+            for size in (100_000, 250_000):
+                payload = (token * ((size // len(token)) + 1))[:size]
+                req_id += 1
+                with self.subTest(token=token, size=size):
+                    t0 = time.perf_counter()
+                    with self.assertRaises(ValueError) as ctx:
+                        _inspect_html_offline(payload)
+                    dt_direct = time.perf_counter() - t0
+                    self.assertIn("Malformed HTML", str(ctx.exception))
+                    self.assertLess(dt_direct, 0.1, f"_inspect_html_offline({token!r}, {size}) took {dt_direct:.4f}s")
+
+                    t1 = time.perf_counter()
+                    resp = session.handle(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "aeo_evaluate_publish_watch",
+                                "arguments": {
+                                    "items": [{"url": "https://example.invalid/hostile", "html": payload}]
+                                },
+                            },
+                        }
+                    )
+                    dt_sess = time.perf_counter() - t1
+                    self.assertNotIn("error", resp, resp)
+                    self.assertTrue(resp["result"]["isError"], resp)
+                    self.assertLess(dt_sess, 0.1, f"Session.handle({token!r}, {size}) took {dt_sess:.4f}s")
+
+        # Per-item cap: 250,001 chars rejected cleanly
+        over_item = "<p>" + ("a" * 249_995) + "</p>"
+        self.assertGreater(len(over_item), 250_000)
+        with self.assertRaises(ValueError):
+            call("aeo_evaluate_publish_watch", {"items": [{"url": "https://example.invalid/big", "html": over_item}]})
+        with self.assertRaises(ValueError):
+            evaluate_publish_watch([{"url": "https://example.invalid/big", "html": over_item}])
+
+        # Batch total cap: 5 x 220,000 = 1,100,000 > 1,000,000 rejected; 4 x 250,000 = 1,000,000 accepted
+        html_prefix = (
+            "<html><head><title>T</title><meta name='description' content='D'>"
+            "<link rel='canonical' href='https://example.invalid/p'></head><body>"
+        )
+        html_suffix = "</body></html>"
+        overhead = len(html_prefix) + len(html_suffix)
+        chunk_220k = html_prefix + ("x" * (220_000 - overhead)) + html_suffix
+        self.assertEqual(len(chunk_220k), 220_000)
+        with self.assertRaises(ValueError) as ctx_batch:
+            call(
+                "aeo_evaluate_publish_watch",
+                {"items": [{"url": f"https://example.invalid/p{i}", "html": chunk_220k} for i in range(5)]},
+            )
+        self.assertIn("batch maximum", str(ctx_batch.exception))
+
+        chunk_250k = html_prefix + ("x" * (250_000 - overhead)) + html_suffix
+        self.assertEqual(len(chunk_250k), 250_000)
+        ok_batch = call(
+            "aeo_evaluate_publish_watch",
+            {"items": [{"url": f"https://example.invalid/p{i}", "html": chunk_250k} for i in range(4)]},
+        )
+        self.assertTrue(ok_batch["ok"])
+
+    def test_m4_lag_guard_fails_closed_without_publish_date_unless_window_complete_true(self):
+        zero_metrics = {
+            "url": "https://example.invalid/lag-check",
+            "baseline_clicks_7d": 100,
+            "current_clicks_7d": 0,
+            "baseline_impr_7d": 1000,
+            "current_impr_7d": 0,
+        }
+        # No publish date and no window_complete -> MUST fail closed to waiting_for_data, ok=True!
+        res_no_date = call(
+            "aeo_evaluate_publish_watch",
+            {"as_of": "2026-06-02", "items": [zero_metrics]},
+        )
+        self.assertTrue(res_no_date["ok"])
+        item = res_no_date["items"][0]
+        self.assertEqual(item["status"], "waiting_for_data")
+        self.assertFalse(item["window_complete"])
+        self.assertEqual(item["traffic"]["status"], "waiting_for_data")
+        self.assertFalse(item["traffic"]["rollback_recommended"])
+        self.assertEqual(item["alerts"], [])
+        self.assertIn("publish date", item["wait_reason"].lower())
+        self.assertIn("window_complete=true", item["wait_reason"].lower())
+        self.assertIn("publish date", item["traffic"]["reason"].lower())
+
+        # AI-only metrics without publish date also fail closed to waiting_for_data
+        res_ai_no_date = call(
+            "aeo_evaluate_publish_watch",
+            {
+                "as_of": "2026-06-02",
+                "items": [
+                    {
+                        "url": "https://example.invalid/ai-lag",
+                        "baseline_ai_clicks_7d": 30,
+                        "current_ai_clicks_7d": 0,
+                        "baseline_ai_impr_7d": 300,
+                        "current_ai_impr_7d": 0,
+                    }
+                ],
+            },
+        )
+        self.assertTrue(res_ai_no_date["ok"])
+        self.assertEqual(res_ai_no_date["items"][0]["status"], "waiting_for_data")
+        self.assertFalse(res_ai_no_date["items"][0]["window_complete"])
+
+        # Explicit window_complete=True evaluates rollback_alert even without a publish date
+        res_explicit_true = call(
+            "aeo_evaluate_publish_watch",
+            {"as_of": "2026-06-02", "items": [{**zero_metrics, "window_complete": True}]},
+        )
+        self.assertFalse(res_explicit_true["ok"])
+        self.assertEqual(res_explicit_true["items"][0]["status"], "rollback_alert")
+        self.assertTrue(res_explicit_true["items"][0]["window_complete"])
+
+        # Direct Python call rejects misspelled keys (e.g. ship_date) just like schema validation
+        with self.assertRaises(ValueError):
+            evaluate_publish_watch([{**zero_metrics, "ship_date": "2026-06-01"}], as_of="2026-06-02")
+
+    def test_n2_expanded_position_leak_keys_in_scoreboard_and_gsc_delta(self):
+        leak_keys = (
+            "avg_position",
+            "average_position",
+            "averagePosition",
+            "avgPosition",
+            "pos",
+            "position_delta",
+            "avg_position_before",
+            "avg_position_after",
+        )
+        for key in leak_keys:
+            with self.subTest(scoreboard_key=key):
+                res = call(
+                    "aeo_compute_seo_scoreboard",
+                    {
+                        "brand_regex": "acme",
+                        "weeks": [
+                            {
+                                "week_start": "2026-06-01",
+                                "queries": [{"query": "q", "clicks": 10, "impressions": 100}],
+                                "ai_queries": [{"query": "q", "clicks": 2, "impressions": 20, key: 4.5}],
+                            }
+                        ],
+                    },
+                )
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["weeks"][0]["ai_search"]["status"], "data_error")
+                self.assertEqual(res["weeks"][0]["ai_search"]["error_code"], "position_leak")
+
+                res_tot = call(
+                    "aeo_compute_seo_scoreboard",
+                    {
+                        "brand_regex": "acme",
+                        "weeks": [
+                            {
+                                "week_start": "2026-06-01",
+                                "queries": [],
+                                "ai_totals": {"clicks": 2, "impressions": 20, key: 4.5},
+                            }
+                        ],
+                    },
+                )
+                self.assertFalse(res_tot["ok"])
+                self.assertEqual(res_tot["weeks"][0]["ai_search"]["error_code"], "position_leak")
+
+            with self.subTest(gsc_delta_key=key):
+                base_row = {
+                    "url": "/p",
+                    "clicks_before": 10,
+                    "clicks_after": 5,
+                    "impressions_before": 100,
+                    "impressions_after": 90,
+                }
+                with self.assertRaises(ValueError) as ctx_row:
+                    classify_gsc_delta(rows=[{**base_row, key: 4.2}], scope="generativeAi")
+                self.assertIn("position_leak", str(ctx_row.exception))
+
+                with self.assertRaises(ValueError) as ctx_tot:
+                    classify_gsc_delta(
+                        rows=[base_row],
+                        scope="generativeAi",
+                        ai_totals_before={"clicks": 10, "impressions": 100, key: 4.2},
+                    )
+                self.assertIn("position_leak", str(ctx_tot.exception))
+
+        # CSV columns with avg_position_before/after and normalized aliases rejected in generativeAi scope
+        for extra_cols, extra_vals in (
+            ("avg_position_before,avg_position_after", "3.0,4.0"),
+            ("avg_position", "3.5"),
+            ("averagePosition", "3.5"),
+            ("pos", "3.5"),
+            ("position_delta", "1.2"),
+        ):
+            csv_bad = (
+                f"url,clicks_before,clicks_after,impressions_before,impressions_after,{extra_cols}\n"
+                f"/p,10,5,100,90,{extra_vals}\n"
+            )
+            with self.subTest(csv_cols=extra_cols):
+                with self.assertRaises(ValueError) as ctx_csv:
+                    classify_gsc_delta(csv_text=csv_bad, scope="generativeAi")
+                self.assertIn("position_leak", str(ctx_csv.exception))
+
+    def test_n8_deeply_nested_jsonld_counted_as_invalid_batch_continues(self):
+        deep_jsonld = ("[" * 100_000) + ("]" * 100_000)
+        html_deep = (
+            "<html><head><title>Deep JSON-LD Page</title>"
+            '<meta name="description" content="Desc">'
+            '<link rel="canonical" href="https://example.invalid/deep">'
+            f'<script type="application/ld+json">{deep_jsonld}</script>'
+            "</head><body><p>Body</p></body></html>"
+        )
+        html_good = (
+            "<html><head><title>Healthy Page</title>"
+            '<meta name="description" content="Healthy desc">'
+            '<link rel="canonical" href="https://example.invalid/good">'
+            '<script type="application/ld+json">{"@type":"Article","headline":"Healthy"}</script>'
+            "</head><body><p>Body</p></body></html>"
+        )
+        session = _ready_session()
+        resp = session.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 500,
+                "method": "tools/call",
+                "params": {
+                    "name": "aeo_evaluate_publish_watch",
+                    "arguments": {
+                        "items": [
+                            {"url": "https://example.invalid/deep", "html": html_deep},
+                            {"url": "https://example.invalid/good", "html": html_good},
+                        ]
+                    },
+                },
+            }
+        )
+        self.assertNotIn("error", resp, resp)
+        self.assertFalse(resp["result"]["isError"], resp)
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(len(payload["items"]), 2)
+        item0, item1 = payload["items"]
+        self.assertEqual(item0["html_check"]["jsonld_count"], 1)
+        self.assertEqual(item0["html_check"]["jsonld_valid_count"], 0)
+        self.assertEqual(len(item0["html_check"]["jsonld_errors"]), 1)
+        self.assertIn("invalid_jsonld", [iss["code"] for iss in item0["html_check"]["issues"]])
+        self.assertEqual(item1["status"], "ok")
+        self.assertEqual(item1["html_check"]["jsonld_valid_count"], 1)
+
+    def test_n9_title_parsing_unclosed_and_self_closing_empty_prefix(self):
+        from parapro_aeo_mcp.watch_scoreboard import _inspect_html_offline
+
+        # Unclosed <title>Foo flushes on close() -> yields "Foo"
+        res_unclosed = _inspect_html_offline(
+            '<html><head><meta name="description" content="Desc">'
+            '<link rel="canonical" href="https://example.invalid/u"><title>Foo'
+        )
+        self.assertEqual(res_unclosed["title"], "Foo")
+        self.assertEqual(res_unclosed["title_count"], 1)
+        self.assertNotIn("missing_title", [i["code"] for i in res_unclosed["issues"]])
+
+        # Self-closing empty <title/> before real <title>Real</title> -> yields "Real"
+        res_self_closing = _inspect_html_offline(
+            "<html><head><title/><title>Real</title>"
+            '<meta name="description" content="Desc">'
+            '<link rel="canonical" href="https://example.invalid/s"></head></html>'
+        )
+        self.assertEqual(res_self_closing["title"], "Real")
+        self.assertEqual(res_self_closing["title_count"], 1)
+        self.assertEqual(res_self_closing["issues"], [])
+
+        # Unclosed whitespace-only <title>   still reports missing_title
+        res_ws = _inspect_html_offline("<title>   ")
+        self.assertIsNone(res_ws["title"])
+        self.assertIn("missing_title", [i["code"] for i in res_ws["issues"]])
 
 
 if __name__ == "__main__":

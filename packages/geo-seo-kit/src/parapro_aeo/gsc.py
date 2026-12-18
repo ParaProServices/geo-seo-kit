@@ -163,9 +163,11 @@ def _parse_regex_quantifier(pattern, pos):
             end += 1
         return "?", end, False, 0, 1
     if ch == "{":
-        m = re.match(r"\{(?:(\d+)(?:,(\d*))?|,(\d+))\}[?+]?", pattern[pos:])
+        m = re.match(r"\{(?:(\d+)(?:,(\d*))?|,(\d*))\}[?+]?", pattern[pos:])
         if m:
             if m.group(3) is not None:
+                if m.group(3) == "":
+                    return "{}", pos + m.end(), True, 0, None
                 hi = int(m.group(3))
                 if hi > _MAX_CUSTOM_REGEX_REPEAT:
                     raise ValueError(
@@ -253,7 +255,7 @@ def _has_unsafe_quantifier_nesting(pattern):
             continue
         if ch == ")":
             group_flags = stack.pop() if len(stack) > 1 else [False, False, False, 0]
-            if group_flags[1]:
+            if group_flags[3] > 0:
                 alt_groups += 1
                 branch_product *= group_flags[3] + 1
                 if alt_groups > _MAX_CUSTOM_REGEX_ALT_GROUPS or branch_product > _MAX_CUSTOM_REGEX_BRANCH_PRODUCT:
@@ -282,6 +284,7 @@ def _has_unsafe_quantifier_nesting(pattern):
                 prev_was_quant = True
             else:
                 stack[-1][0] = stack[-1][0] or group_flags[0]
+                stack[-1][1] = stack[-1][1] or group_flags[1]
                 stack[-1][2] = stack[-1][2] or group_flags[2]
                 prev_was_quant = False
             continue
