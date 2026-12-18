@@ -628,7 +628,7 @@ def _command_path_warning(cmd=COMMAND):
         display_cmd = "<redacted command>" if secret(cmd) else cmd
         return (
             f"WARN {display_cmd} not found on PATH: run "
-            '"python -m pip install geo-seo-kit-mcp==0.3.2" in the environment your client launches, '
+            '"python -m pip install geo-seo-kit-mcp==0.4.0" in the environment your client launches, '
             "or register an absolute path with --command."
         )
     return None

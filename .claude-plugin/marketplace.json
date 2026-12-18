@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Open-source SEO, AEO, GEO & LLM visibility CLI (geo-seo-kit), 24-tool read-only stdio MCP server (geo-seo-mcp), and portable Agent Skills.",
-    "version": "0.3.3",
+    "version": "0.4.0",
     "homepage": "https://github.com/ParaProServices/geo-seo-kit",
     "license": "MIT"
   },
@@ -15,7 +15,7 @@
     {
       "name": "geo-seo-kit",
       "description": "Zero-runtime-dependency SEO/AEO/GEO toolkit combining geo-seo-kit CLI, 24-tool read-only stdio MCP server (uvx geo-seo-kit-mcp, io.github.ParaProServices/geo-seo-mcp), site setup verifier, and 11 portable Agent Skills.",
-      "version": "0.3.3",
+      "version": "0.4.0",
       "author": {
         "name": "ParaProServices, LLC",
         "url": "https://github.com/ParaProServices"

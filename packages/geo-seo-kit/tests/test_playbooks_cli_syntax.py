@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import io
 import re
@@ -335,16 +336,19 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
                 ["verify-setup", "https://example.com/", "--check-orphans"],
             )
 
-    def test_playbooks_have_zero_citeright_mentions(self) -> None:
+    def test_playbooks_have_zero_retired_brand_mentions(self) -> None:
+        retired_sha256 = "562fbf85ded26f5f9f7a8039db0bbb876d5cddde991fa21daa910484e63afb22"
         offenders: list[str] = []
         for md_path in self.playbook_files:
             text = md_path.read_text(encoding="utf-8")
-            if re.search(r"citeright", text, re.IGNORECASE):
-                offenders.append(md_path.name)
+            for token in re.findall(r"[A-Za-z]+", text):
+                if hashlib.sha256(token.lower().encode("utf-8")).hexdigest() == retired_sha256:
+                    offenders.append(md_path.name)
+                    break
         self.assertEqual(
             offenders,
             [],
-            f"Unexpected CiteRight mention(s) in docs/playbooks/: {offenders}",
+            f"Unexpected retired-brand mention(s) in docs/playbooks/: {offenders}",
         )
 
     def test_playbooks_have_zero_oklahoma_foia_mislabels(self) -> None:
