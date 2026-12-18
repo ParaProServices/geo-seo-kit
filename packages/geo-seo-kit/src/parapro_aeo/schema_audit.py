@@ -56,9 +56,41 @@ TYPE_FIELD_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "HowTo": (("name", "step"), ("description", "totalTime")),
     "Person": (("name",), ("url", "sameAs", "jobTitle")),
     "LegalService": (("name",), ("url", "areaServed", "description")),
+    "Product": (("name",), ("image", "description", "offers", "brand", "sku", "aggregateRating")),
+    "Offer": (("price", "priceCurrency"), ("availability", "url", "itemCondition", "seller")),
+    "LocalBusiness": (
+        ("name", "address"),
+        ("telephone", "url", "openingHoursSpecification", "geo", "image", "priceRange"),
+    ),
+    "Event": (
+        ("name", "startDate", "location"),
+        ("endDate", "description", "image", "offers", "organizer", "eventStatus", "eventAttendanceMode"),
+    ),
 }
 
 _LEAKAGE_FIELDS = ("url", "@id", "sameAs", "mainEntityOfPage")
+_PRICE_SPEC_TYPES = frozenset(
+    {
+        "PriceSpecification",
+        "UnitPriceSpecification",
+        "CompoundPriceSpecification",
+        "DeliveryChargeSpecification",
+        "PaymentChargeSpecification",
+    }
+)
+
+
+def _offer_price_spec_has_field(node: dict[str, Any], field_name: str) -> bool:
+    """Return True if Offer.priceSpecification supplies a non-empty pricing field."""
+    for spec in _as_list(node.get("priceSpecification")):
+        if not isinstance(spec, dict) or _is_id_only_ref(spec):
+            continue
+        spec_types = _types(spec)
+        if spec_types and not any(st in _PRICE_SPEC_TYPES for st in spec_types):
+            continue
+        if _is_nonempty(spec.get(field_name)):
+            return True
+    return False
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -540,7 +572,14 @@ def audit_schema(
                 if t in TYPE_FIELD_RULES:
                     req_fields, rec_fields = TYPE_FIELD_RULES[t]
                     for rf in req_fields:
-                        if not _is_nonempty(node.get(rf)):
+                        present = _is_nonempty(node.get(rf))
+                        if (
+                            not present
+                            and t == "Offer"
+                            and rf in ("price", "priceCurrency")
+                        ):
+                            present = _offer_price_spec_has_field(node, rf)
+                        if not present:
                             missing_req.append(rf)
                             add_finding(
                                 "schema_missing_required_field",
@@ -775,6 +814,15 @@ def audit_schema(
             "medium",
             f"Page is marked noindex ({', '.join(page_noindex_sources)}) yet emits {len(nodes_report)} JSON-LD node(s) ({', '.join(sorted(unique_types))}).",
             "Suppress rich entity JSON-LD on noindex pages or remove the unintended noindex directive.",
+        )
+
+    # 6. Informational note for FAQPage (Google removed FAQPage rich results on 2026-05-07)
+    if "FAQPage" in unique_types:
+        add_finding(
+            "schema_faqpage_google_rich_result_removed",
+            "info",
+            "FAQPage JSON-LD detected. Google removed FAQPage rich results from Search on 2026-05-07; keep FAQPage for entity/AI clarity rather than expecting Google SERP FAQ rich snippets.",
+            "No urgent change required — FAQPage remains valid Schema.org for AI/entity clarity, though Google Search no longer displays FAQPage rich results (removed 2026-05-07).",
         )
 
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}

@@ -1,9 +1,12 @@
 """Compare public sources with a versioned, last-good ledger."""
 
 import csv
+import difflib
 import hashlib
 import http.client
+import importlib.resources
 import io
+import ipaddress
 import json
 import re
 import sys
@@ -15,6 +18,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 from .common import (
+    decode_json,
     distinct,
     fields,
     md,
@@ -31,7 +35,24 @@ from .network import bounded_body, get, normalized, parse_url
 LIMIT = 12 * 1024 * 1024
 VERSION = 2  # Increment if digest semantics change.
 
-MIME = {"main": "text/html", "pdf": "application/pdf", "zip_csv": "application/zip"}
+MAX_SNAPSHOT_LINES = 300
+MAX_SNAPSHOT_LINE_CHARS = 240
+MAX_SNAPSHOT_BYTES = 24_576
+MAX_SNAPSHOT_PREFIXES = 2_000
+MAX_CHANGELOG_DIFF_LINES = 120
+MAX_CHANGELOG_PREFIX_ITEMS = 150
+
+PRESETS = {
+    "official-docs": "official_standards_sources.json",
+}
+
+MIME = {
+    "main": "text/html",
+    "pdf": "application/pdf",
+    "zip_csv": "application/zip",
+    "json": "application/json",
+    "text": "text/plain",
+}
 ACCEPTED_MIMES = {
     "main": {"text/html", "application/xhtml+xml"},
     "pdf": {"application/pdf", "application/octet-stream"},
@@ -40,8 +61,21 @@ ACCEPTED_MIMES = {
         "application/x-zip-compressed",
         "application/octet-stream",
     },
+    "json": {
+        "application/json",
+        "application/schema+json",
+        "application/octet-stream",
+        "text/json",
+        "text/plain",
+    },
+    "text": {
+        "text/plain",
+        "text/markdown",
+        "text/html",
+        "application/xhtml+xml",
+    },
 }
-EXT = {"main": "html", "pdf": "pdf", "zip_csv": "zip"}
+EXT = {"main": "html", "pdf": "pdf", "zip_csv": "zip", "json": "json", "text": "txt"}
 
 
 def utc():
@@ -54,8 +88,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def load_sources(path):
-    sources = read_json(path)
+def _validate_sources(sources):
     require(isinstance(sources, list) and sources, "Empty or invalid registry")
     ids, urls = set(), set()
     for source in sources:
@@ -70,8 +103,11 @@ def load_sources(path):
             "main": ["marker"],
             "pdf": [],
             "zip_csv": ["member", "headers", "row_pattern"],
+            "json": [],
+            "text": [],
         }[scope]
-        fields(source, ["id", "url", "title", "scope", *extra], label="source")
+        optional = ("category", "marker") if scope == "text" else ("category",)
+        fields(source, ["id", "url", "title", "scope", *extra], optional=optional, label="source")
         key = source["id"]
         url = normalized(source["url"])
         parsed = parse_url(url)
@@ -88,7 +124,11 @@ def load_sources(path):
         ids.add(key)
         urls.add(url)
         string(source["title"], "title")
+        if "category" in source:
+            string(source["category"], "category")
         if scope == "main":
+            string(source["marker"], "marker")
+        elif scope == "text" and "marker" in source:
             string(source["marker"], "marker")
         elif scope == "zip_csv":
             require(
@@ -98,6 +138,21 @@ def load_sources(path):
             require(strings(source["headers"], "headers"), "Missing CSV context")
             re.compile(string(source["row_pattern"], "row pattern").encode())
     return sources
+
+
+def load_sources(path):
+    return _validate_sources(read_json(path))
+
+
+def load_preset_sources(preset: str):
+    """Load an opt-in bundled source registry preset (never runs automatically)."""
+    require(
+        isinstance(preset, str) and preset in PRESETS,
+        f"Unknown freshness preset {preset!r}; expected one of {sorted(PRESETS)}",
+    )
+    resource = importlib.resources.files("parapro_aeo") / "examples" / PRESETS[preset]
+    raw = resource.read_text(encoding="utf-8")
+    return _validate_sources(decode_json(raw, f"preset:{preset}"))
 
 
 class MainContent(HTMLParser):
@@ -185,8 +240,174 @@ def selected_table(source, body):
     return b"\n".join(selected)
 
 
-def digest(source, body):
-    if source["scope"] == "main":
+class _VisibleTextExtractor(HTMLParser):
+    """Extract normalized visible text lines from HTML docs without scripts/styles."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lines: list[str] = []
+        self._skip: str | None = None
+        self._depth = 0
+        self._buf: list[str] = []
+
+    def _flush(self):
+        text = " ".join("".join(self._buf).split())
+        self._buf.clear()
+        if text:
+            self.lines.append(text)
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if self._skip:
+            if t == self._skip:
+                self._depth += 1
+            return
+        if t in {"script", "style", "template", "noscript", "svg"}:
+            self._skip, self._depth = t, 1
+            return
+        if t in {
+            "p", "div", "section", "article", "main", "li", "tr", "br",
+            "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "dt", "dd",
+        }:
+            self._flush()
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if self._skip:
+            if t == self._skip:
+                self._depth -= 1
+                if self._depth <= 0:
+                    self._skip = None
+            return
+        if t in {
+            "p", "div", "section", "article", "main", "li", "tr",
+            "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "dt", "dd",
+        }:
+            self._flush()
+
+    def handle_data(self, data):
+        if not self._skip and data:
+            self._buf.append(data)
+
+    def finish(self):
+        self._flush()
+        return self.lines
+
+
+def _bound_snapshot_lines_with_flag(lines: list[str]) -> tuple[list[str], bool]:
+    bounded: list[str] = []
+    total_bytes = 0
+    truncated = False
+    for raw in lines:
+        if len(bounded) >= MAX_SNAPSHOT_LINES:
+            truncated = True
+            break
+        cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(raw))
+        if len(cleaned) > MAX_SNAPSHOT_LINE_CHARS:
+            truncated = True
+        line = cleaned[:MAX_SNAPSHOT_LINE_CHARS]
+        size = len(line.encode("utf-8")) + 1
+        if total_bytes + size > MAX_SNAPSHOT_BYTES:
+            truncated = True
+            break
+        bounded.append(line)
+        total_bytes += size
+    return bounded, truncated
+
+
+def _bound_snapshot_lines(lines: list[str]) -> list[str]:
+    bounded, _ = _bound_snapshot_lines_with_flag(lines)
+    return bounded
+
+
+def _validate_ip_prefix(candidate, *, require_cidr: bool = False) -> str | None:
+    if not isinstance(candidate, str):
+        return None
+    text = candidate.strip()
+    if not text or len(text) > 64:
+        return None
+    if require_cidr and "/" not in text:
+        return None
+    try:
+        ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
+    return text
+
+
+_PREFIX_COLLECTION_KEYS = ("prefixes", "ip_ranges", "ipRanges", "cidrs", "ranges", "ipv4", "ipv6")
+_PREFIX_VALUE_KEYS = ("ipv4Prefix", "ipv6Prefix", "cidr", "prefix", "ip_prefix", "ipPrefix")
+
+
+def _extract_json_prefixes_meta(obj) -> tuple[list[str] | None, bool]:
+    """Extract sorted unique validated CIDR/IP prefixes, preserving [] for recognized empty collections."""
+    found: set[str] = set()
+    saw_prefix_collection = False
+    truncated = False
+
+    def _walk(node, depth: int = 0) -> None:
+        nonlocal saw_prefix_collection, truncated
+        if depth > 6:
+            return
+        if len(found) >= MAX_SNAPSHOT_PREFIXES:
+            truncated = True
+            return
+        if isinstance(node, dict):
+            for key in _PREFIX_VALUE_KEYS:
+                val = node.get(key)
+                valid = _validate_ip_prefix(val, require_cidr=False)
+                if valid is not None:
+                    if len(found) >= MAX_SNAPSHOT_PREFIXES:
+                        truncated = True
+                        return
+                    found.add(valid)
+            for key in _PREFIX_COLLECTION_KEYS:
+                if key in node:
+                    val = node[key]
+                    if isinstance(val, list):
+                        if len(val) == 0:
+                            saw_prefix_collection = True
+                        before_count = len(found)
+                        _walk(val, depth + 1)
+                        if len(found) > before_count:
+                            saw_prefix_collection = True
+                    elif isinstance(val, dict):
+                        _walk(val, depth + 1)
+            for k, v in node.items():
+                if isinstance(v, (dict, list)) and k not in _PREFIX_COLLECTION_KEYS:
+                    _walk(v, depth + 1)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, str):
+                    valid = _validate_ip_prefix(item, require_cidr=True)
+                    if valid is not None:
+                        if len(found) >= MAX_SNAPSHOT_PREFIXES:
+                            truncated = True
+                            break
+                        found.add(valid)
+                elif isinstance(item, (dict, list)):
+                    if len(found) >= MAX_SNAPSHOT_PREFIXES:
+                        truncated = True
+                        break
+                    _walk(item, depth + 1)
+
+    _walk(obj)
+    if found:
+        return sorted(found)[:MAX_SNAPSHOT_PREFIXES], truncated
+    if saw_prefix_collection:
+        return [], truncated
+    return None, truncated
+
+
+def _extract_json_prefixes(obj) -> list[str]:
+    """Extract sorted unique CIDR/IP prefix entries from official crawler IP JSON feeds."""
+    prefixes, _ = _extract_json_prefixes_meta(obj)
+    return prefixes if prefixes is not None else []
+
+
+def _extract_canonical_and_snapshot_meta(source, body):
+    scope = source["scope"]
+    if scope == "main":
         parser = MainContent()
         try:
             parser.feed(body.decode("utf-8-sig"))
@@ -196,13 +417,75 @@ def digest(source, body):
         visible = " ".join(text for kind, text in parser.parts if kind == "text")
         if not parser.finished or source["marker"] not in visible:
             raise ValueError("incomplete or unexpected page")
-        body = json.dumps(parser.parts, separators=(",", ":")).encode()
-    elif source["scope"] == "pdf":
+        canonical = json.dumps(parser.parts, separators=(",", ":")).encode()
+        snap_lines, snap_truncated = _bound_snapshot_lines_with_flag(
+            [text for kind, text in parser.parts if kind == "text"]
+        )
+        return canonical, snap_lines, None, snap_truncated
+    if scope == "pdf":
         if not body.startswith(b"%PDF-") or not body.rstrip().endswith(b"%%EOF"):
             raise ValueError("invalid or truncated PDF")
-    else:
-        body = selected_table(source, body)
-    return sha(body)
+        return body, None, None, False
+    if scope == "zip_csv":
+        canonical = selected_table(source, body)
+        snap_lines, snap_truncated = _bound_snapshot_lines_with_flag(
+            canonical.decode("utf-8", errors="replace").splitlines()
+        )
+        return canonical, snap_lines, None, snap_truncated
+    if scope == "json":
+        try:
+            text = body.decode("utf-8-sig")
+            parsed = json.loads(
+                text,
+                parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonstandard JSON number")),
+            )
+        except (UnicodeError, ValueError) as exc:
+            raise ValueError("invalid UTF-8 or JSON payload") from exc
+        canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        pretty_lines = json.dumps(parsed, sort_keys=True, indent=2, ensure_ascii=False).splitlines()
+        snap_lines, lines_truncated = _bound_snapshot_lines_with_flag(pretty_lines)
+        prefixes, prefixes_truncated = _extract_json_prefixes_meta(parsed)
+        return canonical, snap_lines, prefixes, (lines_truncated or prefixes_truncated)
+    if scope == "text":
+        try:
+            text = body.decode("utf-8-sig")
+        except UnicodeError as exc:
+            raise ValueError("invalid UTF-8 text payload") from exc
+        head_probe = text[:512].lower()
+        if "<html" in head_probe or "<!doctype" in head_probe or "<body" in head_probe:
+            extractor = _VisibleTextExtractor()
+            try:
+                extractor.feed(text)
+                extractor.close()
+            except (AssertionError, RecursionError, ValueError) as exc:
+                raise ValueError("Malformed or excessively nested HTML") from exc
+            norm_lines = extractor.finish()
+        else:
+            norm_lines = [
+                " ".join(ln.split())
+                for ln in text.splitlines()
+                if ln.strip()
+            ]
+        joined = "\n".join(norm_lines)
+        if not joined:
+            raise ValueError("empty text document")
+        marker = source.get("marker")
+        if marker and marker not in joined:
+            raise ValueError("incomplete or unexpected text page")
+        canonical = joined.encode("utf-8")
+        snap_lines, snap_truncated = _bound_snapshot_lines_with_flag(norm_lines)
+        return canonical, snap_lines, None, snap_truncated
+    raise ValueError(f"Unsupported scope: {scope!r}")
+
+
+def _extract_canonical_and_snapshot(source, body):
+    canonical, snap_lines, snap_prefixes, _ = _extract_canonical_and_snapshot_meta(source, body)
+    return canonical, snap_lines, snap_prefixes
+
+
+def digest(source, body):
+    canonical, _, _ = _extract_canonical_and_snapshot(source, body)
+    return sha(canonical)
 
 
 def fixture(source, directory):
@@ -214,7 +497,7 @@ def fixture(source, directory):
     return path
 
 
-def fetch(source, directory=None):
+def fetch(source, directory=None, *, store_snapshot=False):
     row = {
         **source,
         "http_status": None,
@@ -249,7 +532,16 @@ def fetch(source, directory=None):
                     "Unexpected encoding",
                 )
                 body = bounded_body(response, LIMIT, deadline=deadline)
-        row["sha256"] = digest(source, body)
+        canonical, snap_lines, snap_prefixes, snap_truncated = _extract_canonical_and_snapshot_meta(source, body)
+        row["sha256"] = sha(canonical)
+        if store_snapshot:
+            if snap_lines is not None:
+                row["snapshot_lines"] = snap_lines
+                row["snapshot_truncated"] = snap_truncated
+            elif snap_prefixes is not None:
+                row["snapshot_truncated"] = snap_truncated
+            if snap_prefixes is not None:
+                row["snapshot_prefixes"] = snap_prefixes
     except (
         OSError,
         ValueError,
@@ -263,7 +555,60 @@ def fetch(source, directory=None):
     return row
 
 
-def capture(sources, previous, directory=None, *, ledger_path=None):
+def _compute_source_diff(before, after):
+    """Compute bounded unified text diff and JSON CIDR prefix additions/removals."""
+    out = {}
+    old_prefixes = before.get("snapshot_prefixes") if isinstance(before, dict) else None
+    new_prefixes = after.get("snapshot_prefixes") if isinstance(after, dict) else None
+    if isinstance(old_prefixes, list) and isinstance(new_prefixes, list):
+        old_set = {str(x) for x in old_prefixes}
+        new_set = {str(x) for x in new_prefixes}
+        added = sorted(new_set - old_set)
+        removed = sorted(old_set - new_set)
+        if added or removed:
+            out["prefixes_added"] = added[:MAX_CHANGELOG_PREFIX_ITEMS]
+            out["prefixes_added_total"] = len(added)
+            out["prefixes_removed"] = removed[:MAX_CHANGELOG_PREFIX_ITEMS]
+            out["prefixes_removed_total"] = len(removed)
+
+    old_lines = before.get("snapshot_lines") if isinstance(before, dict) else None
+    new_lines = after.get("snapshot_lines") if isinstance(after, dict) else None
+    if isinstance(old_lines, list) and isinstance(new_lines, list):
+        raw_diff = list(
+            difflib.unified_diff(
+                [str(x) for x in old_lines],
+                [str(x) for x in new_lines],
+                fromfile=f"{after['id']} (previous)",
+                tofile=f"{after['id']} (current)",
+                lineterm="",
+                n=2,
+            )
+        )
+        if raw_diff:
+            out["unified_diff_lines"] = raw_diff[:MAX_CHANGELOG_DIFF_LINES]
+            out["unified_diff_truncated"] = len(raw_diff) > MAX_CHANGELOG_DIFF_LINES
+
+    has_prior_snapshot = isinstance(old_lines, list) or isinstance(old_prefixes, list)
+    has_current_snapshot = isinstance(new_lines, list) or isinstance(new_prefixes, list)
+    either_truncated = bool(
+        (isinstance(before, dict) and before.get("snapshot_truncated"))
+        or (isinstance(after, dict) and after.get("snapshot_truncated"))
+    )
+    if (
+        not out
+        and has_prior_snapshot
+        and has_current_snapshot
+        and isinstance(before, dict)
+        and isinstance(after, dict)
+        and before.get("sha256") != after.get("sha256")
+    ):
+        out["change_outside_retained_snapshot"] = True
+        if either_truncated:
+            out["snapshot_truncated"] = True
+    return out
+
+
+def capture(sources, previous, directory=None, *, ledger_path=None, store_snapshots=False):
     old = {}
     label = str(ledger_path) if ledger_path is not None else "previous ledger"
     if previous is not None:
@@ -325,7 +670,10 @@ def capture(sources, previous, directory=None, *, ledger_path=None):
     for source in sources:
         if rows and directory is None:
             time.sleep(1.5)
-        row = fetch(source, directory)
+        if store_snapshots:
+            row = fetch(source, directory, store_snapshot=True)
+        else:
+            row = fetch(source, directory)
         rows.append(row)
         before = old.pop(row["id"], None)
         row["last_change_detected_at_utc"] = None
@@ -353,7 +701,12 @@ def capture(sources, previous, directory=None, *, ledger_path=None):
                 state = "unchanged"
         row["state"] = state
         if state not in {"baseline", "unchanged"}:
-            changes.append({"id": row["id"], "state": state, "previous": before})
+            change_entry = {"id": row["id"], "state": state, "previous": before}
+            if state == "changed" and before is not None:
+                diff_details = _compute_source_diff(before, row)
+                if diff_details:
+                    change_entry.update(diff_details)
+            changes.append(change_entry)
     changes.extend(
         {"id": key, "state": "removed", "previous": row} for key, row in old.items()
     )
@@ -369,6 +722,101 @@ def capture(sources, previous, directory=None, *, ledger_path=None):
         "diff": changes,
         "sources": rows,
     }
+
+
+def render_changelog(report, checksum=None):
+    """Render a git-friendly Markdown diff/changelog for changed official standards & sources."""
+    by_id = {row["id"]: row for row in report["sources"]}
+    changed = [c for c in report["diff"] if c["state"] == "changed"]
+    other_changes = [c for c in report["diff"] if c["state"] != "changed"]
+
+    lines = [
+        "# Source Freshness Changelog",
+        "",
+        f"- Captured: `{report['captured_at_utc']}`",
+        f"- Previous capture: `{md(report['previous_capture_utc'] or 'none')}`",
+        f"- Result: `{report['result']}`",
+        f"- Sources checked: {len(report['sources'])}",
+        f"- Content changes: {len(changed)}",
+    ]
+    if checksum:
+        lines.append(f"- Ledger SHA-256: `{checksum}`")
+
+    lines.extend(["", "## Content Changes", ""])
+    if report["result"] == "baseline":
+        lines.append(
+            f"Baseline captured for {len(report['sources'])} source(s). "
+            "Run again against this `--ledger` to generate diffs."
+        )
+    elif not changed:
+        lines.append("No content changes detected.")
+    else:
+        for ch in changed:
+            sid = ch["id"]
+            cur = by_id.get(sid, {})
+            prev = ch.get("previous") or {}
+            title = cur.get("title") or sid
+            url = cur.get("url") or ""
+            lines.extend(
+                [
+                    f"### {md(title)} (`{md(sid)}`)",
+                    "",
+                    f"- URL: {md(url)}",
+                    f"- Previous SHA-256: `{prev.get('sha256') or '-'}`",
+                    f"- Current SHA-256: `{cur.get('sha256') or '-'}`",
+                ]
+            )
+            added = ch.get("prefixes_added") or []
+            removed = ch.get("prefixes_removed") or []
+            if added or removed:
+                lines.extend(["", "#### Prefix Changes", ""])
+                if added:
+                    total_a = ch.get("prefixes_added_total", len(added))
+                    lines.append(f"- Added ({total_a}):")
+                    for pfx in added:
+                        lines.append(f"  - `+ {md(pfx)}`")
+                    if total_a > len(added):
+                        lines.append(f"  - `... and {total_a - len(added)} more added`")
+                if removed:
+                    total_r = ch.get("prefixes_removed_total", len(removed))
+                    lines.append(f"- Removed ({total_r}):")
+                    for pfx in removed:
+                        lines.append(f"  - `- {md(pfx)}`")
+                    if total_r > len(removed):
+                        lines.append(f"  - `... and {total_r - len(removed)} more removed`")
+
+            diff_lines = ch.get("unified_diff_lines") or []
+            if diff_lines:
+                lines.extend(["", "~~~~diff"])
+                for dl in diff_lines:
+                    lines.append(dl.replace("~~~~", "~ ~ ~ ~"))
+                if ch.get("unified_diff_truncated"):
+                    lines.append("... (unified diff truncated to bounded line limit)")
+                lines.append("~~~~")
+            elif not (added or removed):
+                has_prev_snap = isinstance(prev.get("snapshot_lines"), list) or isinstance(
+                    prev.get("snapshot_prefixes"), list
+                )
+                if ch.get("change_outside_retained_snapshot") or has_prev_snap:
+                    lines.append(
+                        "- Note: Change occurred outside retained snapshot window "
+                        "(both prior and current bounded snapshots are present)."
+                    )
+                else:
+                    lines.append(
+                        "- Note: No prior text snapshot was stored in the baseline ledger; "
+                        "current bounded snapshot is now recorded for future diffs."
+                    )
+            lines.append("")
+
+    if other_changes:
+        lines.extend(["", "## Other State Changes", ""])
+        for ch in other_changes:
+            prev = ch.get("previous")
+            extra = f" (prior SHA-256 `{prev['sha256']}`)" if isinstance(prev, dict) and prev.get("sha256") else ""
+            lines.append(f"- `{md(ch['id'])}` — `{ch['state']}`{extra}")
+
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render(report, checksum):
@@ -416,10 +864,21 @@ def render(report, checksum):
 
 def configure(parser):
     parser.add_argument(
-        "--sources", type=Path, required=True, help="Source registry JSON"
+        "--sources",
+        type=Path,
+        default=None,
+        help="Source registry JSON (mutually exclusive with --preset)",
     )
     parser.add_argument(
-        "--offline-dir", type=Path, help="Use local ID.html, ID.pdf or ID.zip fixtures"
+        "--preset",
+        choices=tuple(sorted(PRESETS)),
+        default=None,
+        help="Opt-in bundled source registry preset (e.g. official-docs); never runs automatically",
+    )
+    parser.add_argument(
+        "--offline-dir",
+        type=Path,
+        help="Use local ID.html, ID.pdf, ID.zip, ID.json or ID.txt fixtures",
     )
     parser.add_argument("--check", action="store_true", help="Compare without writing")
     parser.add_argument(
@@ -432,24 +891,50 @@ def configure(parser):
     parser.add_argument(
         "--md-out", type=Path, help="Markdown file (defaults to ledger with .md suffix)"
     )
+    parser.add_argument(
+        "--changelog-out",
+        type=Path,
+        default=None,
+        help="Write a Markdown diff/changelog of changed sources (unified diff + JSON prefix deltas)",
+    )
 
 
 def run(args):
-    sources = load_sources(args.sources)
+    preset = getattr(args, "preset", None)
+    require(
+        bool(args.sources) != bool(preset),
+        "Specify exactly one of --sources <file> or --preset official-docs",
+    )
+    if preset:
+        sources = load_preset_sources(preset)
+    else:
+        sources = load_sources(args.sources)
     path = args.json_out
     markdown = args.md_out or path.with_suffix(".md")
+    changelog = getattr(args, "changelog_out", None)
     fixtures = (
         [fixture(s, args.offline_dir) for s in sources] if args.offline_dir else []
     )
-    distinct(args.sources, path, markdown, *fixtures)
+    distinct(args.sources, path, markdown, changelog, *fixtures)
     previous = read_json(path) if path.exists() else None
-    report = capture(sources, previous, args.offline_dir, ledger_path=path)
+    store_snapshots = bool(changelog or preset)
+    report = capture(
+        sources,
+        previous,
+        args.offline_dir,
+        ledger_path=path,
+        store_snapshots=store_snapshots,
+    )
     if report["result"] == "failed":
         print(json.dumps(report, indent=2), file=sys.stderr)
         return 1
     if not args.check:
         data = pretty(report)
         require(len(data.encode()) <= 8 * 1024 * 1024, "Ledger exceeds size limit")
-        publish({markdown: render(report, sha(data.encode())), path: data})
+        checksum = sha(data.encode())
+        outputs = {markdown: render(report, checksum), path: data}
+        if changelog is not None:
+            outputs[changelog] = render_changelog(report, checksum)
+        publish(outputs)
     print(json.dumps(report, indent=2))
     return 0

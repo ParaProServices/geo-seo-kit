@@ -33,7 +33,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 26)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])

@@ -12,6 +12,8 @@ from .audits import _compile_safe_custom_regex
 
 AI_DATA_START = "2026-05-18"
 _AI_DATA_START_DATE = date(2026, 5, 18)
+ALLOWED_SEARCH_TYPES = ("web", "webMultimodal", "image", "video", "news", "discover", "googleNews")
+ALLOWED_BRANDED_CLASSIFICATIONS = ("BRANDED", "NON_BRANDED")
 _MAX_SAFE_INT = 1_000_000_000_000_000
 _MAX_SAFE_POSITION = 10_000.0
 _MAX_SCOREBOARD_QUERY_LEN = 500
@@ -1396,21 +1398,119 @@ def _unpack_page_collection(payload, label, *, reject_position=False):
     return rows, None, None
 
 
+def _norm_branded_classification(val, label="branded_classification"):
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"{label} must be one of {ALLOWED_BRANDED_CLASSIFICATIONS}")
+    cleaned = re.sub(r"[\s-]+", "_", val.strip().upper())
+    if not cleaned:
+        return None
+    if cleaned not in ALLOWED_BRANDED_CLASSIFICATIONS:
+        raise ValueError(f"{label} must be one of {ALLOWED_BRANDED_CLASSIFICATIONS}")
+    return cleaned
+
+
+def _resolve_branded_classification(mapping, label=""):
+    has_snake = "branded_classification" in mapping and mapping["branded_classification"] is not None
+    has_camel = "brandedClassification" in mapping and mapping["brandedClassification"] is not None
+    prefix = f"{label}." if label else ""
+    v_snake = (
+        _norm_branded_classification(mapping["branded_classification"], f"{prefix}branded_classification")
+        if has_snake
+        else None
+    )
+    v_camel = (
+        _norm_branded_classification(mapping["brandedClassification"], f"{prefix}brandedClassification")
+        if has_camel
+        else None
+    )
+    if v_snake is not None and v_camel is not None and v_snake != v_camel:
+        raise ValueError(
+            f"{prefix}branded_classification ({v_snake}) conflicts with {prefix}brandedClassification ({v_camel})"
+        )
+    return v_snake if v_snake is not None else v_camel
+
+
+def _norm_search_type(val, label="search_type"):
+    if val is None:
+        return None
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{label} must be one of {ALLOWED_SEARCH_TYPES}")
+    cleaned = val.strip()
+    if cleaned not in ALLOWED_SEARCH_TYPES:
+        raise ValueError(f"Unsupported {label} {val!r}; expected one of {ALLOWED_SEARCH_TYPES}")
+    return cleaned
+
+
+def _resolve_search_type(mapping, label=""):
+    has_snake = "search_type" in mapping and mapping["search_type"] is not None
+    has_camel = "searchType" in mapping and mapping["searchType"] is not None
+    prefix = f"{label}." if label else ""
+    v_snake = _norm_search_type(mapping["search_type"], f"{prefix}search_type") if has_snake else None
+    v_camel = _norm_search_type(mapping["searchType"], f"{prefix}searchType") if has_camel else None
+    if v_snake is not None and v_camel is not None and v_snake != v_camel:
+        raise ValueError(f"{prefix}search_type ({v_snake}) conflicts with {prefix}searchType ({v_camel})")
+    return v_snake if v_snake is not None else v_camel
+
+
+def _weeks_have_explicit_branded_classification(weeks):
+    saw_query_row = False
+    for week in weeks:
+        if not isinstance(week, dict):
+            return False
+        raw = week.get("queries") if week.get("queries") is not None else week.get("rows")
+        if raw is None:
+            continue
+        if isinstance(raw, dict):
+            q_rows = raw.get("rows")
+            if not isinstance(q_rows, list):
+                continue
+        elif isinstance(raw, list):
+            q_rows = raw
+        else:
+            return False
+        for row in q_rows:
+            if not isinstance(row, dict):
+                return False
+            saw_query_row = True
+            has_snake = "branded_classification" in row and row["branded_classification"] is not None and str(row["branded_classification"]).strip() != ""
+            has_camel = "brandedClassification" in row and row["brandedClassification"] is not None and str(row["brandedClassification"]).strip() != ""
+            if not (has_snake or has_camel):
+                return False
+    return saw_query_row
+
+
 def compute_seo_scoreboard(
     weeks,
-    brand_regex,
+    brand_regex=None,
     pages=None,
     ai_pages=None,
     t1_regex=None,
     t2_paths=None,
     allowed_hosts=None,
+    search_type=None,
+    branded_classification=None,
+    brandedClassification=None,
 ):
     """Compute offline multi-week non-brand linear curve, generativeAi scoreboard, and unified 4-track views."""
     if not isinstance(weeks, list) or not weeks:
         raise ValueError("weeks must be a non-empty list")
-    if not isinstance(brand_regex, str) or not brand_regex.strip():
-        raise ValueError("brand_regex must be a non-empty regex string")
-    brand_re = _compile_safe_custom_regex(brand_regex)
+    norm_search_type = _norm_search_type(search_type, "search_type")
+    top_bc = _resolve_branded_classification(
+        {
+            "branded_classification": branded_classification,
+            "brandedClassification": brandedClassification,
+        }
+    )
+    if brand_regex is None:
+        if not _weeks_have_explicit_branded_classification(weeks):
+            raise ValueError("brand_regex must be a non-empty regex string")
+        brand_re = None
+    else:
+        if not isinstance(brand_regex, str) or not brand_regex.strip():
+            raise ValueError("brand_regex must be a non-empty regex string")
+        brand_re = _compile_safe_custom_regex(brand_regex)
     if t1_regex is None or t1_regex == DEFAULT_T1_REGEX:
         t1_re = _DEFAULT_T1_RE
         effective_t1_pattern = DEFAULT_T1_REGEX
@@ -1463,6 +1563,11 @@ def compute_seo_scoreboard(
             raise ValueError(f"weeks[{idx}].partial_window must be a boolean")
         overall_partial = bool(partial_flag) or short_week
         ai_partial = bool(partial_flag) or short_week or straddles_ai_start
+
+        week_bc = _resolve_branded_classification(week, f"weeks[{idx}]")
+        week_st = _resolve_search_type(week, f"weeks[{idx}]")
+        eff_week_bc = week_bc if week_bc is not None else top_bc
+        branded_cls_used = False
 
         # Overall queries -> brand vs non-brand split (never fabricate zeros for absent week measurements)
         has_queries = week.get("queries") is not None
@@ -1530,7 +1635,15 @@ def compute_seo_scoreboard(
                             min_val=0.0,
                             max_val=_MAX_SAFE_POSITION,
                         )
-                    if brand_re.search(q_text):
+                    row_bc = _resolve_branded_classification(row, f"weeks[{idx}].queries[{q_idx}]")
+                    if row_bc is not None:
+                        branded_cls_used = True
+                        is_branded = row_bc == "BRANDED"
+                    else:
+                        if brand_re is None:
+                            raise ValueError("brand_regex must be a non-empty regex string")
+                        is_branded = bool(brand_re.search(q_text))
+                    if is_branded:
                         brand_clicks += c
                         brand_impr += imp
                         brand_count += 1
@@ -1604,7 +1717,8 @@ def compute_seo_scoreboard(
 
         ai_block = {
             "ai_data_start": AI_DATA_START,
-            "includes_brand_searches": True,
+            "includes_brand_searches": eff_week_bc != "NON_BRANDED",
+            **({"branded_classification": eff_week_bc} if eff_week_bc is not None else {}),
             "partial_window": ai_partial,
             "status": "not_provided",
             "totals_basis": None,
@@ -1827,6 +1941,9 @@ def compute_seo_scoreboard(
                 "non_brand_clicks_wow_pct": None,
                 "non_brand_impressions_wow_delta": None,
                 "non_brand_impressions_wow_pct": None,
+                **({"branded_classification_used": True} if branded_cls_used else {}),
+                **({"branded_classification": week_bc} if week_bc is not None else {}),
+                **({"search_type": week_st} if week_st is not None else {}),
                 "ai_search": ai_block,
             }
         )
@@ -2004,7 +2121,8 @@ def compute_seo_scoreboard(
 
     ai_trend = {
         "ai_data_start": AI_DATA_START,
-        "includes_brand_searches": True,
+        "includes_brand_searches": top_bc != "NON_BRANDED",
+        **({"branded_classification": top_bc} if top_bc is not None else {}),
         "valid_weeks": len(eligible_ai_weeks),
         "eligible_weeks": len(eligible_ai_weeks),
         "excluded_partial_weeks": excluded_partial_ai,
@@ -2112,7 +2230,8 @@ def compute_seo_scoreboard(
             "status": "not_provided",
             "error_code": None,
             "error": None,
-            "includes_brand_searches": True,
+            "includes_brand_searches": top_bc != "NON_BRANDED",
+            **({"branded_classification": top_bc} if top_bc is not None else {}),
             "track_1": None,
             "track_2": None,
             "track_3": None,
@@ -2132,7 +2251,8 @@ def compute_seo_scoreboard(
                 "status": "data_error",
                 "error_code": ap_err_code,
                 "error": ap_err_msg,
-                "includes_brand_searches": True,
+                "includes_brand_searches": top_bc != "NON_BRANDED",
+                **({"branded_classification": top_bc} if top_bc is not None else {}),
                 "track_1": None,
                 "track_2": None,
                 "track_3": None,
@@ -2194,7 +2314,8 @@ def compute_seo_scoreboard(
                 "status": "ok",
                 "error_code": None,
                 "error": None,
-                "includes_brand_searches": True,
+                "includes_brand_searches": top_bc != "NON_BRANDED",
+                **({"branded_classification": top_bc} if top_bc is not None else {}),
                 "t1_regex": effective_t1_pattern,
                 "t2_paths": norm_t2,
                 "track_1": {
@@ -2228,7 +2349,7 @@ def compute_seo_scoreboard(
         for w in parsed_weeks
     ]
 
-    return {
+    result = {
         "ok": nb_data_error_weeks == 0 and ai_data_error_weeks == 0 and not pages_error and not ai_pages_error,
         "mode": "offline",
         "ai_data_start": AI_DATA_START,
@@ -2240,3 +2361,8 @@ def compute_seo_scoreboard(
         "tracks": tracks,
         "tracks_ai": tracks_ai,
     }
+    if norm_search_type is not None:
+        result["search_type"] = norm_search_type
+    if top_bc is not None:
+        result["branded_classification"] = top_bc
+    return result

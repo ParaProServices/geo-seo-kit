@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Twenty-four read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Twenty-two tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Twenty-six read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-four tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 24 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 26 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-four tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-six tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -197,7 +197,7 @@ Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|w
 }
 ```
 
-Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (`OAI-SearchBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Googlebot`, `Bingbot`, `GrokAgent`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs with optional `asn`/`ip`/`bot_score`/`cf_bot_category` telemetry, break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler, and optionally compute `sitemap_coverage` when `sitemap_urls` or `sitemap_xml` is supplied.
+Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (including 2026 bots `OAI-SearchBot`, `OAI-AdsBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `Claude-Agent`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Google-CloudVertexBot`, `GoogleOther`, `Googlebot`, `Bingbot`, `MSNBot`, `Applebot`, `Applebot-Extended`, `GrokAgent`, `GrokBot`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amzn-SearchBot`, `Amzn-User`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs, verify client IPs offline against optional `ip_ranges` CIDR blocks, count RFC 9421 `Signature-Agent` Web Bot Auth hits, bundle clean-room query fan-out sessions within `bundle_sessions_ms` (default `500`), break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler, and optionally compute `sitemap_coverage` when `sitemap_urls` or `sitemap_xml` is supplied.
 
 ### `aeo_attribute_ai_traffic` · offline
 
@@ -571,6 +571,65 @@ Evaluates post-publish HTML health and overall + `generativeAi` traffic regressi
 ```
 
 Computes a multi-week non-brand linear growth curve, weekly `ai_search` scoreboard (`AI_DATA_START = "2026-05-18"`, `position`-leak `data_error` guard on `generativeAi` rows/totals/pages, dimensionless `ai_share_of_site_impressions_pct` with `includes_brand_searches: true`, `partial_window`/`stale` trend flags, and raw GSC `responseAggregationType` empty-row distinction), plus 4-track `tracks` and `tracks_ai` (Track 1 regex pages, Track 2 path pages, Track 3 non-brand query curve, and Track 4 striking-distance pages with overall-position URL join for `tracks_ai.track_4`). Compiles `brand_regex` and `t1_regex` with ReDoS-hardened regex validation.
+
+### `aeo_audit_semantic_clusters` · offline
+
+```json
+{
+  "pages": [
+    {
+      "url": "https://example.invalid/guides/open-records",
+      "title": "Oklahoma Open Records Act Guide",
+      "category": "guides",
+      "html": "<h1>Oklahoma Open Records Act Guide</h1><h2>Filing Fees</h2><p>Oklahoma public agencies may charge reasonable copy fees under 51 O.S. Section 24A.5.</p>",
+      "links": ["https://example.invalid/guides/commutation-timeline"],
+      "fanout_queries": ["oklahoma open records filing fees"]
+    },
+    {
+      "url": "https://example.invalid/guides/commutation-timeline",
+      "title": "Oklahoma Commutation Hearing Timeline",
+      "category": "guides",
+      "html": "<h1>Oklahoma Commutation Hearing Timeline</h1><h2>Review Stages</h2><p>The Oklahoma Pardon and Parole Board reviews commutation applications across docket stages.</p>",
+      "links": ["https://example.invalid/guides/open-records"],
+      "fanout_queries": ["oklahoma commutation hearing stages"]
+    }
+  ],
+  "cannibal_threshold": 0.85,
+  "link_gap_threshold": 0.65,
+  "fanout_threshold": 0.25,
+  "include_pca": true
+}
+```
+
+Audits up to 500 site pages offline (total batch `text` + `html` capped at 2,000,000 characters with O(N) unclosed-markup prescreening) using zero-dependency TF-IDF/BM25 similarity or optional supplied single/dual-model embedding `vectors` (e.g. `minilm` + `bge`, up to 4 models and 4096 dimensions). Reports `cannibalization_pairs` (with `both_models_agree` consensus when dual models are supplied), `broken_cluster_link_gaps`, category/site `semantic_outliers`, sentence/H2-boundary-safe `fanout_coverage` with bare-pronoun `anaphora_warnings`, deterministic pure-Python 2D `pca_2d` coordinates and `variance_explained_pct`, and per-page `dispositions` (`KEEP`, `MERGE_CANDIDATE`, `ADD_INTERNAL_LINKS`, `EXPAND_FANOUT`, `REWRITE_PASSAGE`, `ISOLATED_OUTLIER`).
+
+### `aeo_summarize_visibility_history` · offline
+
+```json
+{
+  "brand": "Example",
+  "snapshots": [
+    {
+      "date": "2026-09-01",
+      "gsc": {"clicks": 400, "impressions": 12000, "ai_clicks": 45, "ai_impressions": 1100},
+      "bing_ai": {"citations": 18, "cited_pages": 6},
+      "bot_logs": {"total_ai_hits": 320, "blocked_hits": 12, "multi_page_sessions": 14},
+      "brand_audit": {"mention_rate_pct": 40.0, "recommendation_rate_pct": 25.0, "first_pick_rate_pct": 10.0, "link_rate_pct": 30.0},
+      "attribution": {"visits": 60, "conversions": 3, "revenue_usd": 897.0, "self_reported_conversions": 2}
+    },
+    {
+      "date": "2026-12-15",
+      "gsc": {"clicks": 620, "impressions": 16500, "ai_clicks": 95, "ai_impressions": 2400},
+      "bing_ai": {"citations": 42, "cited_pages": 14},
+      "bot_logs": {"total_ai_hits": 580, "blocked_hits": 0, "multi_page_sessions": 38},
+      "brand_audit": {"mention_rate_pct": 75.0, "recommendation_rate_pct": 55.0, "first_pick_rate_pct": 30.0, "link_rate_pct": 65.0},
+      "attribution": {"visits": 140, "conversions": 9, "revenue_usd": 2691.0, "self_reported_conversions": 5}
+    }
+  ]
+}
+```
+
+Summarizes 1–200 normalized weekly or daily visibility snapshots offline across five metric families (`gsc`, `bing_ai`, `bot_logs`, `brand_audit`, `attribution`). Returns the date-sorted longitudinal `series`, `latest_vs_previous` and `latest_vs_baseline` deltas across every observed metric (with inverted polarity for `bot_logs.blocked_hits`), platform retention-cliff coverage (`span_days`, `exceeds_chatgpt_28d`, `exceeds_bing_90d`, `exceeds_gsc_16m`), and an overall directional status (`improving`, `stable`, `regressing`, or `baseline_only`).
 
 ## Protocol and tests
 

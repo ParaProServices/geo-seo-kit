@@ -25,7 +25,9 @@ from .audits import (
 from .fanout import analyze_fanout
 from .freshness_integrity import audit_freshness_integrity
 from .gsc_delta import classify_gsc_delta
+from .history import summarize_visibility_history
 from .parity_schema import audit_schema, check_md_parity
+from .semantic_audit import audit_semantic_clusters
 from .watch_scoreboard import compute_seo_scoreboard, evaluate_publish_watch
 
 
@@ -136,6 +138,23 @@ _SCOREBOARD_PAGE_ROW = {
     },
     "additionalProperties": True,
 }
+
+
+_BRANDED_CLASSIFICATION_SCHEMA = {
+    "type": ["string", "null"],
+    "minLength": 1,
+    "maxLength": 32,
+    "pattern": r"^\s*(?:[Bb][Rr][Aa][Nn][Dd][Ee][Dd]|[Nn][Oo][Nn][ _-]+[Bb][Rr][Aa][Nn][Dd][Ee][Dd])\s*$",
+}
+_SEARCH_TYPE_SCHEMA = {
+    "type": ["string", "null"],
+    "minLength": 1,
+    "maxLength": 32,
+    "pattern": r"^(web|webMultimodal|image|video|news|discover|googleNews)$",
+}
+_HIST_COUNT = {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000}
+_HIST_PCT = {"type": "number", "minimum": 0, "maximum": 100}
+_HIST_USD = {"type": "number", "minimum": 0, "maximum": 1_000_000_000_000_000}
 
 
 URL = {**string(4096), "pattern": r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$"}
@@ -301,12 +320,14 @@ TOOLS = {
         mine_gsc_queries,
     ),
     "aeo_analyze_bot_logs": (
-        "Analyze Combined or JSONL server logs offline for AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, Cloudflare AI categories, explicit Accept: text/markdown vs */* wildcard breakdown, and optional sitemap AI bot coverage diff.",
+        "Analyze Combined or JSONL server logs offline for 2026 AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, optional offline CIDR ip_ranges verification, RFC 9421 Signature-Agent Web Bot Auth, clean-room query fan-out session bundling, Cloudflare AI categories, explicit Accept: text/markdown vs */* wildcard breakdown, and optional sitemap AI bot coverage diff.",
         obj(
             {
                 "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=5000), "minItems": 1},
                 "sitemap_urls": array(string(2048), max_items=5000),
                 "sitemap_xml": string(),
+                "ip_ranges": {"type": "object", "minProperties": 1},
+                "bundle_sessions_ms": {"type": "integer", "minimum": 0, "maximum": 60_000},
             },
             "lines",
         ),
@@ -656,6 +677,8 @@ TOOLS = {
                                     "position_before": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
                                     "position_after": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
                                     "position": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
+                                    "branded_classification": _BRANDED_CLASSIFICATION_SCHEMA,
+                                    "brandedClassification": _BRANDED_CLASSIFICATION_SCHEMA,
                                 },
                                 "url",
                                 "clicks_before",
@@ -713,6 +736,10 @@ TOOLS = {
                         ),
                         "minProperties": 1,
                     },
+                    "branded_classification": _BRANDED_CLASSIFICATION_SCHEMA,
+                    "brandedClassification": _BRANDED_CLASSIFICATION_SCHEMA,
+                    "search_type": _SEARCH_TYPE_SCHEMA,
+                    "searchType": _SEARCH_TYPE_SCHEMA,
                 }
             ),
             "minProperties": 1,
@@ -977,6 +1004,10 @@ TOOLS = {
                                     "ai_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
                                     "ai_gsc_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
                                     "partial_window": {"type": "boolean"},
+                                    "branded_classification": _BRANDED_CLASSIFICATION_SCHEMA,
+                                    "brandedClassification": _BRANDED_CLASSIFICATION_SCHEMA,
+                                    "search_type": _SEARCH_TYPE_SCHEMA,
+                                    "searchType": _SEARCH_TYPE_SCHEMA,
                                 }
                             ),
                             "minProperties": 1,
@@ -1001,11 +1032,106 @@ TOOLS = {
                 "t1_regex": string(200),
                 "t2_paths": array(string(1024), max_items=200),
                 "allowed_hosts": array(string(255), max_items=64),
+                "search_type": _SEARCH_TYPE_SCHEMA,
+                "branded_classification": _BRANDED_CLASSIFICATION_SCHEMA,
+                "brandedClassification": _BRANDED_CLASSIFICATION_SCHEMA,
             },
             "weeks",
-            "brand_regex",
         ),
         compute_seo_scoreboard,
+    ),
+    "aeo_audit_semantic_clusters": (
+        "Audit pages offline for semantic cannibalization (TF-IDF/BM25 or single/dual-model vectors), broken cluster internal-link gaps, category/site semantic outliers, H2/sentence-safe fan-out passage coverage with bare-pronoun anaphora warnings, deterministic 2D PCA coordinates, and per-page dispositions.",
+        obj(
+            {
+                "pages": {
+                    **array(
+                        obj(
+                            {
+                                "url": string(2048),
+                                "title": {"type": "string", "maxLength": 500},
+                                "category": {"type": "string", "maxLength": 120},
+                                "text": {"type": "string", "maxLength": 100_000},
+                                "html": {"type": "string", "maxLength": 100_000},
+                                "links": array(string(2048), max_items=500),
+                                "target_query": {"type": "string", "maxLength": 500},
+                                "fanout_queries": array(string(500), max_items=50),
+                            },
+                            "url",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "vectors": {"type": "object", "minProperties": 1},
+                "cannibal_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "link_gap_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "fanout_threshold": {"type": "number", "minimum": 0, "maximum": 1},
+                "include_pca": {"type": "boolean"},
+            },
+            "pages",
+        ),
+        audit_semantic_clusters,
+    ),
+    "aeo_summarize_visibility_history": (
+        "Summarize longitudinal visibility snapshots offline across GSC, Bing AI, AI bot logs, brand audits, and attribution: computes sorted series, latest-vs-previous and latest-vs-baseline deltas, retention-cliff coverage (28d ChatGPT, 90d Bing, 16m GSC), and directional status (improving/stable/regressing/baseline_only).",
+        obj(
+            {
+                "brand": string(120),
+                "snapshots": {
+                    **array(
+                        obj(
+                            {
+                                "date": {**string(10), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                "brand": string(120),
+                                "gsc": obj(
+                                    {
+                                        "clicks": _HIST_COUNT,
+                                        "impressions": _HIST_COUNT,
+                                        "ai_clicks": _HIST_COUNT,
+                                        "ai_impressions": _HIST_COUNT,
+                                    }
+                                ),
+                                "bing_ai": obj(
+                                    {
+                                        "citations": _HIST_COUNT,
+                                        "cited_pages": _HIST_COUNT,
+                                    }
+                                ),
+                                "bot_logs": obj(
+                                    {
+                                        "total_ai_hits": _HIST_COUNT,
+                                        "blocked_hits": _HIST_COUNT,
+                                        "multi_page_sessions": _HIST_COUNT,
+                                    }
+                                ),
+                                "brand_audit": obj(
+                                    {
+                                        "mention_rate_pct": _HIST_PCT,
+                                        "recommendation_rate_pct": _HIST_PCT,
+                                        "first_pick_rate_pct": _HIST_PCT,
+                                        "link_rate_pct": _HIST_PCT,
+                                    }
+                                ),
+                                "attribution": obj(
+                                    {
+                                        "visits": _HIST_COUNT,
+                                        "conversions": _HIST_COUNT,
+                                        "revenue_usd": _HIST_USD,
+                                        "self_reported_conversions": _HIST_COUNT,
+                                    }
+                                ),
+                            },
+                            "date",
+                        ),
+                        max_items=200,
+                    ),
+                    "minItems": 1,
+                },
+            },
+            "snapshots",
+        ),
+        summarize_visibility_history,
     ),
 }
 

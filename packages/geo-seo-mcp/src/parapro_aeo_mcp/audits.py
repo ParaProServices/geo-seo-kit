@@ -1,5 +1,7 @@
 """Standalone offline audit helpers for geo-seo-mcp (brand consensus, GSC mining, AI bot logs)."""
 
+from datetime import datetime, timezone
+import ipaddress
 import json
 import math
 import re
@@ -30,6 +32,7 @@ _PRICE_RE = re.compile(r"\$\s?\d(?:[\d,]*\d)?(?:\.\d{1,2})?")
 
 BOT_PATTERNS = (
     ("OAI-SearchBot", "openai_search", re.compile(r"OAI-SearchBot", re.I)),
+    ("OAI-AdsBot", "openai_ads", re.compile(r"OAI-AdsBot", re.I)),
     ("ChatGPT-User", "openai_live_fetch", re.compile(r"ChatGPT-User", re.I)),
     ("GPTBot", "openai_training", re.compile(r"GPTBot", re.I)),
     ("Perplexity-User", "perplexity_live_fetch", re.compile(r"Perplexity-User", re.I)),
@@ -37,6 +40,7 @@ BOT_PATTERNS = (
     ("Claude-SearchBot", "anthropic_search", re.compile(r"Claude-SearchBot", re.I)),
     ("Claude-User", "anthropic_live_fetch", re.compile(r"Claude-User", re.I)),
     ("Claude-Code", "anthropic_coding_agent", re.compile(r"Claude-Code|ClaudeCode", re.I)),
+    ("Claude-Agent", "anthropic_agent", re.compile(r"Claude-Agent", re.I)),
     ("ClaudeBot", "anthropic_crawler", re.compile(r"ClaudeBot|anthropic-ai", re.I)),
     # Google renamed the NotebookLM fetcher. Its user-triggered fetchers list (checked
     # 2026-12-16) names Google-GeminiNotebook and shows Google-NotebookLM as the "Former
@@ -44,15 +48,22 @@ BOT_PATTERNS = (
     # https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
     ("Google-GeminiNotebook", "google_gemini_notebook", re.compile(r"Google-GeminiNotebook", re.I)),
     ("Google-NotebookLM", "google_notebooklm", re.compile(r"Google-NotebookLM", re.I)),
+    ("Google-CloudVertexBot", "google_vertex_ai", re.compile(r"Google-CloudVertexBot", re.I)),
     ("Google-Extended", "google_ai", re.compile(r"Google-Extended", re.I)),
+    ("GoogleOther", "google_other", re.compile(r"GoogleOther", re.I)),
     ("Googlebot", "google_search", re.compile(r"Googlebot", re.I)),
     ("Bingbot", "bing_search", re.compile(r"bingbot", re.I)),
+    ("MSNBot", "bing_legacy_search", re.compile(r"msnbot", re.I)),
     ("Applebot-Extended", "apple_ai", re.compile(r"Applebot-Extended", re.I)),
+    ("Applebot", "apple_search", re.compile(r"Applebot(?!-Extended)", re.I)),
     ("GrokAgent", "xai_live_fetch", re.compile(r"GrokAgent|xAI-Bot", re.I)),
+    ("GrokBot", "xai_search", re.compile(r"GrokBot", re.I)),
     ("Meta-ExternalFetcher", "meta_live_fetch", re.compile(r"Meta-ExternalFetcher", re.I)),
     ("Meta-ExternalAgent", "meta_ai", re.compile(r"Meta-ExternalAgent", re.I)),
     ("YouBot", "you_search", re.compile(r"YouBot", re.I)),
     ("DuckAssistBot", "duckduckgo_ai", re.compile(r"DuckAssistBot", re.I)),
+    ("Amzn-SearchBot", "amazon_search", re.compile(r"Amzn-SearchBot", re.I)),
+    ("Amzn-User", "amazon_live_fetch", re.compile(r"Amzn-User", re.I)),
     ("Amazonbot", "amazon_ai", re.compile(r"Amazonbot", re.I)),
     ("DeepSeek", "deepseek_ai", re.compile(r"DeepSeek", re.I)),
     ("ExaSearchBot", "exa_search", re.compile(r"ExaSearchBot", re.I)),
@@ -68,19 +79,59 @@ DISCOVERY_CRITICAL_BOTS = {
     "Claude-SearchBot",
     "Claude-User",
     "Claude-Code",
+    "Claude-Agent",
     "ClaudeBot",
     "Google-GeminiNotebook",
     "Google-NotebookLM",
     "Googlebot",
     "Bingbot",
+    "Applebot",
     "GrokAgent",
+    "GrokBot",
     "Meta-ExternalFetcher",
     "YouBot",
     "DuckAssistBot",
+    "Amzn-SearchBot",
+    "Amzn-User",
     "ExaSearchBot",
 }
+LIVE_FETCHER_BOTS = {
+    "ChatGPT-User",
+    "Perplexity-User",
+    "Claude-User",
+    "Claude-Code",
+    "Claude-Agent",
+    "GrokAgent",
+    "Meta-ExternalFetcher",
+    "Google-GeminiNotebook",
+    "Google-NotebookLM",
+    "Amzn-User",
+    "DuckAssistBot",
+}
+_VENDOR_BOT_GROUPS = {
+    "openai": ("OAI-SearchBot", "OAI-AdsBot", "ChatGPT-User", "GPTBot"),
+    "google": (
+        "Googlebot",
+        "Google-Extended",
+        "GoogleOther",
+        "Google-GeminiNotebook",
+        "Google-NotebookLM",
+        "Google-CloudVertexBot",
+    ),
+    "anthropic": ("ClaudeBot", "Claude-SearchBot", "Claude-User", "Claude-Code", "Claude-Agent"),
+    "claude": ("ClaudeBot", "Claude-SearchBot", "Claude-User", "Claude-Code", "Claude-Agent"),
+    "perplexity": ("PerplexityBot", "Perplexity-User"),
+    "apple": ("Applebot", "Applebot-Extended"),
+    "bing": ("Bingbot", "MSNBot"),
+    "microsoft": ("Bingbot", "MSNBot"),
+    "amazon": ("Amazonbot", "Amzn-SearchBot", "Amzn-User"),
+    "meta": ("Meta-ExternalAgent", "Meta-ExternalFetcher"),
+    "xai": ("GrokAgent", "GrokBot"),
+    "grok": ("GrokAgent", "GrokBot"),
+    "duckduckgo": ("DuckAssistBot",),
+}
 COMBINED_LOG_RE = re.compile(
-    r'(?:^(?P<ip>\S+)\s+\S+\s+\S+\s+\[[^\]]+\]\s+)?'
+    r'(?:^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<ts>[^\]]+)\]\s+)?'
     r'"(?P<method>[A-Z]+)\s+(?P<path>\S+)\s+HTTP/[^"]+"\s+(?P<status>\d{3})\s+\S+\s+"[^"]*"\s+"(?P<ua>[^"]*)"'
     r'(?:\s+"(?P<trailing>[^"]*)")?'
 )
@@ -961,8 +1012,8 @@ def _lookup_header(obj, target_name):
         if not isinstance(container, dict):
             continue
         for k, v in container.items():
-            if str(k).lower() == target and v is not None and str(v).strip():
-                return str(v).strip()
+            if str(k).lower() == target and isinstance(v, str) and v.strip():
+                return v.strip()
     return None
 
 
@@ -1112,7 +1163,251 @@ def _parse_sitemap_xml_urls(sitemap_xml):
     return urls
 
 
-def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
+_MAX_IP_RANGE_BOTS = 64
+_MAX_IP_RANGE_PREFIXES = 10_000
+_MAX_BUNDLE_SESSIONS_MS = 60_000
+_MAX_COFETCH_PATHS_PER_SESSION = 50
+
+
+def _parse_log_timestamp_ms(raw):
+    """Parse ISO-8601, Apache/NGINX CLF, or epoch s/ms/ns timestamps to integer UTC milliseconds."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        try:
+            fval = float(raw)
+        except OverflowError:
+            return None
+        if not math.isfinite(fval) or fval <= 0.0:
+            return None
+        if fval >= 1e15:
+            return int(round(fval / 1e6))
+        if fval >= 1e11:
+            return int(round(fval))
+        if fval >= 1e8:
+            return int(round(fval * 1000.0))
+        return None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    # Pure numeric string
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        try:
+            return _parse_log_timestamp_ms(float(text))
+        except (ValueError, OverflowError):
+            return None
+    # ISO-8601
+    iso_candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(iso_candidate)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(round(dt.timestamp() * 1000.0))
+    except ValueError:
+        pass
+    # Apache / NGINX Combined Log Format: 14/Dec/2026:10:00:00 +0000 (with optional .fff)
+    for fmt in ("%d/%b/%Y:%H:%M:%S.%f %z", "%d/%b/%Y:%H:%M:%S %z", "%d/%b/%Y:%H:%M:%S"):
+        try:
+            dt = datetime.strptime(text, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(round(dt.timestamp() * 1000.0))
+        except ValueError:
+            continue
+    return None
+
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_SIG_AGENT_MEMBER_RE = re.compile(r'^(?:[A-Za-z0-9_.-]+\s*=\s*)?"([^"]+)"(?:\s*;.*)?$')
+
+
+def _norm_bot_key(raw):
+    return re.sub(r"[^a-z0-9]+", "", str(raw or "").lower())
+
+
+_BOT_NAME_BY_KEY = {_norm_bot_key(name): name for name, _, _ in BOT_PATTERNS}
+_BOT_TARGET_ALIASES = {
+    "searchbot": ("OAI-SearchBot",),
+    "adsbot": ("OAI-AdsBot",),
+    "amazonbotipaddresses": ("Amazonbot",),
+}
+_TIMESTAMP_ALIASES = (
+    "timestamp_ms",
+    "timestampMs",
+    "time_ms",
+    "ts_ms",
+    "timestamp",
+    "time",
+    "ts",
+    "date",
+    "@timestamp",
+    "datetime",
+    "EdgeStartTimestamp",
+    "requestTime",
+)
+_SIGNATURE_AGENT_ALIASES = (
+    "signature_agent",
+    "Signature-Agent",
+    "signatureAgent",
+    "http_signature_agent",
+    "request_signature_agent",
+)
+
+
+def _resolve_bot_targets(raw_name):
+    key = _norm_bot_key(raw_name)
+    if not key:
+        return []
+    if key in _BOT_TARGET_ALIASES:
+        return list(_BOT_TARGET_ALIASES[key])
+    if key in _BOT_NAME_BY_KEY:
+        return [_BOT_NAME_BY_KEY[key]]
+    for vendor, bots in _VENDOR_BOT_GROUPS.items():
+        if key == vendor or key.startswith(vendor + "ip") or key.startswith(vendor + "range"):
+            return list(bots)
+    for suffix in ("ips", "ipranges", "ranges", "prefixes", "cidrs", "cidr"):
+        if key.endswith(suffix):
+            trimmed = key[: -len(suffix)]
+            if trimmed in _BOT_TARGET_ALIASES:
+                return list(_BOT_TARGET_ALIASES[trimmed])
+            if trimmed in _BOT_NAME_BY_KEY:
+                return [_BOT_NAME_BY_KEY[trimmed]]
+            if trimmed in _VENDOR_BOT_GROUPS:
+                return list(_VENDOR_BOT_GROUPS[trimmed])
+    return []
+
+
+def _clean_signature_agent(raw):
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or _CONTROL_CHAR_RE.search(text):
+        return None
+    m = _SIG_AGENT_MEMBER_RE.match(text)
+    if m:
+        text = m.group(1).strip()
+    elif len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1].strip()
+    if not text or _CONTROL_CHAR_RE.search(text):
+        return None
+    return text
+
+
+def _compile_ip_ranges(ip_ranges):
+    """Compile optional dict[bot_or_vendor, list[cidr_or_prefix_obj]] into ip_network lookup."""
+    if ip_ranges is None:
+        return None
+    if not isinstance(ip_ranges, dict) or not ip_ranges:
+        raise ValueError("ip_ranges must be a non-empty object mapping bot_name -> list of CIDR/prefix entries")
+    if len(ip_ranges) > _MAX_IP_RANGE_BOTS:
+        raise ValueError(f"ip_ranges supports at most {_MAX_IP_RANGE_BOTS} bot entries")
+
+    compiled = {}
+    total_prefixes = 0
+    for raw_bot, entries in ip_ranges.items():
+        if not isinstance(raw_bot, str) or not raw_bot.strip() or len(raw_bot) > 120:
+            raise ValueError("ip_ranges bot keys must be non-empty strings (<= 120 chars)")
+        if isinstance(entries, dict) and isinstance(entries.get("prefixes"), list):
+            entry_list = entries["prefixes"]
+        elif isinstance(entries, (list, tuple)):
+            entry_list = entries
+        else:
+            raise ValueError(f"ip_ranges['{raw_bot}'] must be a list of CIDR strings or prefix objects")
+
+        parsed_nets = []
+        for idx, item in enumerate(entry_list):
+            if isinstance(item, str):
+                raw_cidr = item.strip()
+            elif isinstance(item, dict):
+                raw_cidr = (
+                    item.get("ipv4Prefix")
+                    or item.get("ipv6Prefix")
+                    or item.get("cidr")
+                    or item.get("prefix")
+                    or ""
+                )
+                if not isinstance(raw_cidr, str):
+                    raise ValueError(f"ip_ranges['{raw_bot}'][{idx}] prefix value must be a string")
+                raw_cidr = raw_cidr.strip()
+            else:
+                raise ValueError(f"ip_ranges['{raw_bot}'][{idx}] must be a CIDR string or prefix object")
+            if not raw_cidr:
+                raise ValueError(f"ip_ranges['{raw_bot}'][{idx}] missing CIDR/prefix string")
+            total_prefixes += 1
+            if total_prefixes > _MAX_IP_RANGE_PREFIXES:
+                raise ValueError(f"ip_ranges exceeds maximum total prefixes ({_MAX_IP_RANGE_PREFIXES})")
+            try:
+                parsed_nets.append(ipaddress.ip_network(raw_cidr, strict=False))
+            except ValueError as exc:
+                raise ValueError(f"Invalid CIDR/prefix in ip_ranges['{raw_bot}'][{idx}]: {raw_cidr!r}") from exc
+
+        targets = [b.casefold() for b in _resolve_bot_targets(raw_bot)] or [raw_bot.strip().casefold()]
+        for bot_key in targets:
+            compiled.setdefault(bot_key, []).extend(parsed_nets)
+    return compiled
+
+
+def _bundle_fanout_sessions(bot_events, window_ms):
+    """Bundle timestamped AI bot hits within window_ms into clean-room query fan-out sessions."""
+    sessions = []
+    co_pairs = Counter()
+    for _key, events in bot_events.items():
+        if not events:
+            continue
+        events_sorted = sorted(events, key=lambda ev: ev[0])
+        cur_paths = [events_sorted[0][1]]
+        prev_ts = events_sorted[0][0]
+        for ts_ms, pth in events_sorted[1:]:
+            if ts_ms - prev_ts <= window_ms:
+                cur_paths.append(pth)
+            else:
+                sessions.append(list(dict.fromkeys(cur_paths)))
+                cur_paths = [pth]
+            prev_ts = ts_ms
+        sessions.append(list(dict.fromkeys(cur_paths)))
+
+    session_count = len(sessions)
+    multi_page = 0
+    total_pages = 0
+    for uniq_paths in sessions:
+        n_paths = len(uniq_paths)
+        total_pages += n_paths
+        if n_paths >= 2:
+            multi_page += 1
+            capped = sorted(uniq_paths[:_MAX_COFETCH_PATHS_PER_SESSION])
+            for i in range(len(capped)):
+                for j in range(i + 1, len(capped)):
+                    co_pairs[(capped[i], capped[j])] += 1
+
+    return {
+        "window_ms": window_ms,
+        "bundle_window_ms": window_ms,
+        "session_count": session_count,
+        "multi_page_sessions": multi_page,
+        "avg_pages_per_session": round(total_pages / session_count, 2) if session_count else 0.0,
+        "top_co_fetched_pairs": [
+            {
+                "paths": [p1, p2],
+                "path_a": p1,
+                "path_b": p2,
+                "count": cnt,
+                "co_fetches": cnt,
+            }
+            for (p1, p2), cnt in sorted(co_pairs.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))[:15]
+        ],
+    }
+
+
+def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None, bundle_sessions_ms=500):
+    if isinstance(bundle_sessions_ms, bool) or not isinstance(bundle_sessions_ms, int):
+        raise ValueError("bundle_sessions_ms must be an integer between 0 and 60000")
+    if bundle_sessions_ms < 0 or bundle_sessions_ms > _MAX_BUNDLE_SESSIONS_MS:
+        raise ValueError(f"bundle_sessions_ms must be between 0 and {_MAX_BUNDLE_SESSIONS_MS}")
+
+    compiled_ip_ranges = _compile_ip_ranges(ip_ranges)
+
     combined_sitemap_entries = None
     if sitemap_urls is not None or sitemap_xml is not None:
         combined_sitemap_entries = []
@@ -1129,6 +1424,19 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
     total = parsed = bot_hits = 0
     hallucinated_404s = Counter()
     cf_categories = Counter()
+    web_bot_auth_hits = 0
+    signature_agents = Counter()
+    bot_events = defaultdict(list)
+    ip_verified_hits = ip_unverified_hits = ip_spoofed_hits = ip_unknown_bot_hits = 0
+    per_bot_ip = defaultdict(
+        lambda: {
+            "verified_hits": 0,
+            "unverified_hits": 0,
+            "spoofed_ip_hits": 0,
+            "unknown_bot_hits": 0,
+            "range_configured": False,
+        }
+    )
     cov_any_paths = defaultdict(set)
     cov_2xx_paths = defaultdict(set)
     cov_3xx_paths = defaultdict(set)
@@ -1212,6 +1520,14 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                 accept_raw = _first_present(
                     obj, "accept", "Accept", "request_accept", "requestAccept"
                 ) or _lookup_header(obj, "accept")
+                sig_agent_raw = _first_present(obj, *_SIGNATURE_AGENT_ALIASES)
+                if sig_agent_raw is None:
+                    sig_agent_raw = _first_present(proxy, *_SIGNATURE_AGENT_ALIASES)
+                if sig_agent_raw is None:
+                    sig_agent_raw = _lookup_header(obj, "signature-agent")
+                ts_raw = _first_present(obj, *_TIMESTAMP_ALIASES)
+                if ts_raw is None:
+                    ts_raw = _first_present(proxy, *_TIMESTAMP_ALIASES)
                 rec = {
                     "path": _safe_log_path(path_raw) if has_path else "/",
                     "has_path": has_path,
@@ -1227,6 +1543,8 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                     "accept": (
                         str(accept_raw).strip() if accept_raw is not None and str(accept_raw).strip() else None
                     ),
+                    "signature_agent": _clean_signature_agent(sig_agent_raw),
+                    "ts_ms": _parse_log_timestamp_ms(ts_raw),
                 }
         else:
             m = COMBINED_LOG_RE.search(s)
@@ -1248,6 +1566,8 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                     "bot_score": None,
                     "cf_bot_category": None,
                     "accept": trailing if "/" in trailing else None,
+                    "signature_agent": None,
+                    "ts_ms": _parse_log_timestamp_ms(m.group("ts")),
                 }
         if rec is None:
             continue
@@ -1262,6 +1582,12 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
         bot_score = rec["bot_score"]
         cf_cat = rec["cf_bot_category"]
         accept_class = _classify_accept(rec["accept"])
+        sig_agent = rec["signature_agent"]
+        ts_ms = rec["ts_ms"]
+
+        if sig_agent:
+            web_bot_auth_hits += 1
+            signature_agents[sig_agent] += 1
 
         if cf_cat:
             cf_categories[cf_cat] += 1
@@ -1304,6 +1630,36 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
             continue
 
         bot_hits += 1
+        if bot in LIVE_FETCHER_BOTS and ip and ts_ms is not None and has_path:
+            bot_events[(bot, ip)].append((ts_ms, path))
+
+        if compiled_ip_ranges is not None:
+            nets = compiled_ip_ranges.get(bot.casefold())
+            pb = per_bot_ip[bot]
+            if nets is None:
+                ip_unknown_bot_hits += 1
+                pb["unknown_bot_hits"] += 1
+            else:
+                pb["range_configured"] = True
+                parsed_ip = None
+                mapped_ip = None
+                if ip:
+                    try:
+                        parsed_ip = ipaddress.ip_address(ip)
+                        if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped is not None:
+                            mapped_ip = parsed_ip.ipv4_mapped
+                    except ValueError:
+                        parsed_ip = None
+                if parsed_ip is None:
+                    ip_unverified_hits += 1
+                    pb["unverified_hits"] += 1
+                elif any((parsed_ip in net) or (mapped_ip is not None and mapped_ip in net) for net in nets):
+                    ip_verified_hits += 1
+                    pb["verified_hits"] += 1
+                else:
+                    ip_spoofed_hits += 1
+                    pb["spoofed_ip_hits"] += 1
+
         e = stats[bot]
         e["role"] = role
         e["hits"] += 1
@@ -1431,6 +1787,18 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
                 ),
             }
         )
+    if ip_spoofed_hits > 0:
+        warnings.append(
+            {
+                "code": "spoofed_bot_ip_detected",
+                "severity": "warning",
+                "hits": ip_spoofed_hits,
+                "message": (
+                    f"Detected {ip_spoofed_hits} AI bot hit(s) whose client IP fell outside "
+                    "the supplied official CIDR ip_ranges for that bot."
+                ),
+            }
+        )
 
     has_ai_search = any(cat.casefold() == "ai search" for cat in cf_categories)
     has_ai_assistants = any(cat.casefold() == "ai assistants" for cat in cf_categories)
@@ -1457,6 +1825,9 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
         "parsed_lines": parsed,
         "ai_search_bot_hits": bot_hits,
         "spoofed_ai_ua_detected": spoofed_hits > 0,
+        "web_bot_auth_hits": web_bot_auth_hits,
+        "signature_agents": dict(sorted(signature_agents.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "fanout_sessions": _bundle_fanout_sessions(bot_events, bundle_sessions_ms),
         "bots": bots_out,
         "silent_block_alerts": alerts,
         "warnings": warnings,
@@ -1503,6 +1874,15 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None):
             for p, c in sorted(hallucinated_404s.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
         ],
     }
+
+    if compiled_ip_ranges is not None:
+        report["ip_verification"] = {
+            "verified_hits": ip_verified_hits,
+            "unverified_hits": ip_unverified_hits,
+            "spoofed_ip_hits": ip_spoofed_hits,
+            "unknown_bot_hits": ip_unknown_bot_hits,
+            "per_bot": {b: dict(per_bot_ip[b]) for b in sorted(per_bot_ip)},
+        }
 
     if combined_sitemap_entries is not None:
         sitemap_map = {}

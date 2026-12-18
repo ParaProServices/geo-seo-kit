@@ -22,12 +22,22 @@ DEMAND_DROP_RATIO = -0.20
 
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
 ALLOWED_SCOPES = ("overall", "generativeAi")
+ALLOWED_SEARCH_TYPES = ("web", "webMultimodal", "image", "video", "news", "discover", "googleNews")
+ALLOWED_BRANDED_CLASSIFICATIONS = ("BRANDED", "NON_BRANDED")
 AI_DATA_START = "2026-05-18"
 _AI_DATA_START_DATE = date(2026, 5, 18)
 AI_SCOPE_NOTE = (
     "Google Search Console scope=generativeAi includes branded searches (no query-level brand "
     "filter is available) and returns clicks, impressions, and CTR only (no average position)."
 )
+AI_SCOPE_NON_BRANDED_NOTE = (
+    "Google Search Console scope=generativeAi filtered to NON_BRANDED searches "
+    "(excludes branded searches) and returns clicks, impressions, and CTR only (no average position)."
+)
+
+
+def _ai_scope_note(includes_brand_searches: bool) -> str:
+    return AI_SCOPE_NOTE if includes_brand_searches else AI_SCOPE_NON_BRANDED_NOTE
 _FORBIDDEN_AI_POSITION_KEYS = frozenset(
     {
         "position",
@@ -100,8 +110,8 @@ BUILTIN_SEARCH_UPDATES: tuple[dict[str, Any], ...] = (
         "name": "December 2026 Core Update",
         "category": "core",
         "start_date": "2026-12-02",
-        "end_date": None,
-        "status": "rolling",
+        "end_date": "2026-12-18",
+        "status": "completed",
         "announced_date": "2026-12-02",
         "source": "built_in",
     },
@@ -131,6 +141,60 @@ _ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 _DIFF_COL_RE = re.compile(r"(?:\b(?:difference|diff|delta|change|pct|percent|percentage)\b|%)", re.I)
 _BEFORE_COL_RE = re.compile(r"\b(?:previous|prior|before|baseline|earlier|prev)\b", re.I)
 _AFTER_COL_RE = re.compile(r"\b(?:last|current|after|recent|latest|compare)\b", re.I)
+
+
+def _norm_branded_classification(val: Any, label: str = "branded_classification") -> str | None:
+    if val is None:
+        return None
+    require(isinstance(val, str), f"{label} must be 'BRANDED' or 'NON_BRANDED'")
+    cleaned = val.strip().upper().replace("-", "_").replace(" ", "_")
+    if not cleaned:
+        return None
+    require(
+        cleaned in ALLOWED_BRANDED_CLASSIFICATIONS,
+        f"{label} must be one of {ALLOWED_BRANDED_CLASSIFICATIONS}, got {val!r}",
+    )
+    return cleaned
+
+
+def _norm_search_type(val: Any, label: str = "search_type") -> str | None:
+    if val is None:
+        return None
+    require(isinstance(val, str) and bool(val.strip()), f"{label} must be a non-empty string")
+    cleaned = val.strip()
+    require(
+        cleaned in ALLOWED_SEARCH_TYPES,
+        f"Unsupported {label} {val!r}; expected one of {ALLOWED_SEARCH_TYPES}",
+    )
+    return cleaned
+
+
+def _resolve_branded_classification(
+    item: dict[str, Any], label: str = "branded_classification"
+) -> str | None:
+    norm_snake = _norm_branded_classification(
+        item.get("branded_classification"), f"{label}.branded_classification"
+    )
+    norm_camel = _norm_branded_classification(
+        item.get("brandedClassification"), f"{label}.brandedClassification"
+    )
+    if norm_snake is not None and norm_camel is not None and norm_snake != norm_camel:
+        raise ValueError(
+            f"{label}: branded_classification ({norm_snake!r}) conflicts with "
+            f"brandedClassification ({norm_camel!r})"
+        )
+    return norm_snake if norm_snake is not None else norm_camel
+
+
+def _resolve_search_type(item: dict[str, Any], label: str = "search_type") -> str | None:
+    norm_snake = _norm_search_type(item.get("search_type"), f"{label}.search_type")
+    norm_camel = _norm_search_type(item.get("searchType"), f"{label}.searchType")
+    if norm_snake is not None and norm_camel is not None and norm_snake != norm_camel:
+        raise ValueError(
+            f"{label}: search_type ({norm_snake!r}) conflicts with "
+            f"searchType ({norm_camel!r})"
+        )
+    return norm_snake if norm_snake is not None else norm_camel
 
 
 def _pct_delta(before: int, after: int) -> float | None:
@@ -359,6 +423,11 @@ def parse_gsc_delta_csv(
         fieldnames, "position", optional=(scope == "generativeAi")
     )
     ctr_before, ctr_after, _ = _select_before_after_cols(fieldnames, "ctr", optional=True)
+    branded_col = (
+        field_map.get("branded_classification")
+        or field_map.get("brandedclassification")
+        or field_map.get("branded classification")
+    )
 
     require(
         c_before is not None and c_after is not None,
@@ -412,6 +481,10 @@ def parse_gsc_delta_csv(
             row["ctr_before"] = raw_cells[col_idx[ctr_before]].strip()
         if ctr_after and raw_cells[col_idx[ctr_after]].strip():
             row["ctr_after"] = raw_cells[col_idx[ctr_after]].strip()
+        if branded_col and raw_cells[col_idx[branded_col]].strip():
+            row["branded_classification"] = _norm_branded_classification(
+                raw_cells[col_idx[branded_col]], f"row {line_no} branded_classification"
+            )
         rows.append(row)
     require(len(rows) > 0, "CSV contains no data rows")
     return rows, inferred_window
@@ -535,22 +608,26 @@ def _normalize_row(item: dict[str, Any], idx: int, *, scope: str = "overall") ->
     require(isinstance(item, dict), f"Row {idx} must be a JSON object")
     url = str(item.get("url") or item.get("page") or item.get("Top pages") or "").strip()
     require(bool(url), f"Row {idx} missing url")
+    branded_cls = _resolve_branded_classification(item, f"rows[{idx}]")
     if scope == "generativeAi":
         _check_no_ai_position_keys(item, f"rows[{idx}]")
         for key in AI_REQUIRED_ROW_METRICS:
             if key not in item or item[key] is None:
                 raise ValueError(f"rows[{idx}] missing required field {key}")
-        return {
+        out_ai: dict[str, Any] = {
             "url": url,
             "clicks_before": _parse_int(item["clicks_before"], f"rows[{idx}].clicks_before"),
             "clicks_after": _parse_int(item["clicks_after"], f"rows[{idx}].clicks_after"),
             "impressions_before": _parse_int(item["impressions_before"], f"rows[{idx}].impressions_before"),
             "impressions_after": _parse_int(item["impressions_after"], f"rows[{idx}].impressions_after"),
         }
+        if branded_cls is not None:
+            out_ai["branded_classification"] = branded_cls
+        return out_ai
     for key in REQUIRED_ROW_METRICS:
         if key not in item or item[key] is None:
             raise ValueError(f"rows[{idx}] missing required field {key}")
-    return {
+    out_row: dict[str, Any] = {
         "url": url,
         "clicks_before": _parse_int(item["clicks_before"], f"rows[{idx}].clicks_before"),
         "clicks_after": _parse_int(item["clicks_after"], f"rows[{idx}].clicks_after"),
@@ -559,6 +636,9 @@ def _normalize_row(item: dict[str, Any], idx: int, *, scope: str = "overall") ->
         "position_before": _parse_float(item["position_before"], f"rows[{idx}].position_before"),
         "position_after": _parse_float(item["position_after"], f"rows[{idx}].position_after"),
     }
+    if branded_cls is not None:
+        out_row["branded_classification"] = branded_cls
+    return out_row
 
 
 def load_gsc_delta_file(
@@ -586,6 +666,12 @@ def load_gsc_delta_file(
             ):
                 if k in payload and payload[k] is not None:
                     meta[k] = payload[k]
+            resolved_st = _resolve_search_type(payload, "payload")
+            if resolved_st is not None:
+                meta["search_type"] = resolved_st
+            resolved_bc = _resolve_branded_classification(payload, "payload")
+            if resolved_bc is not None:
+                meta["branded_classification"] = resolved_bc
         else:
             raw_rows = payload
         require(isinstance(raw_rows, list), "Expected JSON list of GSC comparison rows")
@@ -810,7 +896,7 @@ def classify_page_delta(
                 bucket = "FLAT"
                 reason = "[generativeAi] Clicks and impressions remained stable."
 
-        return {
+        res_ai: dict[str, Any] = {
             "url": norm["url"],
             "bucket": bucket,
             "clicks_before": cb,
@@ -829,6 +915,9 @@ def classify_page_delta(
             "position_delta": None,
             "reason": reason,
         }
+        if "branded_classification" in norm:
+            res_ai["branded_classification"] = norm["branded_classification"]
+        return res_ai
 
     pb = norm["position_before"]
     pa = norm["position_after"]
@@ -897,7 +986,7 @@ def classify_page_delta(
             bucket = "FLAT"
             reason = "Clicks, impressions, and average position remained stable."
 
-    return {
+    res_overall: dict[str, Any] = {
         "url": norm["url"],
         "bucket": bucket,
         "clicks_before": cb,
@@ -916,6 +1005,9 @@ def classify_page_delta(
         "position_delta": position_delta,
         "reason": reason,
     }
+    if "branded_classification" in norm:
+        res_overall["branded_classification"] = norm["branded_classification"]
+    return res_overall
 
 
 def _window_overlaps_update(
@@ -1275,6 +1367,8 @@ def classify_gsc_delta(
     fetch_incidents: bool = False,
     extra_incidents: list[dict[str, Any]] | None = None,
     scope: str = "overall",
+    search_type: str | None = None,
+    branded_classification: str | None = None,
     ai_totals_before: Any = None,
     ai_totals_after: Any = None,
     site_totals_before: Any = None,
@@ -1282,6 +1376,8 @@ def classify_gsc_delta(
 ) -> dict[str, Any]:
     """Classify GSC page comparison deltas into deterministic buckets with rollout timeline overlay."""
     require(scope in ALLOWED_SCOPES, f"Unsupported scope {scope!r}; expected one of {ALLOWED_SCOPES}")
+    norm_search_type = _norm_search_type(search_type)
+    norm_branded_cls = _norm_branded_classification(branded_classification)
     require(isinstance(rows, list) and len(rows) > 0, "rows must be a non-empty list")
     require(
         isinstance(top_n, int) and not isinstance(top_n, bool) and top_n >= 1,
@@ -1443,17 +1539,46 @@ def classify_gsc_delta(
         "pages": classified,
     }
     if scope == "generativeAi":
+        includes_brand = norm_branded_cls != "NON_BRANDED"
         summary["scope"] = "generativeAi"
-        summary["includes_brand_searches"] = True
+        summary["includes_brand_searches"] = includes_brand
         summary["ai_share_before_pct"] = ai_share_before_pct
         summary["ai_share_after_pct"] = ai_share_after_pct
         summary["ai_share_delta_pp"] = ai_share_delta_pp
         report["scope"] = "generativeAi"
-        report["includes_brand_searches"] = True
-        report["ai_scope_note"] = AI_SCOPE_NOTE
+        report["includes_brand_searches"] = includes_brand
+        report["ai_scope_note"] = _ai_scope_note(includes_brand)
         report["ai_share_before_pct"] = ai_share_before_pct
         report["ai_share_after_pct"] = ai_share_after_pct
         report["ai_share_delta_pp"] = ai_share_delta_pp
+    if norm_search_type is not None:
+        summary["search_type"] = norm_search_type
+        report["search_type"] = norm_search_type
+    if norm_branded_cls is not None:
+        summary["branded_classification"] = norm_branded_cls
+        report["branded_classification"] = norm_branded_cls
+    if any("branded_classification" in p for p in classified):
+        b_groups: dict[str, dict[str, int]] = {}
+        for p in classified:
+            cls_key = p.get("branded_classification") or "UNCLASSIFIED"
+            g = b_groups.setdefault(
+                cls_key,
+                {
+                    "pages": 0,
+                    "clicks_before": 0,
+                    "clicks_after": 0,
+                    "clicks_delta": 0,
+                    "impressions_before": 0,
+                    "impressions_after": 0,
+                },
+            )
+            g["pages"] += 1
+            g["clicks_before"] += p["clicks_before"]
+            g["clicks_after"] += p["clicks_after"]
+            g["clicks_delta"] += p["clicks_delta"]
+            g["impressions_before"] += p["impressions_before"]
+            g["impressions_after"] += p["impressions_after"]
+        summary["branded_breakdown"] = b_groups
     return report
 
 
@@ -1484,7 +1609,13 @@ def _render_md(report: dict[str, Any]) -> str:
             if report.get("ai_share_delta_pp") is not None
             else "n/a"
         )
-        lines.append("- Scope: `generativeAi` (includes branded searches; no position metric)")
+        includes_brand = report.get("includes_brand_searches", True)
+        brand_clause = (
+            "includes branded searches"
+            if includes_brand
+            else "NON_BRANDED only (excludes branded searches)"
+        )
+        lines.append(f"- Scope: `generativeAi` ({brand_clause}; no position metric)")
         lines.append(f"- AI share of site impressions: {before_s} -> {after_s} ({delta_s})")
     lines.append("")
     if report["warnings"]:
@@ -1589,6 +1720,12 @@ def configure(parser) -> None:
         help="GSC traffic scope: overall (default) or generativeAi (no position metric)",
     )
     parser.add_argument(
+        "--search-type",
+        choices=ALLOWED_SEARCH_TYPES,
+        default=None,
+        help="Optional GSC searchType metadata (e.g., web, webMultimodal, image, video, news, discover)",
+    )
+    parser.add_argument(
         "--fetch-incidents",
         action="store_true",
         help="Optionally fetch live Google Search Status Dashboard incidents.json (offline by default)",
@@ -1608,6 +1745,8 @@ def run(args) -> int:
         top_n=args.top,
         fetch_incidents=args.fetch_incidents,
         scope=scope,
+        search_type=getattr(args, "search_type", None) or inferred.get("search_type"),
+        branded_classification=inferred.get("branded_classification"),
         ai_totals_before=inferred.get("ai_totals_before"),
         ai_totals_after=inferred.get("ai_totals_after"),
         site_totals_before=inferred.get("site_totals_before"),

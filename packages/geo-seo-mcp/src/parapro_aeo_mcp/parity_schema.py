@@ -63,9 +63,28 @@ TYPE_FIELD_RULES = {
     "HowTo": (("name", "step"), ("description", "totalTime")),
     "Person": (("name",), ("url", "sameAs", "jobTitle")),
     "LegalService": (("name",), ("url", "areaServed", "description")),
+    "Product": (("name",), ("image", "description", "offers", "brand", "sku", "aggregateRating")),
+    "Offer": (("price", "priceCurrency"), ("availability", "url", "itemCondition", "seller")),
+    "LocalBusiness": (
+        ("name", "address"),
+        ("telephone", "url", "openingHoursSpecification", "geo", "image", "priceRange"),
+    ),
+    "Event": (
+        ("name", "startDate", "location"),
+        ("endDate", "description", "image", "offers", "organizer", "eventStatus", "eventAttendanceMode"),
+    ),
 }
 
 _LEAKAGE_FIELDS = ("url", "@id", "sameAs", "mainEntityOfPage")
+_PRICE_SPEC_TYPES = frozenset(
+    {
+        "PriceSpecification",
+        "CompoundPriceSpecification",
+        "DeliveryChargeSpecification",
+        "PaymentChargeSpecification",
+        "UnitPriceSpecification",
+    }
+)
 
 
 def _clean(text):
@@ -756,6 +775,25 @@ def _node_types(node):
     return [_schema_name(t.strip()) for t in _as_list(node.get("@type")) if isinstance(t, str) and t.strip()]
 
 
+def _offer_has_required_field(node, field):
+    if _nonempty(node.get(field)):
+        return True
+    if field not in ("price", "priceCurrency"):
+        return False
+    for spec in _as_list(node.get("priceSpecification")):
+        if not isinstance(spec, dict) or _is_id_ref(spec):
+            continue
+        raw_spec_types = _as_list(spec.get("@type"))
+        spec_types = _node_types(spec)
+        if len(spec_types) != len(raw_spec_types):
+            continue
+        if spec_types and not any(st in _PRICE_SPEC_TYPES for st in spec_types):
+            continue
+        if _nonempty(spec.get(field)):
+            return True
+    return False
+
+
 def _extract_urls(val):
     out = []
     if isinstance(val, str) and val.strip():
@@ -963,7 +1001,8 @@ def audit_schema(
                 if t in TYPE_FIELD_RULES:
                     reqs, recs = TYPE_FIELD_RULES[t]
                     for rf in reqs:
-                        if not _nonempty(node.get(rf)):
+                        has_req = _offer_has_required_field(node, rf) if t == "Offer" else _nonempty(node.get(rf))
+                        if not has_req:
                             missing_req.append(rf)
                             add("schema_missing_required_field", "high", f"`{t}` node missing required field `{rf}`.", f"Add `{rf}` to `{t}`.")
                     for recf in recs:
@@ -1122,6 +1161,14 @@ def audit_schema(
     emits_on_noindex = page_is_noindex and bool(nodes_out)
     if emits_on_noindex:
         add("schema_jsonld_on_noindex_page", "medium", f"Noindex page emits {len(nodes_out)} JSON-LD node(s).", "Suppress JSON-LD on noindex pages or remove noindex.")
+
+    if "FAQPage" in unique_types:
+        add(
+            "schema_faqpage_google_rich_result_removed",
+            "info",
+            "FAQPage structured data is present; note that Google removed FAQPage rich results on 2026-05-07 (keep FAQPage only as clean semantic/AI-citation markup if visible on page).",
+            "Do not expect Google SERP FAQ rich results; ensure all FAQ Q&A text remains visible in SSR HTML.",
+        )
 
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:

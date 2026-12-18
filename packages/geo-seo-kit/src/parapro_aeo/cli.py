@@ -24,6 +24,7 @@ from . import (
     gsc,
     gsc_delta,
     gsc_scoreboard,
+    history,
     join_gsc,
     link_graph,
     lint,
@@ -32,6 +33,7 @@ from . import (
     prioritize,
     profiles_audit,
     schema_audit,
+    semantic_audit,
     sov,
     tracker,
     watch,
@@ -161,6 +163,14 @@ COMMANDS = {
     "profiles": (
         profiles_audit,
         "Audit cross-directory entity descriptions for consistency, drift, and namesake confusion",
+    ),
+    "semantic-audit": (
+        semantic_audit,
+        "Offline semantic clustering, cannibalization, internal-link gap, 2D PCA, and passage fan-out/anaphora audit",
+    ),
+    "history": (
+        history,
+        "Record, trend, and export unified longitudinal AI/search visibility history beyond vendor retention windows",
     ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }

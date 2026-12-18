@@ -12,6 +12,9 @@ _POSITION_DROP_THRESHOLD_DEC = Decimal("1.5")
 DEMAND_DROP_RATIO = -0.20
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
 VALID_SCOPES = ("overall", "generativeAi")
+VALID_SEARCH_TYPES = ("web", "webMultimodal", "image", "video", "news", "discover", "googleNews")
+ALLOWED_SEARCH_TYPES = VALID_SEARCH_TYPES
+VALID_BRANDED_CLASSIFICATIONS = ("BRANDED", "NON_BRANDED")
 AI_DATA_START = "2026-05-18"
 _AI_DATA_START_DATE = date(2026, 5, 18)
 _MAX_SAFE_INT = 1_000_000_000_000_000
@@ -73,8 +76,8 @@ BUILTIN_SEARCH_UPDATES = (
         "name": "December 2026 Core Update",
         "category": "core",
         "start_date": "2026-12-02",
-        "end_date": None,
-        "status": "rolling",
+        "end_date": "2026-12-18",
+        "status": "completed",
         "announced_date": "2026-12-02",
         "source": "built_in",
     },
@@ -275,6 +278,40 @@ def _select_before_after_cols(fieldnames, metric, optional=False):
     return c2, c1, inferred
 
 
+def _normalize_branded_classification(value, label="branded_classification"):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be one of {VALID_BRANDED_CLASSIFICATIONS}")
+    cleaned = re.sub(r"[\s-]+", "_", value.strip().upper())
+    if not cleaned:
+        return None
+    if cleaned not in VALID_BRANDED_CLASSIFICATIONS:
+        raise ValueError(f"{label} must be one of {VALID_BRANDED_CLASSIFICATIONS}")
+    return cleaned
+
+
+def _resolve_branded_classification(mapping, label=""):
+    has_snake = "branded_classification" in mapping and mapping["branded_classification"] is not None
+    has_camel = "brandedClassification" in mapping and mapping["brandedClassification"] is not None
+    prefix = f"{label}." if label else ""
+    v_snake = (
+        _normalize_branded_classification(mapping["branded_classification"], f"{prefix}branded_classification")
+        if has_snake
+        else None
+    )
+    v_camel = (
+        _normalize_branded_classification(mapping["brandedClassification"], f"{prefix}brandedClassification")
+        if has_camel
+        else None
+    )
+    if v_snake is not None and v_camel is not None and v_snake != v_camel:
+        raise ValueError(
+            f"{prefix}branded_classification ({v_snake}) conflicts with {prefix}brandedClassification ({v_camel})"
+        )
+    return v_snake if v_snake is not None else v_camel
+
+
 def _parse_csv(text, scope="overall"):
     raw_reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
     try:
@@ -316,6 +353,11 @@ def _parse_csv(text, scope="overall"):
             raise ValueError("CSV missing before/after Clicks, Impressions, or Position columns")
 
     col_idx = {name: idx for idx, name in enumerate(fieldnames)}
+    bc_col = (
+        field_map.get("branded_classification")
+        or field_map.get("brandedclassification")
+        or field_map.get("branded classification")
+    )
     expected_len = len(fieldnames)
     inferred = win_c or win_i or win_p or {}
     rows = []
@@ -347,6 +389,12 @@ def _parse_csv(text, scope="overall"):
             entry["position_after"] = _parse_float(
                 raw_cells[col_idx[p_after]], f"row {line_no} position_after"
             )
+        if bc_col is not None:
+            bc_val = _normalize_branded_classification(
+                raw_cells[col_idx[bc_col]], f"row {line_no} branded_classification"
+            )
+            if bc_val is not None:
+                entry["branded_classification"] = bc_val
         rows.append(entry)
     if not rows:
         raise ValueError("CSV contains no data rows")
@@ -739,7 +787,8 @@ def _classify_row(item, idx, scope="overall"):
                 else "Clicks, impressions, and average position remained stable."
             )
 
-    return {
+    row_bc = _resolve_branded_classification(item, f"rows[{idx}]")
+    out = {
         "url": url,
         "bucket": bucket,
         "clicks_before": cb,
@@ -758,6 +807,31 @@ def _classify_row(item, idx, scope="overall"):
         "position_delta": position_delta,
         "reason": reason,
     }
+    if row_bc is not None:
+        out["branded_classification"] = row_bc
+    return out
+
+
+def _norm_search_type(val, label="search_type"):
+    if val is None:
+        return None
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{label} must be one of {VALID_SEARCH_TYPES}")
+    cleaned = val.strip()
+    if cleaned not in VALID_SEARCH_TYPES:
+        raise ValueError(f"Unsupported {label} {val!r}; expected one of {VALID_SEARCH_TYPES}")
+    return cleaned
+
+
+def _resolve_search_type(mapping, label=""):
+    has_snake = "search_type" in mapping and mapping["search_type"] is not None
+    has_camel = "searchType" in mapping and mapping["searchType"] is not None
+    prefix = f"{label}." if label else ""
+    v_snake = _norm_search_type(mapping["search_type"], f"{prefix}search_type") if has_snake else None
+    v_camel = _norm_search_type(mapping["searchType"], f"{prefix}searchType") if has_camel else None
+    if v_snake is not None and v_camel is not None and v_snake != v_camel:
+        raise ValueError(f"{prefix}search_type ({v_snake}) conflicts with {prefix}searchType ({v_camel})")
+    return v_snake if v_snake is not None else v_camel
 
 
 def classify_gsc_delta(
@@ -770,14 +844,30 @@ def classify_gsc_delta(
     top_n=20,
     incidents=None,
     scope="overall",
+    search_type=None,
+    searchType=None,
     ai_totals_before=None,
     ai_totals_after=None,
     site_totals_before=None,
     site_totals_after=None,
+    branded_classification=None,
+    brandedClassification=None,
 ):
     """Classify GSC Compare Pages click deltas offline with Google Search Status Dashboard overlay."""
     if not isinstance(scope, str) or scope not in VALID_SCOPES:
         raise ValueError(f"scope must be one of {VALID_SCOPES}")
+    top_search_type = _resolve_search_type(
+        {
+            "search_type": search_type,
+            "searchType": searchType,
+        }
+    )
+    top_bc = _resolve_branded_classification(
+        {
+            "branded_classification": branded_classification,
+            "brandedClassification": brandedClassification,
+        }
+    )
     if rows is None and csv_text is None:
         raise ValueError("Provide either rows or csv_text")
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
@@ -1106,6 +1196,33 @@ def classify_gsc_delta(
         key=lambda p: (p["clicks_delta"], -p["clicks_before"], p["url"]),
     )[:top_n]
 
+    branded_counts = {"BRANDED": 0, "NON_BRANDED": 0, "UNCLASSIFIED": 0}
+    branded_click_deltas = {"BRANDED": 0, "NON_BRANDED": 0, "UNCLASSIFIED": 0}
+    branded_groups = {}
+    has_row_bc = any("branded_classification" in page for page in classified)
+    if has_row_bc:
+        for page in classified:
+            pbc = page.get("branded_classification") or "UNCLASSIFIED"
+            branded_counts[pbc] += 1
+            branded_click_deltas[pbc] += page["clicks_delta"]
+            grp = branded_groups.setdefault(
+                pbc,
+                {
+                    "pages": 0,
+                    "clicks_before": 0,
+                    "clicks_after": 0,
+                    "clicks_delta": 0,
+                    "impressions_before": 0,
+                    "impressions_after": 0,
+                },
+            )
+            grp["pages"] += 1
+            grp["clicks_before"] += page["clicks_before"]
+            grp["clicks_after"] += page["clicks_after"]
+            grp["clicks_delta"] += page["clicks_delta"]
+            grp["impressions_before"] += page["impressions_before"]
+            grp["impressions_after"] += page["impressions_after"]
+
     result = {
         "ok": True,
         "scope": scope,
@@ -1146,6 +1263,18 @@ def classify_gsc_delta(
         "recommended_actions": [{"rank": idx + 1, **act} for idx, act in enumerate(actions[:3])],
         "pages": classified,
     }
+    if top_search_type is not None:
+        result["search_type"] = top_search_type
+        result["summary"]["search_type"] = top_search_type
+    if top_bc is not None:
+        result["branded_classification"] = top_bc
+        result["summary"]["branded_classification"] = top_bc
+    if has_row_bc:
+        result["summary"]["branded_breakdown"] = {
+            "page_counts": branded_counts,
+            "click_deltas": branded_click_deltas,
+            **branded_groups,
+        }
 
     if scope == "generativeAi" or any(v is not None for v in (ai_tb, ai_ta, site_tb, site_ta)):
         ai_impr_share_before = (
@@ -1190,7 +1319,8 @@ def classify_gsc_delta(
         )
         result["ai_totals_summary"] = {
             "ai_data_start": AI_DATA_START,
-            "includes_brand_searches": True,
+            "includes_brand_searches": top_bc != "NON_BRANDED",
+            **({"branded_classification": top_bc} if top_bc is not None else {}),
             "ai_totals_before": ai_tb,
             "ai_totals_after": ai_ta,
             "site_totals_before": site_tb,

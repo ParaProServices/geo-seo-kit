@@ -1,6 +1,6 @@
 # GEO / SEO / AEO Operational Playbooks
 
-Concise, offline-first playbooks grounded strictly in `geo-seo-kit` CLI commands, `geo-seo-site-verify`, and the 24 read-only `geo-seo-mcp` tools (`uvx geo-seo-kit-mcp`, registry ID `io.github.ParaProServices/geo-seo-mcp`). No external API keys or paid SaaS platforms are required.
+Concise, offline-first playbooks grounded strictly in `geo-seo-kit` CLI commands, `geo-seo-site-verify`, and the 26 read-only `geo-seo-mcp` tools (`uvx geo-seo-kit-mcp`, registry ID `io.github.ParaProServices/geo-seo-mcp`). No external API keys or paid SaaS platforms are required.
 
 ## Playbook Index
 
@@ -17,7 +17,7 @@ Install or run the 24-tool read-only MCP server without global side effects:
 
 ```sh
 uvx geo-seo-kit-mcp --self-test
-# Expected: OK 24 tools
+# Expected: OK 26 tools
 ```
 
 Or generate client configs in preview mode first with `geo-seo-setup`:
@@ -31,7 +31,7 @@ geo-seo-setup generate --platform all --project-dir . --dry-run
 Paste the prompt below into any MCP-connected client (Claude Code, Codex, Gemini, Grok CLI, Cursor, Antigravity, or Kimi Code) alongside your approved public URLs, saved HTML captures, server logs, or GSC CSV/JSON exports:
 
 ```text
-You are running a read-only, evidence-first SEO / AEO / GEO audit using the `geo_seo` MCP server (24 read-only `aeo_*` tools) and/or local `geo-seo` CLI outputs.
+You are running a read-only, evidence-first SEO / AEO / GEO audit using the `geo_seo` MCP server (26 read-only `aeo_*` tools) and/or local `geo-seo` CLI outputs.
 
 Hard rules:
 1. Start offline on the files, exports, and HTML snapshots I provide. Only use `aeo_lint_url` or `aeo_check_source_freshness` on public HTTPS URLs I explicitly approve.

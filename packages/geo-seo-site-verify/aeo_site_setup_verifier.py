@@ -10,6 +10,7 @@ from collections import Counter, deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 from html.parser import HTMLParser
 import http.client
 from importlib import resources
@@ -26,6 +27,7 @@ import sys
 import time
 from urllib.parse import quote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
+import zlib
 
 _ORIG_SOCKET = socket.socket
 
@@ -33,18 +35,101 @@ BOT = "AEOSiteVerifier"
 AI_BOTS = (
     "GPTBot",
     "OAI-SearchBot",
+    "OAI-AdsBot",
     "ChatGPT-User",
     "ClaudeBot",
     "Claude-SearchBot",
     "Claude-User",
+    "Claude-Code",
+    "Claude-Agent",
     "PerplexityBot",
     "Perplexity-User",
+    "Google-GeminiNotebook",
     "Google-Extended",
     "Bingbot",
+    "Applebot-Extended",
+    "Meta-ExternalFetcher",
+    "DuckAssistBot",
+    "Amzn-SearchBot",
+    "Amzn-User",
     "xAI-Bot",
     "GrokAgent",
     "Twitterbot",
+    "__usage_ai-training",
 )
+AI_REACHABILITY_UAS = (
+    ("OAI-SearchBot", "OAI-SearchBot/1.0"),
+    ("Claude-SearchBot", "Claude-SearchBot/1.0"),
+    ("PerplexityBot", "PerplexityBot/1.0"),
+    ("Googlebot", "Googlebot/2.1 (+http://www.google.com/bot.html)"),
+)
+AI_REACHABILITY_ACCESS_DENIED_STATUSES = frozenset({401, 403, 406, 429, 451})
+AGENT_SKILLS_SCHEMA_V020 = "https://schemas.agentskills.io/discovery/0.2.0/schema.json"
+AGENT_SKILLS_ALLOWED_TYPES = frozenset({"skill-md", "archive"})
+AGENT_SKILLS_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+AGENT_SKILLS_MAX_NAME_LEN = 64
+AGENT_SKILLS_MAX_DESCRIPTION_LEN = 1024
+AGENT_SKILLS_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
+MAX_AGENT_SKILLS_TO_VERIFY = 10
+MAX_LLMS_MD_LINKS = 15
+BING_ROBOTS_SCOPES = frozenset({"bingbot", "all", "*"})
+_NON_HTML_CANONICAL_EXTS = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".pdf",
+        ".json",
+        ".jsonld",
+        ".xml",
+        ".txt",
+        ".text",
+        ".zip",
+        ".gz",
+        ".tar",
+        ".tgz",
+        ".csv",
+        ".tsv",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".svg",
+        ".ico",
+        ".avif",
+        ".mp3",
+        ".mp4",
+        ".webm",
+        ".wav",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".css",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".map",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".rss",
+        ".atom",
+        ".doc",
+        ".docx",
+        ".xls",
+        ".xlsx",
+        ".ppt",
+        ".pptx",
+        ".rtf",
+        ".epub",
+        ".bin",
+        ".exe",
+        ".dmg",
+    }
+)
+_LLMS_MD_LINK_RE = re.compile(r"\[([^\]]{1,200})\]\(([^)\s]{1,2048})\)")
+_LLMS_LIST_LINK_RE = re.compile(r"^\s*[-*+]\s+\[([^\]]{1,200})\]\(([^)\s]{1,2048})\)", re.M)
 MAX_BYTES = 2_097_152
 MAX_HEADERS = 100
 MAX_HEADER_BYTES = 65_536
@@ -88,6 +173,8 @@ ROBOTS_PARAM_DIRECTIVES = {
     "max-image-preview",
     "max-video-preview",
     "unavailable_after",
+    "ai-grounding",
+    "ai-training",
 }
 KEY = r"[a-zA-Z0-9-]{8,128}"
 HREFLANG_RE = re.compile(r"(?:x-default|[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3})")
@@ -751,7 +838,84 @@ class Response:
         return {"status": self.status or None, "error": self.error or None}
 
 
-def get_once(url, deadline=None, accept=None, *, allow_private=False):
+def _read_bounded_body(r, conn, req_deadline, enc):
+    """Read HTTP response body with strict MAX_BYTES cap for identity, gzip, and deflate streams."""
+    if enc not in ("", "identity", "gzip", "x-gzip", "deflate"):
+        return b"", "unsupported content encoding"
+    if r.length is not None and r.length > MAX_BYTES:
+        return b"", "body too large"
+
+    if enc in ("", "identity"):
+        data = bytearray()
+        while True:
+            sock = getattr(conn, "sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(_remaining_timeout(req_deadline))
+                except OSError:
+                    pass
+            chunk = r.read1(min(65536, MAX_BYTES + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+            if req_deadline is not None and time.monotonic() > req_deadline:
+                raise TimeoutError("time budget")
+            if len(data) > MAX_BYTES:
+                return b"", "body too large"
+        if r.length:
+            return b"", "truncated body"
+        return bytes(data), ""
+
+    # Bounded streaming decompression for gzip / deflate (zip-bomb safe)
+    wbits = (16 + zlib.MAX_WBITS) if enc in ("gzip", "x-gzip") else zlib.MAX_WBITS
+    decomp = zlib.decompressobj(wbits)
+    out = bytearray()
+    compressed_read = 0
+    first_chunk = True
+    try:
+        while True:
+            sock = getattr(conn, "sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(_remaining_timeout(req_deadline))
+                except OSError:
+                    pass
+            chunk = r.read1(min(65536, MAX_BYTES + 1 - compressed_read))
+            if not chunk:
+                break
+            compressed_read += len(chunk)
+            if req_deadline is not None and time.monotonic() > req_deadline:
+                raise TimeoutError("time budget")
+            if compressed_read > MAX_BYTES:
+                return b"", "body too large"
+            remaining = MAX_BYTES + 1 - len(out)
+            try:
+                piece = decomp.decompress(chunk, remaining)
+            except zlib.error:
+                if enc == "deflate" and first_chunk:
+                    # RFC 1951 raw deflate fallback when server omits zlib header
+                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                    piece = decomp.decompress(chunk, remaining)
+                else:
+                    return b"", "invalid compressed body"
+            first_chunk = False
+            out.extend(piece)
+            if len(out) > MAX_BYTES or decomp.unconsumed_tail:
+                return b"", "body too large"
+        if r.length:
+            return b"", "truncated body"
+        tail = decomp.flush(min(65536, max(1, MAX_BYTES + 1 - len(out))))
+        out.extend(tail)
+        if len(out) > MAX_BYTES:
+            return b"", "body too large"
+        if not decomp.eof:
+            return b"", "truncated body"
+        return bytes(out), ""
+    except zlib.error:
+        return b"", "invalid compressed body"
+
+
+def get_once(url, deadline=None, accept=None, *, allow_private=False, user_agent=None):
     url = clean_url(url, allow_private=allow_private)
     parts = urlsplit(url)
     now = time.monotonic()
@@ -773,8 +937,8 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False):
         conn = PinnedHTTPS(parts.hostname, timeout=timeout, deadline=req_deadline)
     target = parts.path + ("?" + parts.query if parts.query else "")
     headers = {
-        "User-Agent": BOT + "/1.0",
-        "Accept-Encoding": "identity",
+        "User-Agent": user_agent or (BOT + "/1.0"),
+        "Accept-Encoding": "gzip, deflate, identity",
         "Connection": "close",
     }
     if accept:
@@ -832,33 +996,11 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False):
             if r.status != 200:
                 return result
             enc = (r.getheader("Content-Encoding", "") or "").strip().lower()
-            if enc not in ("", "identity"):
-                result.error = "unsupported content encoding"
-                return result
-            if r.length is not None and r.length > MAX_BYTES:
-                result.error = "body too large"
-                return result
-            data = bytearray()
-            while True:
-                sock = getattr(conn, "sock", None)
-                if sock is not None and hasattr(sock, "settimeout"):
-                    try:
-                        sock.settimeout(_remaining_timeout(req_deadline))
-                    except OSError:
-                        pass
-                chunk = r.read1(min(65536, MAX_BYTES + 1 - len(data)))
-                if not chunk:
-                    break
-                data.extend(chunk)
-                if time.monotonic() > req_deadline:
-                    raise TimeoutError("time budget")
-                if len(data) > MAX_BYTES:
-                    result.error = "body too large"
-                    return result
-            if r.length:
-                result.error = "truncated body"
+            body_bytes, body_err = _read_bounded_body(r, conn, req_deadline, enc)
+            if body_err:
+                result.error = body_err
             else:
-                result.body = bytes(data)
+                result.body = body_bytes
             return result
     finally:
         conn.close()
@@ -1086,7 +1228,7 @@ class Site:
             except (UnicodeError, Refused):
                 r.error = "invalid robots response"
 
-    def fetch(self, url, bootstrap=False, redirects=5, accept=None):
+    def fetch(self, url, bootstrap=False, redirects=5, accept=None, user_agent=None, *, stop_on_backoff=True):
         seen = set()
         chain = []
         original_url = url
@@ -1127,6 +1269,8 @@ class Site:
                     kwargs = {}
                     if accept is not None:
                         kwargs["accept"] = accept
+                    if user_agent is not None:
+                        kwargs["user_agent"] = user_agent
                     if self.allow_private:
                         kwargs["allow_private"] = True
                     if kwargs:
@@ -1138,7 +1282,7 @@ class Site:
                         r = get_once(url)
                 finally:
                     _CALL_DEADLINE.reset(tok)
-                if r.status in (429, 503):
+                if r.status in (429, 503) and stop_on_backoff:
                     self.stopped = "server backoff"
                 if r.error or r.status not in REDIRECTS:
                     r.requested_url = original_url
@@ -1294,6 +1438,62 @@ def _has_noindex(value, *, is_header=False):
     return False
 
 
+_AI_GROUNDING_DISALLOW_VALUES = frozenset({"no", "n", "false", "off", "none", "disallow"})
+_AI_GROUNDING_RESTRICTED_VALUES = frozenset({"disallowextended", "disallow-extended", "disallow_extended"})
+
+
+def _ai_grounding_rank(val):
+    norm = str(val or "").strip().lower()
+    if norm in _AI_GROUNDING_DISALLOW_VALUES:
+        return 3
+    if norm in _AI_GROUNDING_RESTRICTED_VALUES:
+        return 2
+    return 1 if norm else 0
+
+
+def _extract_bing_ai_directives(value, *, is_header=False):
+    """Detect Bing noarchive/nocache (2027-03-01 deprecation) and ai-grounding directives.
+
+    Applies strictly to generic (unscoped) directives and Bingbot scopes (bingbot, all, *).
+    For X-Robots-Tag headers, tracks active agent scope across comma-delimited segments while
+    distinguishing parameterized directives (ai-grounding, ai-training, max-*, unavailable_after)
+    from bot names.
+    """
+    has_noarchive = False
+    ai_grounding = None
+    if not value:
+        return has_noarchive, ai_grounding
+    headers = value if isinstance(value, (list, tuple)) else [value]
+    for raw in headers:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        active_scope = None
+        for segment in text.split(","):
+            seg = segment.strip()
+            if not seg:
+                continue
+            if is_header:
+                m = re.match(r"^([A-Za-z][A-Za-z0-9_.-]*|\*)\s*:\s*(.*)$", seg)
+                if m and m.group(1).lower() not in ROBOTS_PARAM_DIRECTIVES:
+                    active_scope = m.group(1).lower()
+                    seg = m.group(2).strip()
+                    if not seg:
+                        continue
+                if active_scope is not None and active_scope not in BING_ROBOTS_SCOPES:
+                    continue
+            token = seg.lower()
+            if token in ("noarchive", "nocache"):
+                has_noarchive = True
+            else:
+                ag_m = re.fullmatch(r"ai-grounding(?:\s*[:=]\s*(.*))?", token)
+                if ag_m:
+                    val = (ag_m.group(1) or "").strip() or "present"
+                    if ai_grounding is None or _ai_grounding_rank(val) >= _ai_grounding_rank(ai_grounding):
+                        ai_grounding = val
+    return has_noarchive, ai_grounding
+
+
 def invalid_constant(_):
     raise ValueError("invalid JSON constant")
 
@@ -1369,6 +1569,8 @@ class Page(HTMLParser):
         self.body = False
         self.late_metadata = False
         self.noindex = False
+        self.noarchive_meta = False
+        self.ai_grounding_meta = None
 
     def _enter_body(self):
         self.body = True
@@ -1447,6 +1649,21 @@ class Page(HTMLParser):
             mcontent = a.get("content", "").strip()
             if mname == "robots":
                 self.noindex |= _has_noindex(mcontent, is_header=False)
+                na, ag = _extract_bing_ai_directives(mcontent, is_header=False)
+                self.noarchive_meta |= na
+                if ag is not None and (
+                    self.ai_grounding_meta is None
+                    or _ai_grounding_rank(ag) >= _ai_grounding_rank(self.ai_grounding_meta)
+                ):
+                    self.ai_grounding_meta = ag
+            elif mname == "bingbot":
+                na, ag = _extract_bing_ai_directives(mcontent, is_header=False)
+                self.noarchive_meta |= na
+                if ag is not None and (
+                    self.ai_grounding_meta is None
+                    or _ai_grounding_rank(ag) >= _ai_grounding_rank(self.ai_grounding_meta)
+                ):
+                    self.ai_grounding_meta = ag
             elif mname == "description" and mcontent and not self.description:
                 self.description = " ".join(mcontent.split())
             elif mname == "viewport" and mcontent:
@@ -1581,6 +1798,8 @@ class Page(HTMLParser):
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
             "links_truncated": self.links_truncated,
             "noindex_meta": self.noindex,
+            "noarchive_meta": self.noarchive_meta,
+            "ai_grounding_meta": self.ai_grounding_meta,
             "json_ld_blocks": self.blocks,
             "invalid_json_ld": self.invalid + int(self.script is not None),
             "schema_types": sorted(self.types)[:50],
@@ -1683,6 +1902,42 @@ def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
     return items
 
 
+def _is_html_compatible_canonical_link(link_entry, *, source_url=None):
+    """Return True only when an RFC 8288 Link entry is an HTML-compatible canonical target.
+
+    Rejects explicitly non-HTML media types (e.g. application/pdf, text/plain, application/json)
+    and obviously non-HTML file extensions (.pdf, .json, .xml, .txt, .md, images, archives, etc.).
+    """
+    if not isinstance(link_entry, dict):
+        return False
+    if "canonical" not in link_entry.get("rel", "").lower().split():
+        return False
+    if not link_entry.get("valid", True):
+        return False
+    target_url = link_entry.get("url")
+    if not target_url or not isinstance(target_url, str):
+        return False
+    link_type = (link_entry.get("type") or "").split(";", 1)[0].strip().lower()
+    if link_type and link_type not in ("text/html", "application/xhtml+xml"):
+        return False
+    try:
+        path = urlsplit(target_url).path.lower()
+    except ValueError:
+        return False
+    last_seg = path.rsplit("/", 1)[-1]
+    if "." in last_seg:
+        ext = "." + last_seg.rsplit(".", 1)[1]
+        if ext in _NON_HTML_CANONICAL_EXTS:
+            return False
+    if source_url and link_type not in ("text/html", "application/xhtml+xml"):
+        try:
+            if _norm_canonical_url(target_url) == _norm_canonical_url(source_url):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def read_page(response, *, allow_private=False):
     discovery_links = parse_rfc8288_links(
         response.url, response.link_headers, allow_private=allow_private
@@ -1705,6 +1960,7 @@ def read_page(response, *, allow_private=False):
     x_robots = response.x_robots_tag or ""
     x_robots_source = response.x_robots_headers or ([x_robots] if x_robots else ())
     noindex_header = _has_noindex(x_robots_source, is_header=True)
+    noarchive_header, ai_grounding_header = _extract_bing_ai_directives(x_robots_source, is_header=True)
     report = {
         **response.summary(),
         "url": response.url,
@@ -1713,6 +1969,8 @@ def read_page(response, *, allow_private=False):
         "redirect_chain": list(response.redirect_chain),
         "x_robots_tag": x_robots or None,
         "noindex_header": noindex_header,
+        "noarchive_header": noarchive_header,
+        "ai_grounding_header": ai_grounding_header,
         "content_signal_header": _parse_policy_kv(response.content_signal),
         "content_usage_header": _parse_policy_kv(response.content_usage),
         "link_header_present": response.link_header or bool(discovery_links),
@@ -2007,6 +2265,11 @@ def crawl(
         status_by_url[req_url] = response.status
         error_by_url[final_url] = response.error
         error_by_url[req_url] = response.error
+        for hop in response.redirect_chain or ():
+            hop_from = hop.get("from") if isinstance(hop, dict) else None
+            if hop_from:
+                status_by_url[hop_from] = response.status
+                error_by_url[hop_from] = response.error
         seen.add(final_url)
         linked_targets.add(final_url)
         if response.error == "robots denied":
@@ -2067,8 +2330,68 @@ def crawl(
         pages[-1]["outbound_links"] = sorted(set(page_outbound))
     crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit or links_truncated
 
-    # Verify unique same-host hreflang targets for broken (4xx/5xx) responses
+    # Verify unique same-host hreflang targets for broken (4xx/5xx) responses and reciprocity (#21 #4)
     broken_hreflang_links = []
+    non_reciprocal_hreflang = []
+    hreflang_declared_by_url = {}
+    redirect_alias_by_norm = {}
+
+    def _extract_declared_hreflang_targets(page_info):
+        alts = set()
+        for alt in page_info.get("alternate") or ():
+            if alt.get("hreflang") and alt.get("href") and alt.get("valid", True) is not False:
+                try:
+                    alts.add(_norm_canonical_url(alt["href"]))
+                except ValueError:
+                    pass
+        for d in page_info.get("discovery_links") or ():
+            if (
+                "alternate" in d.get("rel", "").lower().split()
+                and d.get("hreflang")
+                and d.get("url")
+                and d.get("valid", True) is not False
+            ):
+                try:
+                    alts.add(_norm_canonical_url(d["url"]))
+                except ValueError:
+                    pass
+        return alts
+
+    def _record_hreflang_aliases(final_u, alts, *, requested_u=None, chain=()):
+        try:
+            norm_final = _norm_canonical_url(final_u)
+        except ValueError:
+            return
+        hreflang_declared_by_url[norm_final] = alts
+        alias_candidates = []
+        if requested_u:
+            alias_candidates.append(requested_u)
+        for hop in chain or ():
+            if isinstance(hop, dict):
+                if hop.get("from"):
+                    alias_candidates.append(hop["from"])
+                if hop.get("to"):
+                    alias_candidates.append(hop["to"])
+        for alias_u in alias_candidates:
+            try:
+                norm_alias = _norm_canonical_url(alias_u)
+            except ValueError:
+                continue
+            hreflang_declared_by_url[norm_alias] = alts
+            if norm_alias != norm_final:
+                redirect_alias_by_norm[norm_alias] = norm_final
+
+    for p_info in pages:
+        p_url = p_info.get("url")
+        if not p_url or p_info.get("status") != 200 or p_info.get("error"):
+            continue
+        _record_hreflang_aliases(
+            p_url,
+            _extract_declared_hreflang_targets(p_info),
+            requested_u=p_info.get("requested_url"),
+            chain=p_info.get("redirect_chain") or (),
+        )
+
     checked_hreflang = set()
     hreflang_truncated = False
     for target, lang, found_on in hreflang_targets:
@@ -2099,9 +2422,25 @@ def crawl(
             err = r_hl.error
             status_by_url[cleaned] = st
             error_by_url[cleaned] = err
+            if r_hl.url:
+                status_by_url[r_hl.url] = st
+                error_by_url[r_hl.url] = err
+            for hop in r_hl.redirect_chain or ():
+                hop_from = hop.get("from") if isinstance(hop, dict) else None
+                if hop_from:
+                    status_by_url[hop_from] = st
+                    error_by_url[hop_from] = err
             if err == "robots denied":
                 robots_skipped.add(r_hl.url.partition("?")[0])
                 continue
+            if r_hl.ok:
+                hl_info, _ = read_page(r_hl, allow_private=site.allow_private)
+                _record_hreflang_aliases(
+                    r_hl.url or cleaned,
+                    _extract_declared_hreflang_targets(hl_info),
+                    requested_u=cleaned,
+                    chain=r_hl.redirect_chain or (),
+                )
         if (400 <= st < 600) or err:
             broken_hreflang_links.append(
                 {
@@ -2112,6 +2451,31 @@ def crawl(
                     "error": err or None,
                 }
             )
+        elif st == 200 and not err and found_on:
+            try:
+                norm_src = _norm_canonical_url(found_on)
+                norm_tgt = _norm_canonical_url(cleaned)
+            except ValueError:
+                continue
+            resolved_src = redirect_alias_by_norm.get(norm_src, norm_src)
+            resolved_tgt = redirect_alias_by_norm.get(norm_tgt, norm_tgt)
+            declared_on_tgt = (
+                hreflang_declared_by_url[resolved_tgt]
+                if resolved_tgt in hreflang_declared_by_url
+                else hreflang_declared_by_url.get(norm_tgt)
+            )
+            if resolved_src != resolved_tgt and declared_on_tgt is not None:
+                resolved_declared = {
+                    redirect_alias_by_norm.get(u, u) for u in declared_on_tgt
+                }
+                if resolved_src not in resolved_declared and norm_src not in declared_on_tgt:
+                    non_reciprocal_hreflang.append(
+                        {
+                            "source": found_on,
+                            "target": cleaned,
+                            "hreflang": lang,
+                        }
+                    )
 
     orphan_sitemap_urls = []
     broken_sitemap_urls = []
@@ -2239,6 +2603,7 @@ def crawl(
         "sitemap_rejected_locations": sitemap_rejected_locations,
         "sitemaps_checked": [r.get("url") for r in sitemap_reports if r.get("url")],
         "broken_hreflang_links": broken_hreflang_links,
+        "non_reciprocal_hreflang": non_reciprocal_hreflang,
         "orphan_sitemap_urls": orphan_sitemap_urls,
         "crawl_truncated": crawl_truncated,
         "http_requests": site.requests,
@@ -2820,7 +3185,32 @@ def audit_freshness_integrity(
     }
 
 
-def text_file(r, *, check_brand_steering=False):
+def _analyze_llms_structure(content):
+    """Extract H1 heading and Markdown link-list structure from llms.txt content."""
+    has_h1 = any(ln.lstrip().startswith("# ") for ln in content.splitlines())
+    links = []
+    md_links = []
+    seen = set()
+    for _label, raw_href in _LLMS_MD_LINK_RE.findall(content):
+        href = raw_href.strip()
+        if not href or href in seen:
+            continue
+        seen.add(href)
+        links.append(href)
+        if href.partition("?")[0].partition("#")[0].lower().endswith(".md"):
+            md_links.append(href)
+    list_links = _LLMS_LIST_LINK_RE.findall(content)
+    return {
+        "has_h1": has_h1,
+        "link_count": len(links),
+        "list_link_count": len(list_links),
+        "md_link_count": len(md_links),
+        "md_links": md_links,
+        "valid": bool(has_h1 and links),
+    }
+
+
+def text_file(r, *, check_brand_steering=False, check_structure=False):
     report = r.summary()
     if r.ok:
         try:
@@ -2828,11 +3218,162 @@ def text_file(r, *, check_brand_steering=False):
             if not content or content.startswith("<") or r.mime == "text/html":
                 raise ValueError()
             report.update(bytes=len(r.body), heading=content.startswith("# "))
+            if check_structure:
+                report["structure"] = _analyze_llms_structure(content)
             if check_brand_steering:
                 report["brand_steering"] = detect_llms_txt_brand_steering(content)
         except ValueError:
             report["error"] = "empty or unexpected text response"
     return report
+
+
+def _verify_agent_skills_v020(site, resp):
+    """Verify /.well-known/agent-skills/index.json against RFC v0.2.0 schema and SHA-256 digests."""
+    schema_errors = []
+    digest_mismatches = []
+    digest_verified = 0
+    skills_checked = 0
+    truncated = False
+
+    try:
+        payload = json.loads(resp.body.decode("utf-8-sig"), parse_constant=invalid_constant)
+    except (UnicodeError, ValueError):
+        return {
+            "checked": True,
+            "valid_schema": False,
+            "schema_errors": ["invalid UTF-8 or JSON in /.well-known/agent-skills/index.json"],
+            "skills_checked": 0,
+            "digest_verified": 0,
+            "digest_mismatches": [],
+            "truncated": False,
+        }
+
+    if not isinstance(payload, dict):
+        schema_errors.append("root must be a JSON object")
+        return {
+            "checked": True,
+            "valid_schema": False,
+            "schema_errors": schema_errors,
+            "skills_checked": 0,
+            "digest_verified": 0,
+            "digest_mismatches": [],
+            "truncated": False,
+        }
+
+    if payload.get("$schema") != AGENT_SKILLS_SCHEMA_V020:
+        schema_errors.append(
+            f"$schema must equal '{AGENT_SKILLS_SCHEMA_V020}'"
+        )
+
+    skills = payload.get("skills")
+    if not isinstance(skills, list):
+        schema_errors.append("'skills' must be a JSON array")
+        skills = []
+
+    valid_entries = []
+    for idx, entry in enumerate(skills):
+        if not isinstance(entry, dict):
+            schema_errors.append(f"skills[{idx}] must be an object")
+            continue
+        name = entry.get("name")
+        if (
+            not isinstance(name, str)
+            or not (1 <= len(name) <= AGENT_SKILLS_MAX_NAME_LEN)
+            or not AGENT_SKILLS_NAME_RE.fullmatch(name)
+        ):
+            schema_errors.append(
+                f"skills[{idx}].name must be 1-{AGENT_SKILLS_MAX_NAME_LEN} lowercase alphanumeric/hyphen chars matching RFC v0.2.0"
+            )
+        desc = entry.get("description")
+        if (
+            not isinstance(desc, str)
+            or not desc.strip()
+            or len(desc) > AGENT_SKILLS_MAX_DESCRIPTION_LEN
+        ):
+            schema_errors.append(
+                f"skills[{idx}].description must be a non-empty string of at most {AGENT_SKILLS_MAX_DESCRIPTION_LEN} characters"
+            )
+        stype = entry.get("type")
+        if stype not in AGENT_SKILLS_ALLOWED_TYPES:
+            schema_errors.append(
+                f"skills[{idx}].type must be one of {sorted(AGENT_SKILLS_ALLOWED_TYPES)}"
+            )
+        raw_url = entry.get("url")
+        resolved_url = None
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            schema_errors.append(f"skills[{idx}].url must be a non-empty string")
+        else:
+            try:
+                resolved_url = resolve_link(
+                    site.root + "/.well-known/agent-skills/index.json",
+                    raw_url,
+                    site.host,
+                    allow_private=site.allow_private,
+                    expected_scheme=site.scheme,
+                )
+            except ValueError as exc:
+                schema_errors.append(f"skills[{idx}].url invalid or off-host: {exc}")
+        raw_digest = entry.get("digest")
+        digest_hex = None
+        digest_match = (
+            AGENT_SKILLS_DIGEST_RE.fullmatch(raw_digest)
+            if isinstance(raw_digest, str)
+            else None
+        )
+        if not digest_match:
+            schema_errors.append(
+                f"skills[{idx}].digest must match 'sha256:<64 lowercase hex chars>'"
+            )
+        else:
+            digest_hex = digest_match.group(1)
+
+        if resolved_url and digest_hex and stype in AGENT_SKILLS_ALLOWED_TYPES:
+            safe_name = (name.strip()[:120] if isinstance(name, str) and name.strip() else f"skill-{idx}")
+            valid_entries.append((safe_name, resolved_url, digest_hex))
+
+    for name, skill_url, expected_hex in valid_entries:
+        if skills_checked >= MAX_AGENT_SKILLS_TO_VERIFY or site.stopped:
+            truncated = True
+            break
+        skills_checked += 1
+        r_sk = site.fetch(skill_url)
+        if not r_sk.ok:
+            digest_mismatches.append(
+                {
+                    "name": name,
+                    "url": skill_url,
+                    "expected": f"sha256:{expected_hex}",
+                    "actual": None,
+                    "status": r_sk.status or None,
+                    "error": r_sk.error or f"HTTP {r_sk.status}",
+                }
+            )
+            continue
+        actual_hex = hashlib.sha256(r_sk.body).hexdigest().lower()
+        if actual_hex.lower() != expected_hex.lower():
+            digest_mismatches.append(
+                {
+                    "name": name,
+                    "url": skill_url,
+                    "expected": f"sha256:{expected_hex}",
+                    "actual": f"sha256:{actual_hex}",
+                    "status": r_sk.status,
+                    "error": "sha256 digest mismatch",
+                }
+            )
+        else:
+            digest_verified += 1
+
+    return {
+        "checked": True,
+        "schema_version": "0.2.0",
+        "valid_schema": len(schema_errors) == 0,
+        "schema_errors": schema_errors[:25],
+        "skills_checked": skills_checked,
+        "digest_verified": digest_verified,
+        "digest_mismatches": digest_mismatches[:25],
+        "truncated": truncated,
+    }
 
 
 def txt_records(output):
@@ -3175,6 +3716,58 @@ def _crawl_findings(report):
                     "fix": "Remove noindex/none from HTTP X-Robots-Tag header if the page should be indexed.",
                 }
             )
+        if page.get("noarchive_meta") or page.get("noarchive_header"):
+            findings.append(
+                {
+                    "code": "bing_noarchive_deprecation",
+                    "severity": "low",
+                    "url": final_url,
+                    "message": (
+                        f"{final_url} uses noarchive/nocache directives; Bing deprecates noarchive/nocache "
+                        "for AI preferences on 2027-03-01 in favor of ai-grounding or __usage_ai-training."
+                    ),
+                    "fix": "Migrate AI opt-out controls from noarchive/nocache to ai-grounding or robots.txt __usage_ai-training before 2027-03-01.",
+                }
+            )
+        ag_candidates = [
+            str(val).strip()
+            for val in (page.get("ai_grounding_meta"), page.get("ai_grounding_header"))
+            if val
+        ]
+        ag_disallow = next(
+            (val for val in ag_candidates if val.lower() in _AI_GROUNDING_DISALLOW_VALUES),
+            None,
+        )
+        ag_restricted = next(
+            (val for val in ag_candidates if val.lower() in _AI_GROUNDING_RESTRICTED_VALUES),
+            None,
+        )
+        if ag_disallow is not None:
+            findings.append(
+                {
+                    "code": "bing_ai_grounding_blocked",
+                    "severity": "low",
+                    "url": final_url,
+                    "value": ag_disallow,
+                    "message": f"{final_url} disables Bing AI grounding via ai-grounding={ag_disallow}.",
+                    "fix": "Confirm whether excluding this page from Bing AI grounding is intentional.",
+                }
+            )
+        elif ag_restricted is not None:
+            findings.append(
+                {
+                    "code": "bing_ai_grounding_restricted",
+                    "severity": "low",
+                    "url": final_url,
+                    "value": ag_restricted,
+                    "classification": "restricted_grounding",
+                    "message": (
+                        f"{final_url} restricts extended Bing AI grounding via ai-grounding={ag_restricted} "
+                        "(distinct from full ai-grounding:disallow)."
+                    ),
+                    "fix": "Confirm whether restricting extended Bing AI grounding for this page is intentional.",
+                }
+            )
         canon_decls = list(page.get("canonical_declarations") or [])
         if not canon_decls:
             for c_url in page.get("canonical") or []:
@@ -3387,6 +3980,21 @@ def _crawl_findings(report):
                 "fix": "Fix or remove broken hreflang alternate URLs so every locale link resolves to HTTP 200.",
             }
         )
+    for non_recip in report.get("non_reciprocal_hreflang") or []:
+        findings.append(
+            {
+                "code": "hreflang_missing_return_link",
+                "severity": "medium",
+                "url": non_recip.get("target"),
+                "source": non_recip.get("source"),
+                "hreflang": non_recip.get("hreflang"),
+                "message": (
+                    f"hreflang='{non_recip.get('hreflang')}' target {non_recip.get('target')} "
+                    f"does not link back to {non_recip.get('source')} (missing reciprocal return tag)."
+                ),
+                "fix": "Add a reciprocal rel='alternate' hreflang link on the target page pointing back to the source URL.",
+            }
+        )
     if not report.get("crawl_truncated") and report.get("orphan_sitemap_urls"):
         findings.append(
             {
@@ -3544,6 +4152,132 @@ def _setup_findings(report):
                 "fix": "Publish a plain-text Markdown /llms.txt summary of public pages.",
             }
         )
+    else:
+        llms_struct = llms.get("structure")
+        if isinstance(llms_struct, dict) and not llms_struct.get("valid"):
+            findings.append(
+                {
+                    "code": "llms_txt_structure_invalid",
+                    "severity": "low",
+                    "message": (
+                        f"/llms.txt structure incomplete (has_h1={llms_struct.get('has_h1')}, "
+                        f"link_count={llms_struct.get('link_count', 0)})."
+                    ),
+                    "fix": "Start /llms.txt with a Markdown H1 ('# Site Name') and include a Markdown link list of key docs/pages.",
+                }
+            )
+        md_check = llms.get("md_links_check") or {}
+        for broken_md in md_check.get("broken_links") or []:
+            findings.append(
+                {
+                    "code": "llms_txt_broken_md_link",
+                    "severity": "medium",
+                    "url": broken_md.get("url"),
+                    "message": f"/llms.txt links to {broken_md.get('url')} which returned status={broken_md.get('status')} error={broken_md.get('error')}.",
+                    "fix": "Ensure every linked .md document in /llms.txt returns HTTP 200 without errors.",
+                }
+            )
+        for noindex_md in md_check.get("noindex_links") or []:
+            findings.append(
+                {
+                    "code": "llms_txt_noindex_md_link",
+                    "severity": "medium",
+                    "url": noindex_md.get("url"),
+                    "message": f"/llms.txt links to {noindex_md.get('url')} which sends a noindex directive.",
+                    "fix": "Remove noindex from public .md pages referenced by /llms.txt or remove private links from /llms.txt.",
+                }
+            )
+    ar = report.get("agent_readiness") or {}
+    skills_ver = ar.get("agent_skills_verification")
+    if isinstance(skills_ver, dict) and skills_ver.get("checked"):
+        if not skills_ver.get("valid_schema"):
+            findings.append(
+                {
+                    "code": "agent_skills_schema_invalid",
+                    "severity": "medium",
+                    "errors": skills_ver.get("schema_errors") or [],
+                    "message": (
+                        "/.well-known/agent-skills/index.json failed RFC v0.2.0 schema validation: "
+                        + "; ".join((skills_ver.get("schema_errors") or [])[:3])
+                    ),
+                    "fix": (
+                        f"Set '$schema' to '{AGENT_SKILLS_SCHEMA_V020}', use type in ('skill-md', 'archive'), "
+                        "and include a valid 'sha256:<64 lowercase hex>' digest for every skill."
+                    ),
+                }
+            )
+        for mm in skills_ver.get("digest_mismatches") or []:
+            findings.append(
+                {
+                    "code": "agent_skills_digest_mismatch",
+                    "severity": "high",
+                    "url": mm.get("url"),
+                    "skill": mm.get("name"),
+                    "expected": mm.get("expected"),
+                    "actual": mm.get("actual"),
+                    "message": (
+                        f"Agent Skill '{mm.get('name')}' ({mm.get('url')}) failed SHA-256 digest verification "
+                        f"({mm.get('error')})."
+                    ),
+                    "fix": "Recompute the SHA-256 digest of the published skill artifact and update /.well-known/agent-skills/index.json.",
+                }
+            )
+    reach = report.get("ai_reachability") or {}
+    if reach.get("checked"):
+        for bname in reach.get("blocked_bots") or ():
+            p_info = (reach.get("probes") or {}).get(bname) or {}
+            p_outcome = p_info.get("outcome") or (
+                "server_error" if (p_info.get("status") or 0) >= 500 else "access_denied"
+            )
+            if p_outcome == "server_error":
+                msg = (
+                    f"AI/search bot UA '{bname}' received HTTP {p_info.get('status')} server error "
+                    f"while baseline returned HTTP {reach.get('baseline_status')}."
+                )
+                fix_msg = (
+                    f"Investigate origin or edge server errors triggered by {bname} User-Agent requests "
+                    "so live AI/search retrieval succeeds."
+                )
+            else:
+                msg = (
+                    f"AI/search bot UA '{bname}' was denied at the edge "
+                    f"(status={p_info.get('status')}) while baseline returned HTTP {reach.get('baseline_status')}."
+                )
+                fix_msg = (
+                    f"Allow {bname} through CDN/WAF rules so live AI/search retrieval is not silently blocked."
+                )
+            findings.append(
+                {
+                    "code": "ai_bot_edge_blocked",
+                    "severity": "high",
+                    "bot": bname,
+                    "status": p_info.get("status"),
+                    "error": p_info.get("error"),
+                    "block_type": p_outcome,
+                    "message": msg,
+                    "fix": fix_msg,
+                }
+            )
+        for bname in reach.get("probe_failed_bots") or ():
+            p_info = (reach.get("probes") or {}).get(bname) or {}
+            findings.append(
+                {
+                    "code": "ai_bot_probe_inconclusive",
+                    "severity": "info",
+                    "bot": bname,
+                    "status": p_info.get("status"),
+                    "error": p_info.get("error"),
+                    "outcome": "inconclusive",
+                    "message": (
+                        f"AI/search bot UA '{bname}' reachability probe was inconclusive due to a transport error "
+                        f"({p_info.get('error') or 'no HTTP response'})."
+                    ),
+                    "fix": (
+                        f"Retry the {bname} reachability probe to distinguish transient network/timeout issues "
+                        "from intentional CDN/WAF filtering."
+                    ),
+                }
+            )
     host = report.get("host") or ""
     for llms_name in ("llms.txt", "llms-full.txt"):
         llms_doc = report.get(llms_name, {})
@@ -3634,6 +4368,7 @@ def verify_setup(
     max_duration=DEFAULT_BUDGET_SECONDS,
     check_markdown=False,
     check_agent_ready=False,
+    check_ai_reachability=False,
     allow_private=False,
 ):
     if indexnow_key is not None and (
@@ -3660,6 +4395,7 @@ def verify_setup(
     agent_readiness = {"checked": False}
     if check_agent_ready and not site.stopped:
         probes = {}
+        skills_verification = None
         for probe_path in (
             "/index.md",
             "/.well-known/agent-skills/index.json",
@@ -3670,6 +4406,8 @@ def verify_setup(
                 break
             r_p = site.fetch(site.root + probe_path)
             probes[probe_path] = {"status": r_p.status or None, "ok": r_p.ok, "mime": r_p.mime or None}
+            if probe_path == "/.well-known/agent-skills/index.json" and r_p.ok:
+                skills_verification = _verify_agent_skills_v020(site, r_p)
         guessed = {}
         for gp in AGENT_GUESS_PATHS:
             if site.stopped:
@@ -3682,10 +4420,141 @@ def verify_setup(
             "agent_url_guesses": guessed,
             "guessed_404_paths": [p for p, info in guessed.items() if info["status"] == 404],
         }
+        if skills_verification is not None:
+            agent_readiness["agent_skills_verification"] = skills_verification
+    ai_reachability = {"checked": False}
+    if check_ai_reachability and not site.stopped:
+        baseline_status = page.get("status")
+        ua_probes = {}
+        blocked_bots = []
+        access_denied_bots = []
+        server_error_bots = []
+        probe_failed_bots = []
+        for bot_name, ua_str in AI_REACHABILITY_UAS:
+            if site.stopped:
+                break
+            r_ua = site.fetch(site.seed, user_agent=ua_str, stop_on_backoff=False)
+            ua_status = r_ua.status or None
+            is_access_denied = bool(
+                ua_status is not None and ua_status in AI_REACHABILITY_ACCESS_DENIED_STATUSES
+            )
+            is_server_error = bool(ua_status is not None and ua_status >= 500)
+            is_inconclusive = bool(
+                not is_access_denied and not is_server_error and (bool(r_ua.error) or ua_status is None)
+            )
+            if is_access_denied:
+                outcome = "access_denied"
+            elif is_server_error:
+                outcome = "server_error"
+            elif is_inconclusive:
+                outcome = "inconclusive"
+            elif r_ua.ok:
+                outcome = "allowed"
+            else:
+                outcome = "other_http_error"
+            is_blocked = bool(baseline_status == 200 and (is_access_denied or is_server_error))
+            ua_probes[bot_name] = {
+                "user_agent": ua_str,
+                "status": ua_status,
+                "ok": r_ua.ok,
+                "error": r_ua.error or None,
+                "outcome": outcome,
+                "blocked": is_blocked,
+                "inconclusive": is_inconclusive,
+            }
+            if is_blocked:
+                blocked_bots.append(bot_name)
+                if is_access_denied:
+                    access_denied_bots.append(bot_name)
+                elif is_server_error:
+                    server_error_bots.append(bot_name)
+            elif is_inconclusive:
+                probe_failed_bots.append(bot_name)
+        ai_reachability = {
+            "checked": True,
+            "baseline_status": baseline_status,
+            "probes": ua_probes,
+            "blocked_bots": blocked_bots,
+            "access_denied_bots": access_denied_bots,
+            "server_error_bots": server_error_bots,
+            "probe_failed_bots": probe_failed_bots,
+        }
     files = {
-        name: text_file(site.fetch(site.root + "/" + name), check_brand_steering=True)
+        name: text_file(
+            site.fetch(site.root + "/" + name),
+            check_brand_steering=True,
+            check_structure=(name == "llms.txt"),
+        )
         for name in ("llms.txt", "llms-full.txt")
     }
+    llms_doc = files.get("llms.txt") or {}
+    llms_struct = llms_doc.get("structure")
+    if isinstance(llms_struct, dict) and llms_struct.get("md_links") and not site.stopped:
+        checked_md = []
+        broken_md = []
+        noindex_md = []
+        seen_md = set()
+        md_truncated = False
+        for raw_href in llms_struct["md_links"]:
+            try:
+                resolved_md = resolve_link(
+                    site.root + "/llms.txt",
+                    raw_href,
+                    site.host,
+                    allow_private=site.allow_private,
+                    expected_scheme=site.scheme,
+                )
+            except ValueError:
+                continue
+            if resolved_md in seen_md:
+                continue
+            if len(seen_md) >= MAX_LLMS_MD_LINKS or site.stopped:
+                md_truncated = True
+                break
+            if site.policy is not None and not site.policy.allows(_url_path_query(resolved_md)):
+                continue
+            seen_md.add(resolved_md)
+            r_md = site.fetch(resolved_md)
+            xrob_src = r_md.x_robots_headers or ([r_md.x_robots_tag] if r_md.x_robots_tag else ())
+            has_ni = _has_noindex(xrob_src, is_header=True)
+            if r_md.ok and r_md.mime in ("text/html", "application/xhtml+xml"):
+                p_md, _ = read_page(r_md, allow_private=site.allow_private)
+                has_ni = has_ni or bool(p_md.get("noindex_meta"))
+            is_md_mirror = resolved_md.split("?", 1)[0].lower().endswith(".md") or r_md.mime == "text/markdown"
+            md_link_hdrs = parse_rfc8288_links(
+                r_md.url, r_md.link_headers, allow_private=site.allow_private
+            )
+            canonical_html_urls = [
+                d["url"]
+                for d in md_link_hdrs
+                if _is_html_compatible_canonical_link(d, source_url=r_md.url)
+            ]
+            intentional_md_noindex = bool(is_md_mirror and has_ni and canonical_html_urls)
+            entry_md = {
+                "url": resolved_md,
+                "status": r_md.status or None,
+                "ok": r_md.ok,
+                "noindex": has_ni,
+                **({"canonical_html_link": canonical_html_urls[0]} if canonical_html_urls else {}),
+                **({"intentional_md_noindex": True} if intentional_md_noindex else {}),
+                **({"error": r_md.error} if r_md.error else {}),
+            }
+            checked_md.append(entry_md)
+            if not r_md.ok:
+                broken_md.append(entry_md)
+            elif has_ni and not intentional_md_noindex:
+                noindex_md.append(entry_md)
+        llms_doc["md_links_check"] = {
+            "checked": len(checked_md),
+            "ok_count": sum(
+                1
+                for item in checked_md
+                if item["ok"] and (not item["noindex"] or item.get("intentional_md_noindex"))
+            ),
+            "broken_links": broken_md,
+            "noindex_links": noindex_md,
+            "truncated": md_truncated,
+        }
     sitemap_url = (
         site.policy.sitemap_urls[0]
         if site.policy and site.policy.sitemap_urls
@@ -3736,6 +4605,7 @@ def verify_setup(
         **files,
         "markdown_negotiation": markdown_negotiation,
         "agent_readiness": agent_readiness,
+        "ai_reachability": ai_reachability,
         "indexnow": indexnow,
         "htmlLimitedBots": bots,
         "dns": dns,
@@ -3802,7 +4672,12 @@ OPTIONS = {
     "check_agent_ready": {
         "type": "boolean",
         "default": False,
-        "description": "Probe /index.md, /.well-known/agent-skills/index.json, /.well-known/api-catalog, /.well-known/mcp.json, and agent URL-guessing paths",
+        "description": "Probe /index.md, /.well-known/agent-skills/index.json (RFC v0.2.0 + SHA-256), /.well-known/api-catalog, /.well-known/mcp.json, and agent URL-guessing paths",
+    },
+    "check_ai_reachability": {
+        "type": "boolean",
+        "default": False,
+        "description": "Probe seed URL across OAI-SearchBot, Claude-SearchBot, PerplexityBot, and Googlebot UAs to detect silent CDN/WAF 403/429 blocks",
     },
 }
 TOOLS = [
@@ -3825,7 +4700,16 @@ TOOLS = [
         (
             "verify-setup",
             "Inspect public setup files, RFC 8288 Link/markdown headers, sitemap lastmod, HTML and DNS",
-            ("url", "delay", "max_duration", "indexnow_key", "html_limited_bots", "check_markdown", "check_agent_ready"),
+            (
+                "url",
+                "delay",
+                "max_duration",
+                "indexnow_key",
+                "html_limited_bots",
+                "check_markdown",
+                "check_agent_ready",
+                "check_ai_reachability",
+            ),
         ),
     )
 ]
@@ -3934,7 +4818,12 @@ def main(argv=None):
             cmd.add_argument(
                 "--check-agent-ready",
                 action="store_true",
-                help="probe /index.md, /.well-known/* agent discovery endpoints, and common agent-guessed URLs",
+                help="probe /index.md, /.well-known/* agent discovery endpoints (RFC v0.2.0 + SHA-256), and common agent-guessed URLs",
+            )
+            cmd.add_argument(
+                "--check-ai-reachability",
+                action="store_true",
+                help="probe seed URL with OAI-SearchBot, Claude-SearchBot, PerplexityBot, and Googlebot UAs to detect silent CDN/WAF blocks",
             )
     sub.add_parser(
         "skills-dir",

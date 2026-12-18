@@ -1,0 +1,116 @@
+[
+  {
+    "id": "google-search-status-incidents",
+    "title": "Google Search Status Dashboard Incidents Feed",
+    "url": "https://status.search.google.com/incidents.json",
+    "scope": "json",
+    "category": "google"
+  },
+  {
+    "id": "google-ai-optimization-guide",
+    "title": "Google Search AI Optimization Guide",
+    "url": "https://developers.google.com/search/docs/fundamentals/ai-optimization-guide",
+    "scope": "text",
+    "category": "google"
+  },
+  {
+    "id": "bing-ai-preferences",
+    "title": "Bing Webmaster New AI Preferences (Training & Grounding)",
+    "url": "https://blogs.bing.com/search/2026/10/your-content-your-choice-clearer-preferences-for-training-and-grounding/",
+    "scope": "text",
+    "marker": "ai-grounding",
+    "category": "bing"
+  },
+  {
+    "id": "openai-bots-docs",
+    "title": "OpenAI Crawlers Documentation (Markdown)",
+    "url": "https://developers.openai.com/api/docs/bots.md",
+    "scope": "text",
+    "category": "openai"
+  },
+  {
+    "id": "openai-searchbot-ips",
+    "title": "OpenAI OAI-SearchBot IP Ranges",
+    "url": "https://openai.com/searchbot.json",
+    "scope": "json",
+    "category": "openai"
+  },
+  {
+    "id": "openai-gptbot-ips",
+    "title": "OpenAI GPTBot IP Ranges",
+    "url": "https://openai.com/gptbot.json",
+    "scope": "json",
+    "category": "openai"
+  },
+  {
+    "id": "openai-chatgpt-user-ips",
+    "title": "OpenAI ChatGPT-User IP Ranges",
+    "url": "https://openai.com/chatgpt-user.json",
+    "scope": "json",
+    "category": "openai"
+  },
+  {
+    "id": "openai-adsbot-ips",
+    "title": "OpenAI OAI-AdsBot IP Ranges",
+    "url": "https://openai.com/adsbot.json",
+    "scope": "json",
+    "category": "openai"
+  },
+  {
+    "id": "anthropic-crawling-bots",
+    "title": "Anthropic Crawling Bots IP Ranges",
+    "url": "https://claude.com/crawling/bots.json",
+    "scope": "json",
+    "category": "anthropic"
+  },
+  {
+    "id": "perplexity-bot-ips",
+    "title": "PerplexityBot IP Ranges",
+    "url": "https://www.perplexity.ai/perplexitybot.json",
+    "scope": "json",
+    "category": "perplexity"
+  },
+  {
+    "id": "perplexity-user-ips",
+    "title": "Perplexity-User IP Ranges",
+    "url": "https://www.perplexity.ai/perplexity-user.json",
+    "scope": "json",
+    "category": "perplexity"
+  },
+  {
+    "id": "apple-applebot-ips",
+    "title": "Apple Applebot IP Ranges",
+    "url": "https://search.developer.apple.com/applebot.json",
+    "scope": "json",
+    "category": "apple"
+  },
+  {
+    "id": "amazon-amazonbot-ips",
+    "title": "Amazon Amazonbot IP Ranges",
+    "url": "https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json",
+    "scope": "json",
+    "category": "amazon"
+  },
+  {
+    "id": "duckduckgo-duckassistbot-ips",
+    "title": "DuckDuckGo DuckAssistBot IP Ranges",
+    "url": "https://duckduckgo.com/duckassistbot.json",
+    "scope": "json",
+    "category": "duckduckgo"
+  },
+  {
+    "id": "agent-skills-discovery-rfc",
+    "title": "Agent Skills Discovery RFC",
+    "url": "https://raw.githubusercontent.com/cloudflare/agent-skills-discovery-rfc/main/README.md",
+    "scope": "text",
+    "marker": "0.2.0",
+    "category": "standards"
+  },
+  {
+    "id": "mcp-registry-server-schema-2025-12-11",
+    "title": "Official MCP Registry server.json Schema (2025-12-11)",
+    "url": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "scope": "json",
+    "category": "standards"
+  }
+]

@@ -12,6 +12,13 @@ from urllib.parse import urlsplit
 
 from . import gsc
 from .common import emit, md, pretty, read_json, report_options, require
+from .gsc_delta import (
+    ALLOWED_SEARCH_TYPES,
+    BUILTIN_SEARCH_UPDATES,
+    _norm_branded_classification,
+    _norm_search_type,
+    _window_overlaps_update,
+)
 
 # Google Search Console API scope="generativeAi" availability floor.
 AI_DATA_START = "2026-05-18"
@@ -21,6 +28,14 @@ AI_SCOPE_NOTE = (
     "Google Search Console scope=generativeAi includes branded searches (no query-level brand "
     "filter is available) and returns clicks, impressions, and CTR only (no average position)."
 )
+AI_SCOPE_NON_BRANDED_NOTE = (
+    "Google Search Console scope=generativeAi filtered to NON_BRANDED searches "
+    "(excludes branded searches) and returns clicks, impressions, and CTR only (no average position)."
+)
+
+
+def _ai_scope_note(includes_brand_searches: bool) -> str:
+    return AI_SCOPE_NOTE if includes_brand_searches else AI_SCOPE_NON_BRANDED_NOTE
 
 DEFAULT_T1_REGEX = (
     r"^/(alternatives(/|$)|vs(/|$)|solutions(/|$)|"
@@ -425,6 +440,65 @@ def _extract_page_url(row: dict[str, Any], label: str) -> str:
     return raw.strip()
 
 
+def _extract_row_branded_classification(item: dict[str, Any], label: str) -> str | None:
+    norm_snake = _norm_branded_classification(
+        item.get("branded_classification"), f"{label}.branded_classification"
+    )
+    norm_camel = _norm_branded_classification(
+        item.get("brandedClassification"), f"{label}.brandedClassification"
+    )
+    if norm_snake is not None and norm_camel is not None and norm_snake != norm_camel:
+        raise ValueError(
+            f"{label}: branded_classification ({norm_snake!r}) conflicts with "
+            f"brandedClassification ({norm_camel!r})"
+        )
+    return norm_snake if norm_snake is not None else norm_camel
+
+
+def _extract_optional_search_type(obj: dict[str, Any], label: str = "search_type") -> str | None:
+    norm_snake = _norm_search_type(obj.get("search_type"), f"{label}.search_type")
+    norm_camel = _norm_search_type(obj.get("searchType"), f"{label}.searchType")
+    if norm_snake is not None and norm_camel is not None and norm_snake != norm_camel:
+        raise ValueError(
+            f"{label}: search_type ({norm_snake!r}) conflicts with "
+            f"searchType ({norm_camel!r})"
+        )
+    return norm_snake if norm_snake is not None else norm_camel
+
+
+def _matching_search_updates(start_dt: date | None, end_dt: date | None) -> list[dict[str, Any]]:
+    if start_dt is None and end_dt is None:
+        return []
+    hits: list[dict[str, Any]] = []
+    for upd in BUILTIN_SEARCH_UPDATES:
+        raw_start = upd.get("start_date")
+        if not raw_start or upd.get("status") not in ("completed", "rolling"):
+            continue
+        u_start = date.fromisoformat(raw_start)
+        u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
+        if _window_overlaps_update(start_dt, end_dt, u_start, u_end):
+            hits.append(dict(upd))
+    return hits
+
+
+def _rows_have_explicit_branded_classification(rows: Any) -> bool:
+    """Return True if rows is a non-empty list/dict of rows where every row specifies branded_classification."""
+    if isinstance(rows, dict):
+        raw_rows = rows.get("rows")
+    elif isinstance(rows, list):
+        raw_rows = rows
+    else:
+        return False
+    if not isinstance(raw_rows, list) or len(raw_rows) == 0:
+        return False
+    for idx, item in enumerate(raw_rows):
+        if not isinstance(item, dict):
+            return False
+        if _extract_row_branded_classification(item, f"queries[{idx}]") is None:
+            return False
+    return True
+
+
 def summarize_queries(
     rows: Any,
     brand_regex: str | None = None,
@@ -436,7 +510,11 @@ def summarize_queries(
         isinstance(top_n, int) and not isinstance(top_n, bool) and top_n >= 1,
         "top_n must be a positive integer",
     )
-    brand_re = _compile_brand_regex(brand_regex)
+    has_explicit_branded = _rows_have_explicit_branded_classification(rows)
+    if brand_regex is None and has_explicit_branded:
+        brand_re = None
+    else:
+        brand_re = _compile_brand_regex(brand_regex)
     raw_rows, err = _extract_gsc_rows(rows, label="queries", ai_scope=False)
     if err is not None:
         return {
@@ -455,6 +533,7 @@ def summarize_queries(
     brand_clicks = 0
     brand_impressions = 0
     brand_queries = 0
+    branded_cls_used = False
     nb_agg: dict[str, dict[str, Any]] = {}
 
     for idx, item in enumerate(raw_rows):
@@ -467,8 +546,14 @@ def summarize_queries(
             if pos_val is not None
             else None
         )
+        row_branded = _extract_row_branded_classification(item, f"queries[{idx}]")
+        if row_branded is not None:
+            branded_cls_used = True
+            is_branded = row_branded == "BRANDED"
+        else:
+            is_branded = bool(brand_re is not None and brand_re.search(q))
 
-        if brand_re is not None and brand_re.search(q):
+        if is_branded:
             brand_clicks += clicks
             brand_impressions += impressions
             brand_queries += 1
@@ -519,7 +604,7 @@ def summarize_queries(
     nb_impressions = sum(r["impressions"] for r in nb_rows)
     nb_qwc = sum(1 for r in nb_rows if r["clicks"] > 0)
 
-    return {
+    out_summary: dict[str, Any] = {
         "ok": True,
         "status": "ok",
         "brand_regex": brand_regex,
@@ -534,6 +619,9 @@ def summarize_queries(
         "non_brand_queries_with_clicks": nb_qwc,
         "top_queries": nb_rows[:top_n],
     }
+    if branded_cls_used:
+        out_summary["branded_classification_used"] = True
+    return out_summary
 
 
 def _resolve_week_dates(raw_week: dict[str, Any], idx: int) -> tuple[date | None, date | None]:
@@ -682,13 +770,17 @@ def _evaluate_week_ai_search(
     week_label: str,
     start_dt: date | None,
     end_dt: date | None,
+    branded_classification: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Evaluate per-week scope=generativeAi metrics with zero silent zeroes."""
-    base_meta = {
-        "includes_brand_searches": True,
-        "note": AI_SCOPE_NOTE,
+    includes_brand = branded_classification != "NON_BRANDED"
+    base_meta: dict[str, Any] = {
+        "includes_brand_searches": includes_brand,
+        "note": _ai_scope_note(includes_brand),
         "ai_data_start": AI_DATA_START,
     }
+    if branded_classification is not None:
+        base_meta["branded_classification"] = branded_classification
 
     ai_totals_raw, ai_pages_raw, has_any_ai, alias_err = _resolve_week_ai_inputs(week)
     site_totals_raw = week.get("site_totals")
@@ -906,11 +998,27 @@ def _evaluate_week_ai_search(
     return block, None
 
 
+def _weeks_use_explicit_branded_classification(weeks: list[dict[str, Any]]) -> bool:
+    if not isinstance(weeks, list) or not weeks:
+        return False
+    saw_queries = False
+    for w in weeks:
+        if not isinstance(w, dict):
+            return False
+        if "queries" in w and w["queries"] is not None:
+            saw_queries = True
+            if not _rows_have_explicit_branded_classification(w["queries"]):
+                return False
+    return saw_queries
+
+
 def compute_linear_curve(
     weeks: list[dict[str, Any]],
     brand_regex: str | None = None,
     *,
     top_n: int = 10,
+    search_type: str | None = None,
+    branded_classification: str | None = None,
 ) -> dict[str, Any]:
     """Compute multi-week non-brand SEO linear growth curve and per-week scope=generativeAi metrics."""
     require(isinstance(weeks, list) and len(weeks) > 0, "weeks must be a non-empty list")
@@ -918,8 +1026,11 @@ def compute_linear_curve(
         isinstance(top_n, int) and not isinstance(top_n, bool) and top_n >= 1,
         "top_n must be a positive integer",
     )
-    # Compile/validate brand_regex upfront so missing, invalid, or ReDoS patterns fail immediately.
-    _compile_brand_regex(brand_regex)
+    norm_search_type = _norm_search_type(search_type)
+    norm_branded_cls = _norm_branded_classification(branded_classification)
+    # Compile/validate brand_regex upfront unless every week supplies native GSC branded_classification.
+    if not (brand_regex is None and _weeks_use_explicit_branded_classification(weeks)):
+        _compile_brand_regex(brand_regex)
     sorted_weeks = _sort_weeks_chronologically(weeks)
 
     week_entries: list[dict[str, Any]] = []
@@ -962,11 +1073,16 @@ def compute_linear_curve(
                 "top_queries": [],
             }
 
+        week_search_type = _extract_optional_search_type(raw_week, f"{week_label}.search_type") or norm_search_type
+        week_branded = _extract_row_branded_classification(raw_week, week_label)
+        eff_week_branded = week_branded or norm_branded_cls
+
         ai_block, ai_err = _evaluate_week_ai_search(
             raw_week,
             week_label=week_label,
             start_dt=start_dt,
             end_dt=end_dt,
+            branded_classification=eff_week_branded,
         )
         if ai_err is not None:
             ai_errors.append({"week": week_label, "error": ai_err})
@@ -975,6 +1091,8 @@ def compute_linear_curve(
             (raw_week.get("partial_window") is True)
             or (start_dt is not None and end_dt is not None and (end_dt - start_dt).days + 1 < 7)
         )
+
+        overlapping_updates = _matching_search_updates(start_dt, end_dt)
 
         entry: dict[str, Any] = {
             "week": week_label,
@@ -998,6 +1116,12 @@ def compute_linear_curve(
             "top_queries": q_summary["top_queries"],
             "ai_search": ai_block,
         }
+        if week_search_type is not None:
+            entry["search_type"] = week_search_type
+        if week_branded is not None:
+            entry["branded_classification"] = week_branded
+        if overlapping_updates:
+            entry["overlapping_search_updates"] = [u["id"] for u in overlapping_updates]
 
         if not q_summary["ok"]:
             entry["error"] = q_summary["error"]
@@ -1083,6 +1207,15 @@ def compute_linear_curve(
         trend_stale = False
         stale_reason = None
 
+    if norm_branded_cls is not None:
+        trend_includes_brand = norm_branded_cls != "NON_BRANDED"
+    elif eligible_ai:
+        trend_includes_brand = any(w["ai_search"].get("includes_brand_searches", True) for w in eligible_ai)
+    elif week_entries:
+        trend_includes_brand = any(w["ai_search"].get("includes_brand_searches", True) for w in week_entries)
+    else:
+        trend_includes_brand = True
+
     bases = {w["ai_search"]["totals_basis"] for w in eligible_ai}
     if len(eligible_ai) >= 2 and len(bases) == 1:
         first_ai = eligible_ai[0]
@@ -1101,8 +1234,8 @@ def compute_linear_curve(
             "status": "ok",
             "stale": trend_stale,
             "stale_reason": stale_reason,
-            "includes_brand_searches": True,
-            "note": AI_SCOPE_NOTE,
+            "includes_brand_searches": trend_includes_brand,
+            "note": _ai_scope_note(trend_includes_brand),
             "totals_basis": basis_summary,
             "start_week": first_ai["week"],
             "end_week": last_ai["week"],
@@ -1126,8 +1259,8 @@ def compute_linear_curve(
             "status": "insufficient_data",
             "stale": trend_stale,
             "stale_reason": stale_reason,
-            "includes_brand_searches": True,
-            "note": AI_SCOPE_NOTE,
+            "includes_brand_searches": trend_includes_brand,
+            "note": _ai_scope_note(trend_includes_brand),
             "totals_basis": (
                 "mixed"
                 if mixed_bases
@@ -1156,7 +1289,7 @@ def compute_linear_curve(
             )
 
     valid_nb_count = sum(1 for w in week_entries if w["status"] == "ok")
-    return {
+    curve_out: dict[str, Any] = {
         "ok": len(non_brand_errors) == 0,
         "brand_regex": brand_regex,
         "weeks_analyzed": len(week_entries),
@@ -1186,6 +1319,9 @@ def compute_linear_curve(
         "ai_search_trend": ai_search_trend,
         "weeks": week_entries,
     }
+    if norm_search_type is not None:
+        curve_out["search_type"] = norm_search_type
+    return curve_out
 
 
 def _aggregate_page_rows(
@@ -1335,6 +1471,7 @@ def classify_ai_pages(
     t2_paths: list[str] | tuple[str, ...] | set[str] | None = None,
     striking_min_pos: float = 4.0,
     striking_max_pos: float = 15.0,
+    branded_classification: str | None = None,
 ) -> dict[str, Any]:
     """Classify scope=generativeAi page rows into 4 tracks, joining overall_pages for Track 4."""
     min_pos = _parse_nonneg_float(striking_min_pos, "striking_min_pos")
@@ -1343,6 +1480,9 @@ def classify_ai_pages(
     t1_re = _compile_t1_regex(t1_regex)
     t2_list = _normalize_t2_paths(t2_paths)
     t2_set = set(t2_list)
+    norm_branded_cls = _norm_branded_classification(branded_classification)
+    includes_brand = norm_branded_cls != "NON_BRANDED"
+    scope_note = _ai_scope_note(includes_brand)
 
     try:
         raw_ai_rows, err = _extract_gsc_rows(ai_pages, label="ai_pages", ai_scope=True)
@@ -1351,8 +1491,8 @@ def classify_ai_pages(
                 "ok": False,
                 "status": "data_error",
                 "error": err,
-                "includes_brand_searches": True,
-                "note": AI_SCOPE_NOTE,
+                "includes_brand_searches": includes_brand,
+                "note": scope_note,
             }
         assert raw_ai_rows is not None
         norm_ai = _aggregate_page_rows(raw_ai_rows, label="ai_pages", include_position=False)
@@ -1363,8 +1503,8 @@ def classify_ai_pages(
             "ok": False,
             "status": "data_error",
             "error": str(exc),
-            "includes_brand_searches": True,
-            "note": AI_SCOPE_NOTE,
+            "includes_brand_searches": includes_brand,
+            "note": scope_note,
         }
 
     overall_pos_map: dict[tuple[str, str, str], float] | None = None
@@ -1448,11 +1588,11 @@ def classify_ai_pages(
     if t4_reason is not None:
         track_4_extra["reason"] = t4_reason
 
-    return {
+    out_ai_pages: dict[str, Any] = {
         "ok": True,
         "status": "ok",
-        "includes_brand_searches": True,
-        "note": AI_SCOPE_NOTE,
+        "includes_brand_searches": includes_brand,
+        "note": scope_note,
         "total_pages": len(norm_ai),
         "t1_regex": t1_regex if t1_regex is not None else DEFAULT_T1_REGEX,
         "t2_paths": sorted(t2_set),
@@ -1461,6 +1601,9 @@ def classify_ai_pages(
         "track_3": _summarize_track_bucket(t3, name="other_editorial"),
         "track_4": _summarize_track_bucket(t4, **track_4_extra),
     }
+    if norm_branded_cls is not None:
+        out_ai_pages["branded_classification"] = norm_branded_cls
+    return out_ai_pages
 
 
 def _extract_week_ai_pages_source(w: dict[str, Any]) -> Any:
@@ -1491,18 +1634,30 @@ def compute_seo_scoreboard(
     pages: Any = None,
     ai_pages: Any = None,
     top_n: int = 10,
+    search_type: str | None = None,
+    branded_classification: str | None = None,
 ) -> dict[str, Any]:
     """Compute the full 4-track non-brand SEO + scope=generativeAi multi-week scoreboard."""
     # Validate regexes and t2_paths up front even if pages/ai_pages are omitted.
     _compile_t1_regex(t1_regex)
-    _compile_brand_regex(brand_regex)
+    norm_search_type = _norm_search_type(search_type)
+    norm_branded_cls = _norm_branded_classification(branded_classification)
+    if not (brand_regex is None and _weeks_use_explicit_branded_classification(weeks)):
+        _compile_brand_regex(brand_regex)
     norm_t2 = _normalize_t2_paths(t2_paths)
 
-    curve = compute_linear_curve(weeks, brand_regex=brand_regex, top_n=top_n)
+    curve = compute_linear_curve(
+        weeks,
+        brand_regex=brand_regex,
+        top_n=top_n,
+        search_type=norm_search_type,
+        branded_classification=norm_branded_cls,
+    )
     sorted_raw_weeks = [raw_w for _, raw_w, _, _ in _sort_weeks_chronologically(weeks)]
 
     effective_pages = pages
     effective_ai_pages = ai_pages
+    selected_ai_week: dict[str, Any] | None = None
     if pages is None and ai_pages is None:
         # Select a SINGLE reporting window so Track 4 never joins overall and AI pages from different weeks.
         for w in reversed(sorted_raw_weeks):
@@ -1511,6 +1666,7 @@ def compute_seo_scoreboard(
             if w_pages is not None or w_ai_pages is not None:
                 effective_pages = w_pages
                 effective_ai_pages = w_ai_pages
+                selected_ai_week = w
                 break
     else:
         if effective_pages is None:
@@ -1523,8 +1679,13 @@ def compute_seo_scoreboard(
                 w_ai_pages = _extract_week_ai_pages_source(w)
                 if w_ai_pages is not None:
                     effective_ai_pages = w_ai_pages
+                    selected_ai_week = w
                     break
 
+    eff_ai_pages_bc = (
+        (_extract_row_branded_classification(selected_ai_week, "ai_pages") if selected_ai_week is not None else None)
+        or norm_branded_cls
+    )
     tracks = (
         classify_pages(effective_pages, t1_regex=t1_regex, t2_paths=norm_t2)
         if effective_pages is not None
@@ -1536,6 +1697,7 @@ def compute_seo_scoreboard(
             overall_pages=effective_pages,
             t1_regex=t1_regex,
             t2_paths=norm_t2,
+            branded_classification=eff_ai_pages_bc,
         )
         if effective_ai_pages is not None
         else None
@@ -1548,24 +1710,31 @@ def compute_seo_scoreboard(
     tracks_ok = True if tracks is None else bool(tracks.get("ok"))
     overall_ok = bool(curve["ok"]) and tracks_ok
 
-    return {
+    out_report: dict[str, Any] = {
         "ok": overall_ok,
         "ai_ok": len(ai_errors) == 0,
         "ai_data_start": AI_DATA_START,
         "brand_regex": brand_regex,
         "t1_regex": t1_regex if t1_regex is not None else DEFAULT_T1_REGEX,
         "t2_paths": norm_t2,
+        "known_search_updates": [dict(u) for u in BUILTIN_SEARCH_UPDATES],
         "curve": curve,
         "tracks": tracks,
         "tracks_ai": tracks_ai,
         "ai_search_trend": curve["ai_search_trend"],
         "ai_errors": ai_errors,
     }
+    if norm_search_type is not None:
+        out_report["search_type"] = norm_search_type
+    if norm_branded_cls is not None:
+        out_report["branded_classification"] = norm_branded_cls
+    return out_report
 
 
 def _render_md(report: dict[str, Any]) -> str:
     curve = report["curve"]
     trend = report["ai_search_trend"]
+    trend_includes_brand = trend.get("includes_brand_searches", True)
     lines = [
         "# GSC 4-Track Non-Brand & AI Search Scoreboard",
         "",
@@ -1574,7 +1743,7 @@ def _render_md(report: dict[str, Any]) -> str:
         f"- Non-brand clicks multiplier: **{curve['clicks_multiplier']}x**"
         if curve["clicks_multiplier"] is not None
         else "- Non-brand clicks multiplier: n/a",
-        f"- AI Search trend status: `{trend['status']}` (stale={trend['stale']}, includes_brand_searches=True)",
+        f"- AI Search trend status: `{trend['status']}` (stale={trend['stale']}, includes_brand_searches={trend_includes_brand})",
         "",
         "## Weekly Non-Brand & AI Search Curve",
         "",
@@ -1659,7 +1828,8 @@ def _render_md(report: dict[str, Any]) -> str:
         for err in report["ai_errors"]:
             lines.append(f"- `{md(err['week'])}`: {md(err['error'])}")
 
-    lines.extend(["", f"> Note: {AI_SCOPE_NOTE}"])
+    note_text = trend.get("note") or _ai_scope_note(trend_includes_brand)
+    lines.extend(["", f"> Note: {note_text}"])
     return "\n".join(lines) + "\n"
 
 
@@ -1688,6 +1858,12 @@ def configure(parser) -> None:
         action="append",
         default=None,
         help="Exact path for Track 2 core product pages (repeatable)",
+    )
+    parser.add_argument(
+        "--search-type",
+        choices=ALLOWED_SEARCH_TYPES,
+        default=None,
+        help="Optional GSC searchType metadata (e.g., web, webMultimodal, image, video, news, discover)",
     )
     parser.add_argument(
         "--json",
@@ -1727,6 +1903,11 @@ def cmd_scoreboard(args) -> int:
         if args.t2_paths is not None
         else file_meta.get("t2_paths")
     )
+    search_type = (
+        getattr(args, "search_type", None)
+        or _extract_optional_search_type(file_meta, "input")
+    )
+    branded_cls = _extract_row_branded_classification(file_meta, "input")
     report = compute_seo_scoreboard(
         weeks,
         brand_regex=brand_regex,
@@ -1734,6 +1915,8 @@ def cmd_scoreboard(args) -> int:
         t2_paths=t2_paths,
         pages=file_meta.get("pages"),
         ai_pages=file_meta.get("ai_pages"),
+        search_type=search_type,
+        branded_classification=branded_cls,
     )
     markdown = _render_md(report)
     has_file_out = bool(getattr(args, "json_out", None) or getattr(args, "md_out", None))

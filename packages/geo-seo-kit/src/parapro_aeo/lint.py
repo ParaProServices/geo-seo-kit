@@ -206,10 +206,19 @@ def preflight(page: Report, doc: Document, url: str, headers: list[str]) -> None
         for n in doc.tags["meta"]
         if n.attrs.get("name", "").lower() in ("robots", "googlebot")
     ]
+    bing_meta = [
+        n.attrs.get("content", "").lower()
+        for n in doc.tags["meta"]
+        if n.attrs.get("name", "").lower() == "bingbot"
+    ]
     page["robots_meta"] = meta
     values = [m["content"].lower() for m in meta]
+    archive_values = [
+        m["content"].lower() for m in meta if m["name"] == "robots"
+    ] + bing_meta
     for header in headers:
         applicable = True
+        archive_applicable = True
         for part in header.lower().split(","):
             value = part.strip()
             scope = re.match(r"^([\w*-]+)\s*:\s*", value)
@@ -218,16 +227,29 @@ def preflight(page: Report, doc: Document, url: str, headers: list[str]) -> None
                 "max-image-preview",
                 "max-video-preview",
                 "unavailable_after",
+                "ai-grounding",
+                "ai-training",
             }:
                 applicable = scope[1] in {"googlebot", "*"}
+                archive_applicable = scope[1] in {"bingbot", "*"}
                 value = value[scope.end() :]
             if applicable:
                 values.append(value)
+            if archive_applicable:
+                archive_values.append(value)
     directives = re.sub(r":\s*", ":", clean(" ".join(values)))
+    archive_directives = re.sub(r":\s*", ":", clean(" ".join(archive_values)))
     if re.search(r"(?:^|[ ,])(?:noindex|none)\b", directives):
         issue(page, "V02.noindex", "Google indexing is disabled.", "error")
     if re.search(r"\bnosnippet\b|\bmax-snippet\s*:\s*0\b", directives):
         issue(page, "V02.nosnippet", "Snippet previews are disabled.", "error")
+    if re.search(r"\b(?:noarchive|nocache)\b", archive_directives):
+        issue(
+            page,
+            "V02.noarchive",
+            "Detected noarchive/nocache directive; Bing deprecates noarchive/nocache for AI preferences on 2027-03-01 — migrate to ai-grounding or __usage_ai-training.",
+            "warning",
+        )
     previews = set(re.findall(r"\bmax-image-preview\s*:\s*([\w-]+)", directives))
     if previews != {"large"}:
         issue(
