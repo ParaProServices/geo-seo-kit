@@ -25,6 +25,10 @@ MAX_UNCLOSED_OPENERS = 64
 MAX_ATTR_QUOTE_LEN = 16_384
 MAX_REPORTED_PAIRS = 200
 _EXACT_PAIRWISE_LIMIT = 150
+_EXACT_SPARSE_POSTING_OPS_BUDGET = 15_000_000
+_EXACT_DENSE_OPS_BUDGET = 85_000_000
+_EXACT_BAYARDO_SCAN_BUDGET = 6_000_000
+_EXACT_BAYARDO_SCORE_BUDGET = 80_000_000
 _INDEX_TOP_K_TERMS = 48
 _MAX_POSTING_LEN = 64
 _MAX_CANDIDATES_PER_DOC = 24
@@ -67,7 +71,13 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'“‘(\[])")
 _BARE_PRONOUN_PREFIXES = ("It ", "This ", "They ", "That ", "These ", "Those ")
 _BARE_PRONOUN_RE = re.compile(r"^(It|This|They|That|These|Those)(?:\s|'s\b)")
 _MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
-_CDATA_OPEN_RE = re.compile(r"<!\[cdata\[", re.IGNORECASE)
+_RAW_TEXT_OPEN_PREFIXES = ("script", "style", "template")
+_RAW_TEXT_CLOSE_RES = {
+    "script": re.compile(r"</script\s*>", re.IGNORECASE),
+    "style": re.compile(r"</style\s*>", re.IGNORECASE),
+    "template": re.compile(r"</template\s*>", re.IGNORECASE),
+}
+_TAG_DELIMS = frozenset(" \t\r\n\f/>")
 
 _VOID_TAGS = frozenset(
     "area base br col embed hr img input link meta param source track wbr".split()
@@ -133,53 +143,149 @@ def _normalize_url(raw: str, base_url: str = "") -> str:
     return text.split("#", 1)[0]
 
 
-def _has_excessive_unclosed(html: str, opener: str, closer: str, limit: int = MAX_UNCLOSED_OPENERS) -> bool:
-    """Short-circuiting O(N) scan with O(1) memory for excessive unclosed HTML openers."""
-    unclosed = 0
-    step = len(opener)
-    pos = html.find(opener)
-    n = len(html)
-    while pos != -1:
-        nxt = html.find(opener, pos + step)
-        end = n if nxt == -1 else nxt
-        if html.find(closer, pos + step, end) == -1:
-            unclosed += 1
-            if unclosed > limit:
-                return True
-        pos = nxt
-    return False
+def _find_tag_end(html: str, lt: int, n: int) -> int:
+    """Find the unquoted closing '>' for a tag starting at lt, or -1 if unclosed/malformed."""
+    nxt = lt + 1
+    if nxt >= n:
+        return -1
+    first = html[nxt]
+    # Only HTML start tags (<tagname ...>) can carry quoted attributes.
+    if not (first.isascii() and first.isalpha()):
+        gt = html.find(">", nxt)
+        if gt == -1 or html.find("<", nxt, gt) != -1:
+            return -1
+        return gt
 
-
-def _has_excessive_unclosed_cdata(html: str, limit: int = MAX_UNCLOSED_OPENERS) -> bool:
-    unclosed = 0
-    prev_end: int | None = None
-    n = len(html)
-    for match in _CDATA_OPEN_RE.finditer(html):
-        if prev_end is not None:
-            if html.find("]]>", prev_end, match.start()) == -1:
-                unclosed += 1
-                if unclosed > limit:
-                    return True
-        prev_end = match.end()
-    if prev_end is not None and html.find("]]>", prev_end, n) == -1:
-        unclosed += 1
-    return unclosed > limit
+    p = nxt
+    while p < n:
+        gt = html.find(">", p)
+        if gt == -1:
+            return -1
+        dq = html.find('"', p, gt)
+        sq = html.find("'", p, gt)
+        if dq == -1 and sq == -1:
+            if html.find("<", p, gt) != -1:
+                return -1
+            return gt
+        if dq != -1 and (sq == -1 or dq < sq):
+            q_pos, q_ch = dq, '"'
+        else:
+            q_pos, q_ch = sq, "'"
+        if html.find("<", p, q_pos) != -1:
+            return -1
+        q_end = html.find(q_ch, q_pos + 1, min(n, q_pos + 1 + MAX_ATTR_QUOTE_LEN))
+        if q_end == -1:
+            return -1
+        p = q_end + 1
+    return -1
 
 
 def prescreen_html_markup(html: str, *, max_chars: int = MAX_PAGE_CHARS) -> None:
-    """Strict O(N) linear prescreen rejecting pathological unclosed HTML markup before HTMLParser.feed()."""
+    """Strict O(N) linear prescreen rejecting pathological unclosed HTML markup before HTMLParser.feed().
+
+    Skips the body of closed <script>...</script>, <style>...</style>, and <template>...</template>
+    elements so legitimate inlined JS/CSS/template payloads containing '<' operators pass cleanly,
+    while still guarding unclosed raw-text elements and all malformed markup outside them.
+    """
     require(isinstance(html, str), "HTML content must be a string")
     require(len(html) <= max_chars, f"HTML content exceeds {max_chars} character limit")
     require("\x00" not in html, "HTML content contains NUL bytes")
 
-    if _has_excessive_unclosed(html, "<", ">"):
-        raise ValueError("Malformed HTML: excessive unclosed '<' markup tokens")
-    if _has_excessive_unclosed(html, "<!--", "-->"):
-        raise ValueError("Malformed HTML: excessive unclosed HTML comments")
-    if _has_excessive_unclosed_cdata(html):
-        raise ValueError("Malformed HTML: excessive unclosed CDATA sections")
-    if _has_excessive_unclosed(html, "<![", "]>"):
-        raise ValueError("Malformed HTML: excessive unclosed marked sections")
+    n = len(html)
+    unclosed_lt = 0
+    unclosed_comment = 0
+    unclosed_cdata = 0
+    unclosed_marked = 0
+    no_comment_close = False
+    no_cdata_close = False
+    no_marked_close = False
+    no_gt = False
+    no_raw_close: set[str] = set()
+
+    pos = 0
+    while pos < n:
+        lt = html.find("<", pos)
+        if lt == -1:
+            break
+        rem = n - lt
+
+        # 1. HTML comments: <!-- ... -->
+        if rem >= 4 and html[lt + 1] == "!" and html[lt + 2] == "-" and html[lt + 3] == "-":
+            if not no_comment_close:
+                end_c = html.find("-->", lt + 4)
+                if end_c != -1:
+                    pos = end_c + 3
+                    continue
+                no_comment_close = True
+            unclosed_comment += 1
+            if unclosed_comment > MAX_UNCLOSED_OPENERS:
+                raise ValueError("Malformed HTML: excessive unclosed HTML comments")
+            pos = lt + 4
+            continue
+
+        # 2. CDATA (<![CDATA[...]]>) and marked sections (<![...]>)
+        if rem >= 3 and html[lt + 1] == "!" and html[lt + 2] == "[":
+            if rem >= 9 and html[lt + 3 : lt + 9].lower() == "cdata[":
+                if not no_cdata_close:
+                    end_cd = html.find("]]>", lt + 9)
+                    if end_cd != -1:
+                        pos = end_cd + 3
+                        continue
+                    no_cdata_close = True
+                unclosed_cdata += 1
+                if unclosed_cdata > MAX_UNCLOSED_OPENERS:
+                    raise ValueError("Malformed HTML: excessive unclosed CDATA sections")
+                pos = lt + 9
+                continue
+            if not no_marked_close:
+                end_m = html.find("]>", lt + 3)
+                if end_m != -1:
+                    pos = end_m + 2
+                    continue
+                no_marked_close = True
+            unclosed_marked += 1
+            if unclosed_marked > MAX_UNCLOSED_OPENERS:
+                raise ValueError("Malformed HTML: excessive unclosed marked sections")
+            pos = lt + 3
+            continue
+
+        # 3. Detect opening <script>, <style>, <template> tags at markup level
+        raw_tag: str | None = None
+        if rem >= 7:
+            c1 = html[lt + 1]
+            if c1 in "sStT":
+                head = html[lt + 1 : lt + 10].lower()
+                for candidate in _RAW_TEXT_OPEN_PREFIXES:
+                    clen = len(candidate)
+                    if head.startswith(candidate):
+                        after_idx = lt + 1 + clen
+                        if after_idx < n and html[after_idx] in _TAG_DELIMS:
+                            raw_tag = candidate
+                        break
+
+        if no_gt:
+            tag_end = -1
+        else:
+            tag_end = _find_tag_end(html, lt, n)
+            if tag_end == -1 and html.find(">", lt + 1) == -1:
+                no_gt = True
+
+        if tag_end == -1:
+            unclosed_lt += 1
+            if unclosed_lt > MAX_UNCLOSED_OPENERS:
+                raise ValueError("Malformed HTML: excessive unclosed '<' markup tokens")
+            pos = lt + 1
+            continue
+
+        # Skip body of closed <script>...</script>, <style>...</style>, <template>...</template>
+        if raw_tag is not None and html[tag_end - 1] != "/" and raw_tag not in no_raw_close:
+            close_m = _RAW_TEXT_CLOSE_RES[raw_tag].search(html, tag_end + 1)
+            if close_m is not None:
+                pos = close_m.end()
+                continue
+            no_raw_close.add(raw_tag)
+
+        pos = tag_end + 1
 
 
 class _StructuredHTMLSplitter(HTMLParser):
@@ -1174,6 +1280,247 @@ def _generate_candidate_pairs(
     return sorted(candidate_set)
 
 
+class _PairHeapEntry:
+    """Min-heap wrapper keeping the worst pair at index 0 for bounded top-K selection."""
+
+    __slots__ = ("sim", "url_a", "url_b", "payload")
+
+    def __init__(self, sim: float, url_a: str, url_b: str, payload: dict[str, Any]) -> None:
+        self.sim = sim
+        self.url_a = url_a
+        self.url_b = url_b
+        self.payload = payload
+
+    def __lt__(self, other: _PairHeapEntry) -> bool:
+        if self.sim != other.sim:
+            return self.sim < other.sim
+        if self.url_a != other.url_a:
+            return self.url_a > other.url_a
+        return self.url_b > other.url_b
+
+
+def _push_top_pair(
+    heap: list[_PairHeapEntry],
+    max_size: int,
+    sim_rounded: float,
+    url_a: str,
+    url_b: str,
+    build_payload: Any,
+) -> None:
+    if len(heap) < max_size:
+        heapq.heappush(heap, _PairHeapEntry(sim_rounded, url_a, url_b, build_payload()))
+        return
+    worst = heap[0]
+    if sim_rounded > worst.sim or (
+        sim_rounded == worst.sim and (url_a, url_b) < (worst.url_a, worst.url_b)
+    ):
+        heapq.heapreplace(heap, _PairHeapEntry(sim_rounded, url_a, url_b, build_payload()))
+
+
+def _try_exact_lexical_pairs(
+    n: int,
+    corpus: dict[str, Any],
+    min_th: float,
+    on_pair: Any,
+) -> bool:
+    """Run 100% exact all-pairs lexical scoring when within sparse/dense op budgets.
+
+    Returns True if exact scoring completed, or False if the corpus exceeds exact budgets
+    and the caller should fall back to bounded candidate pre-filtering (approximate mode).
+    """
+    tfidf_vecs = corpus["tfidf_vecs"]
+    q_vecs = corpus["bm25_q_vecs"]
+    d_vecs = corpus["bm25_doc_vecs"]
+    bm25_self = corpus["bm25_self"]
+
+    df: Counter[str] = Counter()
+    for vec in tfidf_vecs:
+        for term in vec:
+            df[term] += 1
+
+    shared_list = [term for term, freq in df.items() if freq >= 2]
+    shared_set = set(shared_list)
+    total_pairs = n * (n - 1) // 2
+    sparse_posting_ops = sum(freq * (freq - 1) // 2 for freq in df.values() if freq >= 2)
+    dense_ops = total_pairs * len(shared_list)
+
+    # Zero shared terms: if min_th > 0 no pair can reach threshold (exact in O(1))
+    if not shared_list and min_th > 0.0:
+        return True
+
+    sumprod = math.sumprod
+    tfidf_floor = (2.0 * min_th - 1.0 - 1e-9) if min_th > 0.0 else -1.0
+
+    # Path A: Exact Bayardo prefix-filtered inverted index over df >= 2 terms when within sparse budget
+    if min_th > 0.0 and shared_list and sparse_posting_ops <= _EXACT_SPARSE_POSTING_OPS_BUDGET:
+        u_shared: list[dict[str, float]] = []
+        q_shared: list[dict[str, float]] = []
+        d_shared: list[dict[str, float]] = []
+        max_u: dict[str, float] = {}
+        max_d: dict[str, float] = {}
+        max_qh: dict[str, float] = {}
+
+        for i in range(n):
+            v = tfidf_vecs[i]
+            si = bm25_self[i]
+            inv_si = (1.0 / si) if si > 0.0 else 0.0
+            qv = q_vecs[i]
+            dv = d_vecs[i]
+            us: dict[str, float] = {}
+            qs: dict[str, float] = {}
+            ds: dict[str, float] = {}
+            for t, u in v.items():
+                if t not in shared_set:
+                    continue
+                us[t] = u
+                if u > max_u.get(t, 0.0):
+                    max_u[t] = u
+                if si > 0.0:
+                    q_val = qv[t]
+                    d_val = dv[t]
+                    qs[t] = q_val
+                    ds[t] = d_val
+                    qh = q_val * inv_si
+                    if qh > max_qh.get(t, 0.0):
+                        max_qh[t] = qh
+                    if d_val > max_d.get(t, 0.0):
+                        max_d[t] = d_val
+            u_shared.append(us)
+            q_shared.append(qs)
+            d_shared.append(ds)
+
+        # Descending df order drops high-frequency low-IDF boilerplate terms into the unindexed prefix first
+        ordered_shared = sorted(shared_list, key=lambda t: (-df[t], t))
+        term_rank = {t: r for r, t in enumerate(ordered_shared)}
+        margin = min_th - 1e-9
+
+        doc_terms: list[list[str]] = []
+        doc_suffix: list[list[str]] = []
+        idx_counts: Counter[str] = Counter()
+        bayardo_scan_ops = 0
+        bayardo_est_score_ops = 0
+
+        for i in range(n):
+            us = u_shared[i]
+            if not us:
+                doc_terms.append([])
+                doc_suffix.append([])
+                continue
+            si = bm25_self[i]
+            inv_si = (1.0 / si) if si > 0.0 else 0.0
+            qs = q_shared[i]
+            ds = d_shared[i]
+            terms = sorted(us.keys(), key=term_rank.__getitem__)
+            ubs = [
+                0.5 * us[t] * max_u[t]
+                + (
+                    0.25 * (qs[t] * inv_si) * max_d.get(t, 0.0)
+                    + 0.25 * ds[t] * max_qh.get(t, 0.0)
+                    if si > 0.0
+                    else 0.0
+                )
+                for t in terms
+            ]
+            if sum(ubs) < margin:
+                doc_terms.append([])
+                doc_suffix.append([])
+                continue
+            scan_i = sum(idx_counts[t] for t in terms)
+            bayardo_scan_ops += scan_i
+            bayardo_est_score_ops += min(i, scan_i) * len(terms)
+            doc_terms.append(terms)
+            acc_ub = 0.0
+            suf: list[str] = []
+            for k, ub in enumerate(ubs):
+                if acc_ub + ub >= margin:
+                    suf = terms[k:]
+                    for t2 in suf:
+                        idx_counts[t2] += 1
+                    break
+                acc_ub += ub
+            doc_suffix.append(suf)
+
+        within_sparse_budget = (
+            (sparse_posting_ops <= _EXACT_SPARSE_POSTING_OPS_BUDGET or bayardo_scan_ops <= 2_000_000)
+            and bayardo_scan_ops <= _EXACT_BAYARDO_SCAN_BUDGET
+            and bayardo_est_score_ops <= _EXACT_BAYARDO_SCORE_BUDGET
+        )
+        if within_sparse_budget:
+            postings: dict[str, list[int]] = defaultdict(list)
+            for i in range(n):
+                terms = doc_terms[i]
+                if not terms:
+                    continue
+                seen: set[int] = set()
+                for t in terms:
+                    plist = postings.get(t)
+                    if plist:
+                        seen.update(plist)
+                if seen:
+                    ui_map = u_shared[i]
+                    ui_keys = ui_map.keys()
+                    ui_get = ui_map.__getitem__
+                    qi_map = q_shared[i]
+                    di_map = d_shared[i]
+                    qi_get = qi_map.__getitem__
+                    di_get = di_map.__getitem__
+                    self_i = bm25_self[i]
+                    for j in seen:
+                        # j < i always because postings only contains earlier documents
+                        uj_map = u_shared[j]
+                        common = ui_keys & uj_map.keys()
+                        if not common:
+                            continue
+                        dot = sumprod(map(ui_get, common), map(uj_map.__getitem__, common))
+                        tfidf_cos = 0.0 if dot <= 0.0 else (1.0 if dot >= 1.0 else dot)
+                        if tfidf_cos < tfidf_floor:
+                            continue
+                        self_j = bm25_self[j]
+                        if self_i > 0.0 and self_j > 0.0:
+                            raw_ji = sumprod(map(q_shared[j].__getitem__, common), map(di_get, common))
+                            raw_ij = sumprod(map(qi_get, common), map(d_shared[j].__getitem__, common))
+                            b_val = 0.5 * (raw_ji / self_j + raw_ij / self_i)
+                            bm25_sim = 0.0 if b_val <= 0.0 else (1.0 if b_val >= 1.0 else b_val)
+                        else:
+                            bm25_sim = 0.0
+                        lex_sim = 0.5 * tfidf_cos + 0.5 * bm25_sim
+                        if lex_sim >= min_th:
+                            on_pair(j, i, tfidf_cos, bm25_sim, lex_sim)
+                for t2 in doc_suffix[i]:
+                    postings[t2].append(i)
+            return True
+
+    # Path B: Exact dense math.sumprod over df >= 2 terms when within dense_ops budget
+    if dense_ops <= _EXACT_DENSE_OPS_BUDGET and (min_th > 0.0 or total_pairs <= 50_000):
+        u_dense = [[vec.get(t, 0.0) for t in shared_list] for vec in tfidf_vecs]
+        q_dense = [[qv.get(t, 0.0) for t in shared_list] for qv in q_vecs]
+        d_dense = [[dv.get(t, 0.0) for t in shared_list] for dv in d_vecs]
+        for i in range(n):
+            ui_vec = u_dense[i]
+            qi_vec = q_dense[i]
+            di_vec = d_dense[i]
+            self_i = bm25_self[i]
+            for j in range(i + 1, n):
+                dot = sumprod(ui_vec, u_dense[j])
+                tfidf_cos = 0.0 if dot <= 0.0 else (1.0 if dot >= 1.0 else dot)
+                if tfidf_cos < tfidf_floor:
+                    continue
+                self_j = bm25_self[j]
+                if self_i > 0.0 and self_j > 0.0:
+                    raw_ij = sumprod(qi_vec, d_dense[j])
+                    raw_ji = sumprod(q_dense[j], di_vec)
+                    b_val = 0.5 * (raw_ij / self_i + raw_ji / self_j)
+                    bm25_sim = 0.0 if b_val <= 0.0 else (1.0 if b_val >= 1.0 else b_val)
+                else:
+                    bm25_sim = 0.0
+                lex_sim = 0.5 * tfidf_cos + 0.5 * bm25_sim
+                if lex_sim >= min_th:
+                    on_pair(i, j, tfidf_cos, bm25_sim, lex_sim)
+        return True
+
+    return False
+
+
 def _compute_group_row_sums_fast(
     members: list[int],
     norm_urls: list[str],
@@ -1412,88 +1759,84 @@ def run_semantic_audit(
         sim_matrix = [[0.0] * n for _ in range(n)]
         for i in range(n):
             sim_matrix[i][i] = 1.0
-        pair_iter = ((i, j) for i in range(n) for j in range(i + 1, n))
-    else:
-        pair_iter = iter(
-            _generate_candidate_pairs(
-                n,
-                norm_urls,
-                corpus,
-                vector_models,
-                model_names,
-                min(cannibal_th, link_gap_th),
-            )
-        )
 
-    all_cannibalization_pairs: list[dict[str, Any]] = []
-    all_broken_cluster_link_gaps: list[dict[str, Any]] = []
+    cannibal_heap: list[_PairHeapEntry] = []
+    link_gap_heap: list[_PairHeapEntry] = []
+    cannibalization_pairs_found = 0
+    broken_cluster_link_gaps_found = 0
+    cannibal_urls: set[str] = set()
+    link_gap_urls: set[str] = set()
+    consensus_cannibalization_count = 0
     dense_pairs_scored = 0
-    if not use_exact_matrix and vector_models:
-        if any(sum(1 for u in norm_urls if u in vector_models[m]) >= 2 for m in model_names):
-            dense_pairs_scored = 1
+    merge_cutoff = min(0.95, cannibal_th + 0.07)
+    min_th = min(cannibal_th, link_gap_th)
 
-    for i, j in pair_iter:
+    def _record_pair(
+        i: int,
+        j: int,
+        tfidf_cos: float | None,
+        bm25_sim: float | None,
+        lexical_sim: float | None,
+        model_scores: dict[str, float],
+        sim: float,
+        pair_backend: str,
+    ) -> None:
+        nonlocal cannibalization_pairs_found, broken_cluster_link_gaps_found, consensus_cannibalization_count
         pi = norm_pages[i]
         ui = pi["url"]
         pj = norm_pages[j]
         uj = pj["url"]
-
-        tfidf_cos, bm25_sim, lexical_sim = _lexical_pair_similarity(corpus, i, j)
-
-        model_scores: dict[str, float] = {}
-        for mname in model_names:
-            mmap = vector_models[mname]
-            if ui in mmap and uj in mmap:
-                model_scores[mname] = _dense_cosine(mmap[ui], mmap[uj])
-
-        if model_scores:
-            dense_pairs_scored += 1
-            sim = sum(model_scores.values()) / len(model_scores)
-            pair_backend = "dense_vectors"
-        else:
-            sim = lexical_sim
-            pair_backend = "bm25_tfidf"
-
-        if sim_matrix is not None:
-            sim_matrix[i][j] = sim
-            sim_matrix[j][i] = sim
-
-        same_category = pi["category"].casefold() == pj["category"].casefold()
-        rounded_model_scores = {m: round(s, 4) for m, s in model_scores.items()}
 
         triggers_cannibal = (
             any(s >= cannibal_th for s in model_scores.values())
             if model_scores
             else (sim >= cannibal_th)
         )
+        triggers_link_gap = sim >= link_gap_th
+        if not triggers_cannibal and not triggers_link_gap:
+            return
+
+        sim_rounded = round(sim, 4)
+        same_category = pi["category"].casefold() == pj["category"].casefold()
+        rounded_model_scores = {m: round(s, 4) for m, s in model_scores.items()} if model_scores else {}
+
         if triggers_cannibal:
+            cannibalization_pairs_found += 1
             both_agree: bool | None = (
                 all(s >= cannibal_th for s in model_scores.values())
                 if len(model_scores) >= 2
                 else None
             )
-            models_disagree = (not both_agree) if both_agree is not None else False
-            same_target = (
-                bool(pi["target_query"])
-                and pi["target_query"].casefold() == pj["target_query"].casefold()
-            )
-            same_title = bool(pi["title"]) and pi["title"].casefold() == pj["title"].casefold()
-            merge_cutoff = min(0.95, cannibal_th + 0.07)
-            recommendation = (
-                "MERGE"
-                if (sim >= merge_cutoff or same_target or same_title)
-                else "DIFFERENTIATE"
-            )
-            all_cannibalization_pairs.append(
-                {
+            if both_agree is not False:
+                consensus_cannibalization_count += 1
+                cannibal_urls.add(ui)
+                cannibal_urls.add(uj)
+
+            def _build_cannibal() -> dict[str, Any]:
+                if tfidf_cos is None or bm25_sim is None or lexical_sim is None:
+                    tc, bs, ls = _lexical_pair_similarity(corpus, i, j)
+                else:
+                    tc, bs, ls = tfidf_cos, bm25_sim, lexical_sim
+                models_disagree = (not both_agree) if both_agree is not None else False
+                same_target = (
+                    bool(pi["target_query"])
+                    and pi["target_query"].casefold() == pj["target_query"].casefold()
+                )
+                same_title = bool(pi["title"]) and pi["title"].casefold() == pj["title"].casefold()
+                recommendation = (
+                    "MERGE"
+                    if (sim >= merge_cutoff or same_target or same_title)
+                    else "DIFFERENTIATE"
+                )
+                return {
                     "url_a": ui,
                     "url_b": uj,
                     "title_a": pi["title"],
                     "title_b": pj["title"],
-                    "similarity": round(sim, 4),
-                    "lexical_similarity": round(lexical_sim, 4),
-                    "tfidf_cosine": round(tfidf_cos, 4),
-                    "bm25_similarity": round(bm25_sim, 4),
+                    "similarity": sim_rounded,
+                    "lexical_similarity": round(ls, 4),
+                    "tfidf_cosine": round(tc, 4),
+                    "bm25_similarity": round(bs, 4),
                     "backend": pair_backend,
                     "model_scores": rounded_model_scores,
                     "both_models_agree": both_agree,
@@ -1501,25 +1844,29 @@ def run_semantic_audit(
                     "same_category": same_category,
                     "recommendation": recommendation,
                 }
-            )
 
-        triggers_link_gap = sim >= link_gap_th
+            _push_top_pair(cannibal_heap, MAX_REPORTED_PAIRS, sim_rounded, ui, uj, _build_cannibal)
+
         if triggers_link_gap:
             has_direct_link = (uj in link_graph.get(ui, ())) or (ui in link_graph.get(uj, ()))
             if not has_direct_link:
-                both_agree_gap: bool | None = (
-                    all(s >= link_gap_th for s in model_scores.values())
-                    if len(model_scores) >= 2
-                    else None
-                )
-                models_disagree_gap = (not both_agree_gap) if both_agree_gap is not None else False
-                all_broken_cluster_link_gaps.append(
-                    {
+                broken_cluster_link_gaps_found += 1
+                link_gap_urls.add(ui)
+                link_gap_urls.add(uj)
+
+                def _build_gap() -> dict[str, Any]:
+                    both_agree_gap: bool | None = (
+                        all(s >= link_gap_th for s in model_scores.values())
+                        if len(model_scores) >= 2
+                        else None
+                    )
+                    models_disagree_gap = (not both_agree_gap) if both_agree_gap is not None else False
+                    return {
                         "url_a": ui,
                         "url_b": uj,
                         "title_a": pi["title"],
                         "title_b": pj["title"],
-                        "similarity": round(sim, 4),
+                        "similarity": sim_rounded,
                         "backend": pair_backend,
                         "model_scores": rounded_model_scores,
                         "both_models_agree": both_agree_gap,
@@ -1527,17 +1874,96 @@ def run_semantic_audit(
                         "same_category": same_category,
                         "recommendation": "ADD_INTERNAL_LINK",
                     }
-                )
 
-    all_cannibalization_pairs.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
-    all_broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
-    cannibalization_pairs_total = len(all_cannibalization_pairs)
-    cannibalization_pairs_truncated = cannibalization_pairs_total > MAX_REPORTED_PAIRS
-    cannibalization_pairs = all_cannibalization_pairs[:MAX_REPORTED_PAIRS]
+                _push_top_pair(link_gap_heap, MAX_REPORTED_PAIRS, sim_rounded, ui, uj, _build_gap)
 
-    broken_cluster_link_gaps_total = len(all_broken_cluster_link_gaps)
-    broken_cluster_link_gaps_truncated = broken_cluster_link_gaps_total > MAX_REPORTED_PAIRS
-    broken_cluster_link_gaps = all_broken_cluster_link_gaps[:MAX_REPORTED_PAIRS]
+    def _score_pair_indices(pair_iter: Any) -> None:
+        nonlocal dense_pairs_scored
+        for i, j in pair_iter:
+            ui = norm_urls[i]
+            uj = norm_urls[j]
+
+            tfidf_cos, bm25_sim, lexical_sim = _lexical_pair_similarity(corpus, i, j)
+
+            model_scores: dict[str, float] = {}
+            for mname in model_names:
+                mmap = vector_models[mname]
+                if ui in mmap and uj in mmap:
+                    model_scores[mname] = _dense_cosine(mmap[ui], mmap[uj])
+
+            if model_scores:
+                dense_pairs_scored += 1
+                sim = sum(model_scores.values()) / len(model_scores)
+                pair_backend = "dense_vectors"
+            else:
+                sim = lexical_sim
+                pair_backend = "bm25_tfidf"
+
+            if sim_matrix is not None:
+                sim_matrix[i][j] = sim
+                sim_matrix[j][i] = sim
+
+            _record_pair(i, j, tfidf_cos, bm25_sim, lexical_sim, model_scores, sim, pair_backend)
+
+    approximate = False
+    if use_exact_matrix:
+        _score_pair_indices((i, j) for i in range(n) for j in range(i + 1, n))
+    elif not vector_models:
+        exact_ok = _try_exact_lexical_pairs(
+            n,
+            corpus,
+            min_th,
+            lambda i, j, tc, bs, ls: _record_pair(i, j, tc, bs, ls, {}, ls, "bm25_tfidf"),
+        )
+        if not exact_ok:
+            approximate = True
+            _score_pair_indices(
+                _generate_candidate_pairs(n, norm_urls, corpus, vector_models, model_names, min_th)
+            )
+    else:
+        # Dense vector models supplied for large N: exact all-pairs when covered and within budget
+        vec_dense_ops = 0
+        covering_any = False
+        per_model_vecs: list[tuple[str, list[list[float] | None]]] = []
+        for mname in model_names:
+            mmap = vector_models[mname]
+            arr = [mmap.get(u) for u in norm_urls]
+            covered_cnt = sum(1 for v in arr if v is not None)
+            if covered_cnt >= 2:
+                dense_pairs_scored = 1
+                first_v = next(v for v in arr if v is not None)
+                vec_dense_ops += (covered_cnt * (covered_cnt - 1) // 2) * len(first_v)
+            if covered_cnt == n:
+                covering_any = True
+            per_model_vecs.append((mname, arr))
+
+        if covering_any and vec_dense_ops <= _EXACT_DENSE_OPS_BUDGET:
+            sumprod = math.sumprod
+            for i in range(n):
+                for j in range(i + 1, n):
+                    m_scores: dict[str, float] = {}
+                    for mname, arr in per_model_vecs:
+                        vi = arr[i]
+                        vj = arr[j]
+                        if vi is not None and vj is not None:
+                            dot = sumprod(vi, vj)
+                            m_scores[mname] = -1.0 if dot <= -1.0 else (1.0 if dot >= 1.0 else dot)
+                    sim = sum(m_scores.values()) / len(m_scores)
+                    if sim >= link_gap_th or any(s >= cannibal_th for s in m_scores.values()):
+                        _record_pair(i, j, None, None, None, m_scores, sim, "dense_vectors")
+        else:
+            approximate = True
+            _score_pair_indices(
+                _generate_candidate_pairs(n, norm_urls, corpus, vector_models, model_names, min_th)
+            )
+
+    cannibalization_pairs = [entry.payload for entry in cannibal_heap]
+    cannibalization_pairs.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
+    cannibalization_pairs_truncated = cannibalization_pairs_found > MAX_REPORTED_PAIRS
+
+    broken_cluster_link_gaps = [entry.payload for entry in link_gap_heap]
+    broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
+    broken_cluster_link_gaps_truncated = broken_cluster_link_gaps_found > MAX_REPORTED_PAIRS
 
     scoring_backend = "dense_vectors" if (vector_models and dense_pairs_scored > 0) else "bm25_tfidf"
     outlier_th = (
@@ -1696,20 +2122,7 @@ def run_semantic_audit(
         if fc["query_count"] > 0 or ana:
             fanout_coverage.append(fc)
 
-    # 5. Per-page actionable disposition (require model consensus for automatic MERGE_CANDIDATE)
-    cannibal_urls: set[str] = set()
-    consensus_cannibalization_count = 0
-    for pair in all_cannibalization_pairs:
-        if pair.get("both_models_agree") is not False:
-            consensus_cannibalization_count += 1
-            cannibal_urls.add(pair["url_a"])
-            cannibal_urls.add(pair["url_b"])
-
-    link_gap_urls: set[str] = set()
-    for gap in all_broken_cluster_link_gaps:
-        link_gap_urls.add(gap["url_a"])
-        link_gap_urls.add(gap["url_b"])
-
+    # 5. Per-page actionable disposition (cannibal_urls & link_gap_urls accumulated during step 2)
     # 6. Pure-Python 2D PCA projection
     pca_matrix, pca_backend = _build_pca_feature_matrix(norm_urls, vector_models, corpus["tfidf_vecs"])
     pca_res = compute_pca_2d(pca_matrix)
@@ -1789,9 +2202,26 @@ def run_semantic_audit(
         for row in pages_out
     ]
 
-    return {
+    report_summary: dict[str, Any] = {
+        "total_pages": n,
+        "approximate": approximate,
+        "cannibalization_pair_count": None if approximate else cannibalization_pairs_found,
+        "broken_cluster_link_gap_count": None if approximate else broken_cluster_link_gaps_found,
+        "semantic_outlier_count": len(semantic_outliers),
+        "anaphora_warning_count": len(anaphora_warnings),
+        "fanout_queries_evaluated": total_fanout_queries,
+        "fanout_queries_covered": total_fanout_covered,
+        "overall_fanout_coverage_pct": overall_fanout_pct,
+        "dispositions": {d: disposition_counts.get(d, 0) for d in DISPOSITIONS},
+    }
+    if approximate:
+        report_summary["cannibalization_pair_lower_bound"] = cannibalization_pairs_found
+        report_summary["broken_cluster_link_gap_lower_bound"] = broken_cluster_link_gaps_found
+
+    report: dict[str, Any] = {
         "ok": consensus_cannibalization_count == 0 and len(semantic_outliers) == 0,
         "scoring_backend": scoring_backend,
+        "approximate": approximate,
         "vector_models": model_names,
         "thresholds": {
             "cannibal_threshold": cannibal_th,
@@ -1799,17 +2229,7 @@ def run_semantic_audit(
             "fanout_threshold": fanout_th,
             "outlier_threshold": outlier_th,
         },
-        "summary": {
-            "total_pages": n,
-            "cannibalization_pair_count": cannibalization_pairs_total,
-            "broken_cluster_link_gap_count": broken_cluster_link_gaps_total,
-            "semantic_outlier_count": len(semantic_outliers),
-            "anaphora_warning_count": len(anaphora_warnings),
-            "fanout_queries_evaluated": total_fanout_queries,
-            "fanout_queries_covered": total_fanout_covered,
-            "overall_fanout_coverage_pct": overall_fanout_pct,
-            "dispositions": {d: disposition_counts.get(d, 0) for d in DISPOSITIONS},
-        },
+        "summary": report_summary,
         "pca": {
             "backend": pca_backend,
             "pc1_variance_pct": pca_res["pc1_variance_pct"],
@@ -1818,16 +2238,20 @@ def run_semantic_audit(
             "coordinates": pca_coordinates,
         },
         "cannibalization_pairs": cannibalization_pairs,
-        "cannibalization_pairs_total": cannibalization_pairs_total,
+        "cannibalization_pairs_total": None if approximate else cannibalization_pairs_found,
         "cannibalization_pairs_truncated": cannibalization_pairs_truncated,
         "broken_cluster_link_gaps": broken_cluster_link_gaps,
-        "broken_cluster_link_gaps_total": broken_cluster_link_gaps_total,
+        "broken_cluster_link_gaps_total": None if approximate else broken_cluster_link_gaps_found,
         "broken_cluster_link_gaps_truncated": broken_cluster_link_gaps_truncated,
         "semantic_outliers": semantic_outliers,
         "fanout_coverage": fanout_coverage,
         "anaphora_warnings": anaphora_warnings,
         "pages": pages_out,
     }
+    if approximate:
+        report["cannibalization_pairs_lower_bound"] = cannibalization_pairs_found
+        report["broken_cluster_link_gaps_lower_bound"] = broken_cluster_link_gaps_found
+    return report
 
 
 def _safe_json_for_script(obj: Any) -> str:
@@ -1864,8 +2288,27 @@ def render_semantic_audit_html(report: dict[str, Any]) -> str:
     backend_esc = html_escape(str(report.get("scoring_backend", "bm25_tfidf")), quote=True)
     var_esc = html_escape(str(pca["variance_explained_pct"]), quote=True)
     pages_n = int(summary["total_pages"])
-    cannibal_n = int(summary["cannibalization_pair_count"])
-    gaps_n = int(summary["broken_cluster_link_gap_count"])
+    is_approx = bool(report.get("approximate") or summary.get("approximate"))
+    raw_cannibal = summary.get("cannibalization_pair_count")
+    if raw_cannibal is None:
+        raw_cannibal = summary.get(
+            "cannibalization_pair_lower_bound",
+            report.get("cannibalization_pairs_lower_bound", len(report.get("cannibalization_pairs", []))),
+        )
+    raw_gaps = summary.get("broken_cluster_link_gap_count")
+    if raw_gaps is None:
+        raw_gaps = summary.get(
+            "broken_cluster_link_gap_lower_bound",
+            report.get("broken_cluster_link_gaps_lower_bound", len(report.get("broken_cluster_link_gaps", []))),
+        )
+    cannibal_label = html_escape(
+        f">={int(raw_cannibal)} (approx)" if is_approx else str(int(raw_cannibal)),
+        quote=True,
+    )
+    gaps_label = html_escape(
+        f">={int(raw_gaps)} (approx)" if is_approx else str(int(raw_gaps)),
+        quote=True,
+    )
     outliers_n = int(summary["semantic_outlier_count"])
     anaphora_n = int(summary["anaphora_warning_count"])
 
@@ -1896,8 +2339,8 @@ def render_semantic_audit_html(report: dict[str, Any]) -> str:
   Backend: <strong>{backend_esc}</strong> |
   Pages: <strong>{pages_n}</strong> |
   PCA Variance Explained: <strong>{var_esc}%</strong> |
-  Cannibalization Pairs: <strong>{cannibal_n}</strong> |
-  Link Gaps: <strong>{gaps_n}</strong> |
+  Cannibalization Pairs: <strong>{cannibal_label}</strong> |
+  Link Gaps: <strong>{gaps_label}</strong> |
   Outliers: <strong>{outliers_n}</strong> |
   Anaphora Warnings: <strong>{anaphora_n}</strong>
 </div>
@@ -2062,17 +2505,37 @@ def render_semantic_audit_html(report: dict[str, Any]) -> str:
 def render_semantic_audit_markdown(report: dict[str, Any]) -> str:
     s = report["summary"]
     pca = report["pca"]
+    is_approx = bool(report.get("approximate") or s.get("approximate"))
+    if is_approx and s.get("cannibalization_pair_count") is None:
+        c_lb = s.get(
+            "cannibalization_pair_lower_bound",
+            report.get("cannibalization_pairs_lower_bound", len(report.get("cannibalization_pairs", []))),
+        )
+        cannibal_str = f">={c_lb} (approximate lower bound)"
+    else:
+        cannibal_str = str(s["cannibalization_pair_count"])
+    if is_approx and s.get("broken_cluster_link_gap_count") is None:
+        g_lb = s.get(
+            "broken_cluster_link_gap_lower_bound",
+            report.get("broken_cluster_link_gaps_lower_bound", len(report.get("broken_cluster_link_gaps", []))),
+        )
+        gaps_str = f">={g_lb} (approximate lower bound)"
+    else:
+        gaps_str = str(s["broken_cluster_link_gap_count"])
+
     lines = [
         "# Semantic Cluster, Cannibalization & Fan-Out Coverage Audit",
         "",
         f"- Scoring backend: `{md(report['scoring_backend'])}`",
         f"- Pages analyzed: {s['total_pages']}",
         f"- 2D PCA variance explained: {pca['variance_explained_pct']}% (PC1: {pca['pc1_variance_pct']}%, PC2: {pca['pc2_variance_pct']}%)",
-        f"- Cannibalization pairs: {s['cannibalization_pair_count']}",
-        f"- Broken cluster internal-link gaps: {s['broken_cluster_link_gap_count']}",
+        f"- Cannibalization pairs: {cannibal_str}",
+        f"- Broken cluster internal-link gaps: {gaps_str}",
         f"- Semantic outliers: {s['semantic_outlier_count']}",
         f"- Anaphora-weak H2 openings: {s['anaphora_warning_count']}",
     ]
+    if is_approx:
+        lines.append("- Pairwise mode: `approximate` (bounded candidate pre-filter; counts are lower bounds)")
     if s["overall_fanout_coverage_pct"] is not None:
         lines.append(
             f"- Fan-out query coverage: {s['fanout_queries_covered']}/{s['fanout_queries_evaluated']} ({s['overall_fanout_coverage_pct']}%)"

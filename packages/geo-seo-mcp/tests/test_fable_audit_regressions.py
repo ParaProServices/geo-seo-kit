@@ -1,14 +1,16 @@
-"""Regression tests for Fable 5.2 full-repo audit findings (M1, M3, M4, M5, M6, N1, N2, F3, F10, signature_agents)."""
+"""Regression tests for Fable 5.2 full-repo audit findings (M1, M3, M4, M5, M6, N1, N2, F3, F10, R1, signature_agents)."""
 
 from __future__ import annotations
 
 from html.parser import HTMLParser
 import json
+from operator import mul
+import random
 import time
 import unittest
 from unittest.mock import patch
 
-from parapro_aeo_mcp import analysis, audits, freshness_integrity, gsc_delta
+from parapro_aeo_mcp import analysis, audits, freshness_integrity, gsc_delta, semantic_audit
 from parapro_aeo_mcp.__main__ import Session
 from parapro_aeo_mcp.tools import call
 
@@ -378,6 +380,165 @@ class FableAuditMcpRegressions(unittest.TestCase):
         self.assertFalse(small["cannibalization_pairs_truncated"])
         self.assertEqual(small["broken_cluster_link_gaps_total"], 1)
         self.assertFalse(small["broken_cluster_link_gaps_truncated"])
+
+    def test_r1_semantic_audit_exact_parity_over_64_pages_topical_dense_and_random(self) -> None:
+        def _naive_check(pages: list[dict[str, str]]) -> tuple[float, int, int, list[tuple[float, str, str]]]:
+            tokens = []
+            for p in pages:
+                title = semantic_audit._clean_ws(p.get("title", ""))
+                secs = semantic_audit._sections_from_plain_text(p.get("text", ""))
+                psgs, _ = semantic_audit._build_passages_and_anaphora(p["url"], secs)
+                body = " ".join(psg["text"] for psg in psgs)
+                tokens.append(semantic_audit._tokenize(f"{title} {title} {body}"))
+            full_vecs, _ = semantic_audit._build_bm25_tfidf_vectors(tokens, drop_unique_when_large=False)
+            drop_vecs, _ = semantic_audit._build_bm25_tfidf_vectors(tokens, drop_unique_when_large=True)
+            fast_mat = semantic_audit._build_sparse_sim_matrix(drop_vecs)
+            n = len(pages)
+            max_err = 0.0
+            cannibal_pairs: list[tuple[float, str, str]] = []
+            gap_total = 0
+            for i in range(n):
+                vi = full_vecs[i]
+                for j in range(i + 1, n):
+                    exact = semantic_audit._sparse_dot(vi, full_vecs[j])
+                    err = abs(fast_mat[i][j] - exact)
+                    if err > max_err:
+                        max_err = err
+                    if exact >= 0.85:
+                        cannibal_pairs.append((round(exact, 4), pages[i]["url"], pages[j]["url"]))
+                    if exact >= 0.65:
+                        gap_total += 1
+            cannibal_pairs.sort(key=lambda r: (-r[0], r[1], r[2]))
+            return max_err, len(cannibal_pairs), gap_total, cannibal_pairs[:200]
+
+        # 1. 100-page topical corpus (exercises exact sparse inverted-index path with > 48 shared terms)
+        rng = random.Random(101)
+        site_shared = [f"siteword{k:03d}" for k in range(60)]
+        topic_vocabs = [[f"topic{t:02d}term{k:03d}" for k in range(70)] for t in range(10)]
+        topical_pages = []
+        for i in range(100):
+            t = i % 10
+            sub = (i // 10) % 4
+            if sub < 2:
+                words = topic_vocabs[t][:45] + site_shared[:15] + [f"uniq{i:03d}"]
+            else:
+                words = rng.sample(topic_vocabs[t], 35) + rng.sample(site_shared, 20) + [f"uniq{i:03d}"]
+            topical_pages.append(
+                {
+                    "url": f"https://example.invalid/topical/{i:03d}",
+                    "title": f"Topic {t:02d} Guide {sub}",
+                    "category": f"cat_{t % 3}",
+                    "text": " ".join(words),
+                }
+            )
+        topical_res = call("aeo_audit_semantic_clusters", {"pages": topical_pages, "include_pca": False})
+        max_err, exp_cannibal, exp_gaps, exp_top = _naive_check(topical_pages)
+        self.assertLess(max_err, 1e-12)
+        self.assertGreater(exp_cannibal, 0)
+        self.assertEqual(topical_res["cannibalization_pairs_total"], exp_cannibal)
+        self.assertEqual(topical_res["broken_cluster_link_gaps_total"], exp_gaps)
+        got_top = [(p["similarity"], p["url_a"], p["url_b"]) for p in topical_res["cannibalization_pairs"]]
+        self.assertEqual(got_top, exp_top)
+
+        # 2. 100-page dense shared-vocab corpus (exercises exact dense path + Python 3.11 fallback)
+        dense_shared = " ".join(f"dtok{k:03d}" for k in range(120))
+        dense_pages = [
+            {
+                "url": f"https://example.invalid/dense/{i:03d}",
+                "title": f"Dense {i}",
+                "text": f"duniq{i:03d} " + dense_shared,
+            }
+            for i in range(100)
+        ]
+        dense_res = call("aeo_audit_semantic_clusters", {"pages": dense_pages, "include_pca": False})
+        max_err_d, exp_c_d, exp_g_d, exp_top_d = _naive_check(dense_pages)
+        self.assertLess(max_err_d, 1e-12)
+        self.assertEqual(dense_res["cannibalization_pairs_total"], exp_c_d)
+        self.assertEqual(dense_res["broken_cluster_link_gaps_total"], exp_g_d)
+        got_top_d = [(p["similarity"], p["url_a"], p["url_b"]) for p in dense_res["cannibalization_pairs"]]
+        self.assertEqual(got_top_d, exp_top_d)
+
+        # Verify Python 3.11 sum(map(mul, ...)) fallback matches exact parity too
+        with patch.object(semantic_audit, "_dot_seq", lambda a, b: sum(map(mul, a, b))):
+            max_err_fb, _, _, _ = _naive_check(dense_pages)
+            self.assertLess(max_err_fb, 1e-12)
+
+        # 3. 100-page random corpus -> 0 false positives, max error < 1e-12
+        rng_rand = random.Random(202)
+        vocab = [f"randterm{k:04d}" for k in range(1000)]
+        random_pages = [
+            {
+                "url": f"https://example.invalid/rand/{i:03d}",
+                "title": f"Random {i}",
+                "text": " ".join(rng_rand.choices(vocab, k=120)),
+            }
+            for i in range(100)
+        ]
+        rand_res = call("aeo_audit_semantic_clusters", {"pages": random_pages, "include_pca": False})
+        max_err_r, exp_c_r, exp_g_r, _ = _naive_check(random_pages)
+        self.assertLess(max_err_r, 1e-12)
+        self.assertEqual(exp_c_r, 0)
+        self.assertEqual(exp_g_r, 0)
+        self.assertEqual(rand_res["cannibalization_pairs_total"], 0)
+        self.assertEqual(rand_res["broken_cluster_link_gaps_total"], 0)
+
+    def test_r1_semantic_audit_compute_budget_and_deadline_fail_closed(self) -> None:
+        # 500 pages x 750 shared 2-char tokens (~1.16 MB, under 2M char limit):
+        # v_df2 >= 750 -> dense_ops > 85M and sparse_posting_ops > 15M -> must fail closed cleanly.
+        vocab750 = [f"{chr(97 + k // 26)}{chr(97 + k % 26)}" for k in range(676)] + [f"z{k}" for k in range(10, 84)]
+        shared750 = " ".join(vocab750)
+        pathological_pages = [
+            {
+                "url": f"https://example.invalid/budget/{i:03d}",
+                "title": f"Budget {i}",
+                "text": f"u{i:03d} " + shared750,
+            }
+            for i in range(500)
+        ]
+        t0 = time.perf_counter()
+        with self.assertRaisesRegex(ValueError, "exact compute budget"):
+            call("aeo_audit_semantic_clusters", {"pages": pathological_pages, "include_pca": False})
+        self.assertLess(time.perf_counter() - t0, 2.0)
+
+        # Verify MCP session returns isError=True with zero -32603 leak
+        session = Session()
+        session.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1.0"},
+                },
+            }
+        )
+        session.handle({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        resp = session.handle(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "aeo_audit_semantic_clusters",
+                    "arguments": {"pages": pathological_pages, "include_pca": False},
+                },
+            }
+        )
+        self.assertNotIn("error", resp, f"Compute-budget refusal must not return -32603: {resp}")
+        self.assertTrue(resp["result"]["isError"])
+        payload = json.loads(resp["result"]["content"][0]["text"])
+        self.assertIn("exact compute budget", payload["error"])
+
+        # Wall-clock deadline refusal works on both sparse and dense paths
+        sparse_vecs = [{f"t{i // 2}": 1.0} for i in range(70)]
+        dense_vecs = [{f"t{k}": 0.1 for k in range(10)} for _ in range(70)]
+        with patch.object(semantic_audit, "_SIM_MATRIX_BUDGET_SECONDS", -1.0):
+            with self.assertRaisesRegex(ValueError, "exact compute budget"):
+                semantic_audit._build_sparse_sim_matrix(sparse_vecs)
+            with self.assertRaisesRegex(ValueError, "exact compute budget"):
+                semantic_audit._build_sparse_sim_matrix(dense_vecs)
 
     def test_f10_bot_logs_cidr_indexed_lookup_ipv4_ipv6_mapped_and_speed(self) -> None:
         # 10,000 prefixes: 9,998 disjoint /32s + 1 /24 IPv4 + 1 /48 IPv6

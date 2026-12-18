@@ -34,8 +34,13 @@ from .network import bounded_body, get, normalized, parse_url
 from .semantic_audit import prescreen_html_markup
 
 LIMIT = 12 * 1024 * 1024
-MAX_HTML_PARSE_CHARS = 2 * 1024 * 1024
+MAX_HTML_PARSE_CHARS = LIMIT
+DEFAULT_HTML_PARSE_TIMEOUT_SECONDS = 10.0
 VERSION = 2  # Increment if digest semantics change.
+
+
+class _ParseDeadlineExceeded(ValueError):
+    """Raised when HTML parsing exceeds its wall-clock deadline."""
 
 MAX_SNAPSHOT_LINES = 300
 MAX_SNAPSHOT_LINE_CHARS = 240
@@ -160,14 +165,20 @@ def load_preset_sources(preset: str):
 class MainContent(HTMLParser):
     """Keep ordered main text and destinations. Ignore template metadata and scripts."""
 
-    def __init__(self):
+    def __init__(self, *, deadline: float | None = None):
         super().__init__()
         self.parts = []
         self.active = self.finished = False
         self.skip = None
         self.depth = 0
+        self._deadline = deadline
+
+    def _check_deadline(self):
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise _ParseDeadlineExceeded("HTML parse deadline exceeded")
 
     def handle_starttag(self, tag, attrs):
+        self._check_deadline()
         attrs = dict(attrs)
         if self.skip:
             self.depth += tag == self.skip
@@ -194,6 +205,7 @@ class MainContent(HTMLParser):
             self.active, self.finished = False, True
 
     def handle_data(self, data):
+        self._check_deadline()
         if self.active and not self.skip and data.strip():
             self.parts.append(["text", " ".join(data.split())])
 
@@ -245,12 +257,17 @@ def selected_table(source, body):
 class _VisibleTextExtractor(HTMLParser):
     """Extract normalized visible text lines from HTML docs without scripts/styles."""
 
-    def __init__(self):
+    def __init__(self, *, deadline: float | None = None):
         super().__init__(convert_charrefs=True)
         self.lines: list[str] = []
         self._skip: str | None = None
         self._depth = 0
         self._buf: list[str] = []
+        self._deadline = deadline
+
+    def _check_deadline(self):
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise _ParseDeadlineExceeded("HTML parse deadline exceeded")
 
     def _flush(self):
         text = " ".join("".join(self._buf).split())
@@ -259,6 +276,7 @@ class _VisibleTextExtractor(HTMLParser):
             self.lines.append(text)
 
     def handle_starttag(self, tag, attrs):
+        self._check_deadline()
         t = tag.lower()
         if self._skip:
             if t == self._skip:
@@ -288,6 +306,7 @@ class _VisibleTextExtractor(HTMLParser):
             self._flush()
 
     def handle_data(self, data):
+        self._check_deadline()
         if not self._skip and data:
             self._buf.append(data)
 
@@ -409,18 +428,21 @@ def _extract_json_prefixes(obj) -> list[str]:
     return prefixes if prefixes is not None else []
 
 
-def _extract_canonical_and_snapshot_meta(source, body):
+def _extract_canonical_and_snapshot_meta(source, body, *, deadline: float | None = None):
     scope = source["scope"]
     if scope == "main":
         try:
             html_text = body.decode("utf-8-sig")
         except UnicodeError as exc:
             raise ValueError("invalid UTF-8 HTML payload") from exc
-        prescreen_html_markup(html_text, max_chars=MAX_HTML_PARSE_CHARS)
-        parser = MainContent()
+        prescreen_html_markup(html_text, max_chars=LIMIT)
+        parse_deadline = deadline if deadline is not None else time.monotonic() + DEFAULT_HTML_PARSE_TIMEOUT_SECONDS
+        parser = MainContent(deadline=parse_deadline)
         try:
             parser.feed(html_text)
             parser.close()
+        except _ParseDeadlineExceeded:
+            raise
         except (AssertionError, RecursionError, ValueError) as exc:
             raise ValueError("Malformed or excessively nested markup") from exc
         visible = " ".join(text for kind, text in parser.parts if kind == "text")
@@ -462,11 +484,16 @@ def _extract_canonical_and_snapshot_meta(source, body):
             raise ValueError("invalid UTF-8 text payload") from exc
         head_probe = text[:512].lower()
         if "<html" in head_probe or "<!doctype" in head_probe or "<body" in head_probe:
-            prescreen_html_markup(text, max_chars=MAX_HTML_PARSE_CHARS)
-            extractor = _VisibleTextExtractor()
+            prescreen_html_markup(text, max_chars=LIMIT)
+            parse_deadline = (
+                deadline if deadline is not None else time.monotonic() + DEFAULT_HTML_PARSE_TIMEOUT_SECONDS
+            )
+            extractor = _VisibleTextExtractor(deadline=parse_deadline)
             try:
                 extractor.feed(text)
                 extractor.close()
+            except _ParseDeadlineExceeded:
+                raise
             except (AssertionError, RecursionError, ValueError) as exc:
                 raise ValueError("Malformed or excessively nested HTML") from exc
             norm_lines = extractor.finish()
@@ -517,11 +544,13 @@ def fetch(source, directory=None, *, store_snapshot=False):
         "sha256": None,
     }
     try:
+        parse_deadline = None
         if directory:
             body = read_bytes(fixture(source, directory), LIMIT)
             row.update(content_type=MIME[source["scope"]], offline=True)
         else:
             deadline = time.monotonic() + 30.0
+            parse_deadline = deadline
             with get(source["url"], timeout=30, deadline=deadline) as response:
                 headers = response.headers
                 row.update(
@@ -542,7 +571,9 @@ def fetch(source, directory=None, *, store_snapshot=False):
                     "Unexpected encoding",
                 )
                 body = bounded_body(response, LIMIT, deadline=deadline)
-        canonical, snap_lines, snap_prefixes, snap_truncated = _extract_canonical_and_snapshot_meta(source, body)
+        canonical, snap_lines, snap_prefixes, snap_truncated = _extract_canonical_and_snapshot_meta(
+            source, body, deadline=parse_deadline
+        )
         row["sha256"] = sha(canonical)
         if store_snapshot:
             if snap_lines is not None:

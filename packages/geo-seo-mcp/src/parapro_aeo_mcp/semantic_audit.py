@@ -6,8 +6,8 @@ from html.parser import HTMLParser
 import math
 from operator import mul
 import re
+import time
 from urllib.parse import urljoin, urlsplit
-import zlib
 
 _MAX_PAGES = 500
 _MAX_URL_LEN = 2048
@@ -26,9 +26,18 @@ _MAX_HTML_NESTING = 256
 _MAX_PASSAGE_WORDS = 120
 _MAX_RETURNED_PAIRS = 200
 _SPARSE_EXACT_MAX_DOCS = 64
-_SPARSE_LOW_DF_LIMIT = 12
-_SPARSE_LOW_DF_PER_DOC_CAP = 64
-_SPARSE_HIGH_DF_DIM = 48
+_SPARSE_MAX_POSTING_OPS = 15_000_000
+_SPARSE_TO_DENSE_COST_RATIO = 8
+_DENSE_MAX_OPS = 85_000_000
+_SIM_MATRIX_BUDGET_SECONDS = 4.0
+_SIM_BUDGET_ERROR = "Input exceeds semantic-audit exact compute budget; reduce page count or text length"
+
+if hasattr(math, "sumprod"):
+    _dot_seq = math.sumprod
+else:
+
+    def _dot_seq(v1, v2):
+        return sum(map(mul, v1, v2))
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _WORD_MIN2_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
@@ -549,11 +558,12 @@ def _sparse_dot(v1, v2):
 
 
 def _build_sparse_sim_matrix(sparse_vecs):
-    """Build symmetric pairwise cosine similarity matrix over sparse unit vectors.
+    """Build exact symmetric pairwise cosine similarity matrix over sparse unit vectors.
 
-    Exact for small batches (n <= 64) and for corpora with <= 48 high-df terms;
-    for large dense batches, combines low-df inverted-index accumulation with a
-    C-accelerated dense projection that preserves exact per-document tail norms.
+    Never hashes or projects terms: skips df == 1 terms (exact because they cannot
+    overlap any other document), selects the faster exact algorithm (sparse
+    inverted-index accumulation or dense row dot products), and fails closed with
+    ValueError if exact compute or wall-clock budgets are exceeded.
     """
     n = len(sparse_vecs)
     sim_matrix = [[0.0] * n for _ in range(n)]
@@ -576,86 +586,78 @@ def _build_sparse_sim_matrix(sparse_vecs):
         for term, w in vec.items():
             inv.setdefault(term, []).append((idx, w))
 
-    low_df = []
-    high_df = []
-    for term, postings in inv.items():
-        m = len(postings)
-        if m < 2:
-            continue
-        if m <= _SPARSE_LOW_DF_LIMIT:
-            low_df.append((term, postings))
-        else:
-            high_df.append((term, postings))
+    df2_inv = {term: postings for term, postings in inv.items() if len(postings) >= 2}
+    v_df2 = len(df2_inv)
+    if v_df2 == 0:
+        return sim_matrix
 
-    low_counts = [0] * n
-    for term, postings in low_df:
-        if any(low_counts[i] >= _SPARSE_LOW_DF_PER_DOC_CAP for i, _ in postings):
-            high_df.append((term, postings))
-            continue
-        for i, _ in postings:
-            low_counts[i] += 1
-        m = len(postings)
-        for a in range(m - 1):
-            i, wi = postings[a]
+    n_pairs = n * (n - 1) // 2
+    dense_ops = n_pairs * v_df2
+    sparse_posting_ops = sum(len(postings) * (len(postings) - 1) // 2 for postings in df2_inv.values())
+    deadline = time.monotonic() + _SIM_MATRIX_BUDGET_SECONDS
+
+    sparse_within_budget = sparse_posting_ops <= _SPARSE_MAX_POSTING_OPS
+    dense_within_budget = dense_ops <= _DENSE_MAX_OPS
+
+    if sparse_within_budget and (
+        sparse_posting_ops * _SPARSE_TO_DENSE_COST_RATIO <= dense_ops or not dense_within_budget
+    ):
+        # 100% exact sparse inverted-index accumulation.
+        # Postings are strictly ascending in doc idx, so iterating i descending and
+        # popping (i, wi) leaves exactly the j < i postings for each shared term.
+        for i in range(n - 1, -1, -1):
+            if (i & 15) == 0 and time.monotonic() > deadline:
+                raise ValueError(_SIM_BUDGET_ERROR)
             row_i = sim_matrix[i]
-            for b in range(a + 1, m):
-                j, wj = postings[b]
-                row_i[j] += wi * wj
+            for term, wi in sparse_vecs[i].items():
+                postings = df2_inv.get(term)
+                if postings is not None:
+                    postings.pop()
+                    for j, wj in postings:
+                        row_i[j] += wi * wj
 
-    if high_df:
-        max_dim = 32 if n > 200 else _SPARSE_HIGH_DF_DIM
-        if len(high_df) <= max_dim:
-            dim = len(high_df)
-            h_vecs = [[0.0] * dim for _ in range(n)]
-            for col, (_, postings) in enumerate(high_df):
-                for idx, w in postings:
-                    h_vecs[idx][col] = w
-        else:
-            dim = max_dim
-            h_vecs = [[0.0] * dim for _ in range(n)]
-            tail_sq = [0.0] * n
-            for term, postings in high_df:
-                h = zlib.crc32(term.encode("utf-8"))
-                col = h % dim
-                if (h >> 8) & 1:
-                    for idx, w in postings:
-                        h_vecs[idx][col] += w
-                        tail_sq[idx] += w * w
-                else:
-                    for idx, w in postings:
-                        h_vecs[idx][col] -= w
-                        tail_sq[idx] += w * w
-            for idx in range(n):
-                tsq = tail_sq[idx]
-                if tsq > 0.0:
-                    hv = h_vecs[idx]
-                    hsq = sum(map(mul, hv, hv))
-                    if hsq > 1e-18:
-                        scale = math.sqrt(tsq / hsq)
-                        h_vecs[idx] = [v * scale for v in hv]
         for i in range(n):
-            vi = h_vecs[i]
+            row_i = sim_matrix[i]
+            for j in range(i):
+                v = row_i[j]
+                if v < -1.0:
+                    v = -1.0
+                elif v > 1.0:
+                    v = 1.0
+                row_i[j] = v
+                sim_matrix[j][i] = v
+        return sim_matrix
+
+    if dense_within_budget:
+        # 100% exact dense row dot products over all v_df2 columns.
+        dense_rows = [[0.0] * v_df2 for _ in range(n)]
+        for col, postings in enumerate(df2_inv.values()):
+            for idx, w in postings:
+                dense_rows[idx][col] = w
+
+        dot = _dot_seq
+        for i in range(n):
+            if (i & 15) == 0 and time.monotonic() > deadline:
+                raise ValueError(_SIM_BUDGET_ERROR)
+            ri = dense_rows[i]
             row_i = sim_matrix[i]
             for j in range(i + 1, n):
-                row_i[j] += sum(map(mul, vi, h_vecs[j]))
+                v = dot(ri, dense_rows[j])
+                if v < -1.0:
+                    v = -1.0
+                elif v > 1.0:
+                    v = 1.0
+                row_i[j] = v
+                sim_matrix[j][i] = v
+        return sim_matrix
 
-    for i in range(n):
-        row_i = sim_matrix[i]
-        for j in range(i + 1, n):
-            v = row_i[j]
-            if v < 0.0:
-                v = 0.0
-            elif v > 1.0:
-                v = 1.0
-            row_i[j] = v
-            sim_matrix[j][i] = v
-    return sim_matrix
+    raise ValueError(_SIM_BUDGET_ERROR)
 
 
 def _dense_dot(v1, v2):
     if v1 is None or v2 is None:
         return 0.0
-    total = sum(map(mul, v1, v2))
+    total = _dot_seq(v1, v2)
     return max(-1.0, min(1.0, total))
 
 
@@ -772,7 +774,7 @@ def _compute_pca_2d(pages, sim_matrix):
                 return [v - mean_v for v in vec]
 
             def _normalize(vec):
-                norm = math.sqrt(sum(map(mul, vec, vec)))
+                norm = math.sqrt(_dot_seq(vec, vec))
                 if norm <= 1e-12:
                     return None
                 inv_n = 1.0 / norm
@@ -793,20 +795,21 @@ def _compute_pca_2d(pages, sim_matrix):
                     [math.cos(1.7 * i + 0.3) - 0.3 * math.sin(3.1 * i + 1.1) for i in range(n)],
                     [(1.0 if i == 0 else (-1.0 if i == 1 else 0.0)) for i in range(n)],
                 )
+                dot = _dot_seq
                 for seed in seeds:
                     v = _orth_mean(seed)
                     if prev_vec is not None:
-                        proj = sum(map(mul, v, prev_vec))
+                        proj = dot(v, prev_vec)
                         v = [a - proj * b for a, b in zip(v, prev_vec)]
                     v = _normalize(v)
                     if v is None:
                         continue
                     for _ in range(max_iters):
                         # For any mean-zero vector v, _orth_mean(G @ v) == _orth_mean(S @ v).
-                        w = [sum(map(mul, row, v)) for row in sim_matrix]
+                        w = [dot(row, v) for row in sim_matrix]
                         w = _orth_mean(w)
                         if prev_vec is not None:
-                            proj = sum(map(mul, w, prev_vec))
+                            proj = dot(w, prev_vec)
                             w = [a - proj * b for a, b in zip(w, prev_vec)]
                         w_norm = _normalize(w)
                         if w_norm is None:
@@ -818,10 +821,10 @@ def _compute_pca_2d(pages, sim_matrix):
                             break
                     if v is None:
                         continue
-                    mv = [sum(map(mul, row, v)) for row in sim_matrix]
-                    lam = sum(map(mul, v, mv))
+                    mv = [dot(row, v) for row in sim_matrix]
+                    lam = dot(v, mv)
                     if prev_vec is not None:
-                        proj = sum(map(mul, v, prev_vec))
+                        proj = dot(v, prev_vec)
                         lam -= prev_lam * proj * proj
                     if lam > 1e-12:
                         return lam, _canonical_sign(v)

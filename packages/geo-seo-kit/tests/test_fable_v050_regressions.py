@@ -55,23 +55,35 @@ class FableV050Regressions(unittest.TestCase):
         elapsed = time.perf_counter() - t0
         self.assertLess(elapsed, 10.0, f"2,000 pages x 400 tokens took {elapsed:.3f}s")
 
+        self.assertTrue(rep["approximate"])
+        self.assertTrue(rep["summary"]["approximate"])
+        self.assertIsNone(rep["cannibalization_pairs_total"])
+        self.assertIsNone(rep["broken_cluster_link_gaps_total"])
+        self.assertIsNone(rep["summary"]["cannibalization_pair_count"])
+        self.assertIsNone(rep["summary"]["broken_cluster_link_gap_count"])
         self.assertLessEqual(len(rep["cannibalization_pairs"]), semantic_audit.MAX_REPORTED_PAIRS)
         self.assertLessEqual(len(rep["broken_cluster_link_gaps"]), semantic_audit.MAX_REPORTED_PAIRS)
-        self.assertGreaterEqual(rep["cannibalization_pairs_total"], len(rep["cannibalization_pairs"]))
+        self.assertGreaterEqual(rep["cannibalization_pairs_lower_bound"], len(rep["cannibalization_pairs"]))
         self.assertEqual(
             rep["cannibalization_pairs_truncated"],
-            rep["cannibalization_pairs_total"] > semantic_audit.MAX_REPORTED_PAIRS,
+            rep["cannibalization_pairs_lower_bound"] > semantic_audit.MAX_REPORTED_PAIRS,
         )
-        self.assertGreaterEqual(rep["broken_cluster_link_gaps_total"], len(rep["broken_cluster_link_gaps"]))
+        self.assertGreaterEqual(rep["broken_cluster_link_gaps_lower_bound"], len(rep["broken_cluster_link_gaps"]))
         self.assertEqual(
             rep["broken_cluster_link_gaps_truncated"],
-            rep["broken_cluster_link_gaps_total"] > semantic_audit.MAX_REPORTED_PAIRS,
+            rep["broken_cluster_link_gaps_lower_bound"] > semantic_audit.MAX_REPORTED_PAIRS,
         )
         cpairs = {(p["url_a"], p["url_b"]) for p in rep["cannibalization_pairs"]}
         self.assertIn(("https://e.invalid/p/0", "https://e.invalid/p/1"), cpairs)
         self.assertIn(("https://e.invalid/p/20", "https://e.invalid/p/21"), cpairs)
 
-        # 2,000 short pages (~161-200 KB) must finish well under 1.0s
+        # Renderers handle approximate=True cleanly without crashing on None totals
+        html_approx = semantic_audit.render_semantic_audit_html(rep)
+        md_approx = semantic_audit.render_semantic_audit_markdown(rep)
+        self.assertIn("(approx)", html_approx)
+        self.assertIn("approximate lower bound", md_approx)
+
+        # 2,000 short pages (~161-200 KB) must finish well under 1.0s in 100% exact mode
         short_pages = [
             {
                 "url": f"https://e.invalid/s/{i}",
@@ -84,6 +96,10 @@ class FableV050Regressions(unittest.TestCase):
         t_short = time.perf_counter()
         rep_short = semantic_audit.run_semantic_audit(short_pages)
         self.assertLess(time.perf_counter() - t_short, 1.0)
+        self.assertFalse(rep_short["approximate"])
+        self.assertNotIn("cannibalization_pairs_lower_bound", rep_short)
+        self.assertIsInstance(rep_short["cannibalization_pairs_total"], int)
+        self.assertIsInstance(rep_short["broken_cluster_link_gaps_total"], int)
         self.assertEqual(rep_short["summary"]["total_pages"], 2000)
 
         # Normal small site <= 200 pairs preserves exact counts and truncated=False
@@ -92,11 +108,87 @@ class FableV050Regressions(unittest.TestCase):
             {"url": "https://e.invalid/b", "title": "Guide", "text": "oklahoma clemency parole board guide"},
         ]
         rep_small = semantic_audit.run_semantic_audit(small)
+        self.assertFalse(rep_small["approximate"])
         self.assertEqual(len(rep_small["cannibalization_pairs"]), 1)
         self.assertEqual(rep_small["cannibalization_pairs_total"], 1)
         self.assertFalse(rep_small["cannibalization_pairs_truncated"])
         self.assertEqual(rep_small["broken_cluster_link_gaps_total"], 1)
         self.assertFalse(rep_small["broken_cluster_link_gaps_truncated"])
+
+    def test_r1_semantic_audit_1000p_topical_exact_zero_error(self) -> None:
+        # 1,000-page topical corpus (20 topics x 50 pages):
+        # Within each topic of 50 pages, pages share 25 topic words + 5 subtopic words (5 subgroups x 10 pages)
+        # + 1 unique page token. Same-subgroup pairs exceed cannibal_th (0.85), all same-topic pairs exceed
+        # link_gap_th (0.65), and cross-topic pairs only share 3 low-IDF boilerplate words.
+        pages: list[dict] = []
+        for i in range(1000):
+            topic = i // 50
+            sub = (i % 50) // 10
+            words = (
+                ["oklahoma", "reference", "guide"]
+                + [f"topic{topic}w{k}" for k in range(25)]
+                + [f"sub{topic}g{sub}w{k}" for k in range(5)]
+                + [f"uniqpage{i}"]
+            )
+            pages.append(
+                {
+                    "url": f"https://e.invalid/t/{topic}/p/{i}",
+                    "title": f"Topic {topic} Page {i}",
+                    "category": f"topic-{topic}",
+                    "text": " ".join(words),
+                }
+            )
+
+        # Compute true exact ground truth across all 20 topics (cross-topic pairs only share 3 boilerplate words)
+        toks = [semantic_audit.tokenize(f"{p['title']} {p['text']}") for p in pages]
+        corpus = semantic_audit._build_tfidf_and_bm25_corpus(toks)
+        expected_can = 0
+        expected_gap = 0
+        for topic in range(20):
+            base = topic * 50
+            for a in range(base, base + 50):
+                for b in range(a + 1, base + 50):
+                    _, _, sim = semantic_audit._lexical_pair_similarity(corpus, a, b)
+                    if sim >= semantic_audit.DEFAULT_CANNIBAL_THRESHOLD:
+                        expected_can += 1
+                    if sim >= semantic_audit.DEFAULT_LINK_GAP_THRESHOLD:
+                        expected_gap += 1
+        # Confirm cross-topic pair is well below threshold
+        _, _, cross_sim = semantic_audit._lexical_pair_similarity(corpus, 0, 50)
+        self.assertLess(cross_sim, semantic_audit.DEFAULT_LINK_GAP_THRESHOLD)
+        self.assertGreater(expected_can, semantic_audit.MAX_REPORTED_PAIRS)
+        self.assertGreater(expected_gap, semantic_audit.MAX_REPORTED_PAIRS)
+
+        t0 = time.perf_counter()
+        rep = semantic_audit.run_semantic_audit(pages)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 2.0, f"1,000-page topical exact audit took {elapsed:.3f}s")
+        self.assertFalse(rep["approximate"])
+        self.assertNotIn("cannibalization_pairs_lower_bound", rep)
+        self.assertNotIn("broken_cluster_link_gaps_lower_bound", rep)
+        self.assertEqual(rep["cannibalization_pairs_total"], expected_can)
+        self.assertEqual(rep["broken_cluster_link_gaps_total"], expected_gap)
+        self.assertEqual(rep["summary"]["cannibalization_pair_count"], expected_can)
+        self.assertEqual(rep["summary"]["broken_cluster_link_gap_count"], expected_gap)
+        self.assertEqual(len(rep["cannibalization_pairs"]), semantic_audit.MAX_REPORTED_PAIRS)
+        self.assertEqual(len(rep["broken_cluster_link_gaps"]), semantic_audit.MAX_REPORTED_PAIRS)
+        self.assertTrue(rep["cannibalization_pairs_truncated"])
+        self.assertTrue(rep["broken_cluster_link_gaps_truncated"])
+
+        # Exact dense-vector mode for N > 150 within dense_ops budget
+        dense_pages = [
+            {"url": f"https://e.invalid/d/{i}", "title": f"D{i}", "category": "c", "text": f"d{i}"}
+            for i in range(200)
+        ]
+        vecs = {
+            "m": {
+                f"https://e.invalid/d/{i}": [1.0, 0.0, 0.0, 0.0] if i < 10 else [0.0, 1.0, float(i % 7), 0.1]
+                for i in range(200)
+            }
+        }
+        rep_d = semantic_audit.run_semantic_audit(dense_pages, vectors=vecs)
+        self.assertFalse(rep_d["approximate"])
+        self.assertGreaterEqual(rep_d["cannibalization_pairs_total"], 45)
 
     def test_f11_semantic_audit_cli_rejects_duplicate_output_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -271,6 +363,73 @@ class FableV050Regressions(unittest.TestCase):
             self.assertLess(elapsed, 0.2)
             self.assertIn("error", row)
             self.assertIn("Malformed HTML", row["error"])
+
+    def test_r2_prescreen_allows_inlined_js_and_3mb_docs_rejects_attacks(self) -> None:
+        # 1. Real-style ~500 KB HTML docs page with inlined minified JS bundle inside <script>...</script>
+        # containing >1,000 unclosed '<' comparison operators, plus <style> and <template> with '<'
+        js_chunk = "for(i=0;i<n&&a<b;i++){if(x<y&&y<z)g(i<10);} "
+        js_bundle = js_chunk * 11_500  # ~506 KB, >57,000 '<' comparison operators
+        self.assertGreater(len(js_bundle), 500_000)
+        self.assertGreater(js_bundle.count("<"), 1000)
+        docs_with_js = (
+            "<!doctype html><html><head>"
+            "<title>Docs</title>"
+            f"<script>{js_bundle}</script>"
+            '<style>.a{content:"x<y<z"}</style>'
+            "<template><span>if(a<b&&c<d)</span></template>"
+            "</head><body>"
+            "<main><h1>API reference</h1><p>Endpoint authentication and rate limits.</p></main>"
+            "</body></html>"
+        ).encode("utf-8")
+
+        for scope in ("main", "text"):
+            with self.subTest(scope=scope):
+                canonical, snap_lines, _prefixes, _trunc = freshness._extract_canonical_and_snapshot_meta(
+                    {"scope": scope, "marker": "API reference"},
+                    docs_with_js,
+                )
+                self.assertIn(b"API reference", canonical)
+                self.assertTrue(any("API reference" in ln for ln in (snap_lines or [])))
+
+        # 2. A 3.2 MB valid HTML docs page passes 'main' scope cleanly (under 12 MiB LIMIT)
+        para = '<p class="doc">Section details for <a href="/docs/v1">API reference</a> endpoint.</p>\n'
+        doc_3_2m = (
+            "<!doctype html><html><body><main><h1>API reference</h1>"
+            + (para * 38_000)
+            + "</main></body></html>"
+        )
+        self.assertGreater(len(doc_3_2m), 3_200_000)
+        canonical_big, snap_big, _, _ = freshness._extract_canonical_and_snapshot_meta(
+            {"scope": "main", "marker": "API reference"},
+            doc_3_2m.encode("utf-8"),
+        )
+        self.assertIn(b"API reference", canonical_big)
+        self.assertTrue(any("API reference" in ln for ln in (snap_big or [])))
+
+        # 3. 200 KB-960 KB unclosed '<!--' and '<a' attacks OUTSIDE <script> (and unclosed/smuggled <script>)
+        # MUST STILL BE REJECTED in < 0.05s
+        attack_cases = (
+            ("960k_comment_main", "main", "<main>" + ("<!--" * 240_000)),
+            ("960k_comment_text", "text", "<html><body>" + ("<!--" * 240_000)),
+            ("200k_tag_main", "main", "<main>" + ("<a" * 100_000)),
+            ("200k_tag_text", "text", "<html><body>" + ("<a" * 100_000)),
+            ("unclosed_script_comment", "text", "<html><body><script>" + ("<!--" * 100_000)),
+            ("comment_smuggled_script", "text", "<html><body><!-- <script> -->" + ("<!--" * 100_000) + "</script>"),
+            ("attr_smuggled_script", "text", '<html><body><div title="<script>">' + ("<!--" * 100_000) + "</script>"),
+        )
+        for label, scope, payload in attack_cases:
+            with self.subTest(attack=label):
+                t0 = time.perf_counter()
+                with self.assertRaises(ValueError) as ctx:
+                    freshness.digest({"scope": scope, "marker": "ok"}, payload.encode("utf-8"))
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.05, f"{label} took {elapsed:.4f}s")
+                self.assertIn("Malformed HTML", str(ctx.exception))
+
+        # 4. Defence-in-depth wall-clock deadline check inside _VisibleTextExtractor
+        ext = freshness._VisibleTextExtractor(deadline=time.monotonic() - 1.0)
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            ext.feed("<html><body><p>Hello</p></body></html>")
 
     def test_f9_freshness_validate_ip_prefix_rejects_zone_ids_and_whitespace(self) -> None:
         for bad in (
