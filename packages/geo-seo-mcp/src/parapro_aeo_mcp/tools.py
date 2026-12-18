@@ -26,6 +26,7 @@ from .fanout import analyze_fanout
 from .freshness_integrity import audit_freshness_integrity
 from .gsc_delta import classify_gsc_delta
 from .parity_schema import audit_schema, check_md_parity
+from .watch_scoreboard import compute_seo_scoreboard, evaluate_publish_watch
 
 
 def lint_url(url):
@@ -479,13 +480,14 @@ TOOLS = {
                                 "query": string(500),
                                 "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                                 "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "gap_reason": string(128),
                             },
                             "query",
                         ),
                         max_items=500,
                     ),
                     "zero_mention_prompts": array(string(1000), max_items=200),
-                    "top_n": {"type": "integer", "minimum": 1},
+                    "top_n": {"type": "integer", "minimum": 1, "maximum": 50},
                 }
             ),
             "minProperties": 1,
@@ -604,7 +606,7 @@ TOOLS = {
         audit_freshness_integrity,
     ),
     "aeo_classify_gsc_delta": (
-        "Classify Google Search Console Compare Pages click deltas offline into POSITION, DEMAND, CTR_AIO, GAIN, FLAT, or MIXED buckets with Google Search Status Dashboard rollout timeline overlay and baseline-overlap warnings.",
+        "Classify Google Search Console Compare Pages click deltas offline (scope=overall or scope=generativeAi with strict position-leak rejection and dimensionless AI share) into POSITION, DEMAND, CTR_AIO, GAIN, FLAT, or MIXED buckets with Google Search Status Dashboard rollout timeline overlay.",
         {
             **obj(
                 {
@@ -617,16 +619,15 @@ TOOLS = {
                                     "clicks_after": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                                     "impressions_before": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
                                     "impressions_after": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
-                                    "position_before": {"type": "number", "minimum": 0},
-                                    "position_after": {"type": "number", "minimum": 0},
+                                    "position_before": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
+                                    "position_after": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
+                                    "position": {"type": ["number", "null"], "minimum": 0, "maximum": 10_000},
                                 },
                                 "url",
                                 "clicks_before",
                                 "clicks_after",
                                 "impressions_before",
                                 "impressions_after",
-                                "position_before",
-                                "position_after",
                             ),
                             max_items=5000,
                         ),
@@ -639,6 +640,45 @@ TOOLS = {
                     "compare_end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
                     "top_n": {"type": "integer", "minimum": 1, "maximum": 500},
                     "incidents": array({"type": "object", "minProperties": 1}, max_items=200),
+                    "scope": {**string(32), "pattern": r"^(overall|generativeAi)$"},
+                    "ai_totals_before": {
+                        **obj(
+                            {
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "position": {"type": ["number", "null"]},
+                            }
+                        ),
+                        "minProperties": 1,
+                    },
+                    "ai_totals_after": {
+                        **obj(
+                            {
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "position": {"type": ["number", "null"]},
+                            }
+                        ),
+                        "minProperties": 1,
+                    },
+                    "site_totals_before": {
+                        **obj(
+                            {
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                            }
+                        ),
+                        "minProperties": 1,
+                    },
+                    "site_totals_after": {
+                        **obj(
+                            {
+                                "clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                            }
+                        ),
+                        "minProperties": 1,
+                    },
                 }
             ),
             "minProperties": 1,
@@ -799,6 +839,139 @@ TOOLS = {
             "profiles",
         ),
         audit_entity_profiles_mcp,
+    ),
+    "aeo_evaluate_publish_watch": (
+        "Evaluate post-publish HTML health (title, meta description, canonical, JSON-LD, ignoring SVG titles) and overall + generativeAi traffic regressions offline with strict GSC 3-day lag waiting_for_data and confirmed-zero rollback alerts.",
+        obj(
+            {
+                "items": {
+                    **array(
+                        obj(
+                            {
+                                "url": string(2048),
+                                "shipped_at": string(64),
+                                "published_at": string(64),
+                                "published_date": string(64),
+                                "expected_title": string(1000),
+                                "expected_title_substring": string(1000),
+                                "expected_canonical": string(2048),
+                                "html": {"type": "string", "maxLength": 1_000_000},
+                                "status_code": {"type": ["integer", "null"], "minimum": 0, "maximum": 599},
+                                "window_days": {"type": "integer", "minimum": 1, "maximum": 365},
+                                "gsc_lag_days": {"type": "integer", "minimum": 0, "maximum": 30},
+                                "window_complete": {"type": "boolean"},
+                                "baseline_clicks_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_clicks_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "baseline_impr_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_impr_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "baseline_impressions_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_impressions_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "gsc_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
+                                "baseline_ai_clicks_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_ai_clicks_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "baseline_ai_impr_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_ai_impr_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "baseline_ai_impressions_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "current_ai_impressions_7d": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                "ai_gsc_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
+                            },
+                            "url",
+                        ),
+                        max_items=500,
+                    ),
+                    "minItems": 1,
+                },
+                "drop_threshold_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
+                "window_days": {"type": "integer", "minimum": 1, "maximum": 365},
+                "gsc_lag_days": {"type": "integer", "minimum": 0, "maximum": 30},
+                "as_of": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                "min_baseline_clicks": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+                "min_baseline_impressions": {"type": "integer", "minimum": 0, "maximum": 1_000_000_000_000_000},
+            },
+            "items",
+        ),
+        evaluate_publish_watch,
+    ),
+    "aeo_compute_seo_scoreboard": (
+        "Compute offline multi-week non-brand linear growth curves, generativeAi search scoreboards (with AI_DATA_START 2026-05-18, position-leak data_error guard, dimensionless AI share, partial_window/stale flags), and unified 4-track + tracks_ai views.",
+        obj(
+            {
+                "weeks": {
+                    **array(
+                        {
+                            **obj(
+                                {
+                                    "week_start": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "week_end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "start_date": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "end_date": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "start": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "end": {**string(32), "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                                    "queries": {
+                                        "anyOf": [
+                                            array({"type": "object", "minProperties": 1}, max_items=5000),
+                                            {"type": "object"},
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                    "rows": {
+                                        "anyOf": [
+                                            array({"type": "object", "minProperties": 1}, max_items=5000),
+                                            {"type": "object"},
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                    "brand_clicks": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "brand_impressions": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "non_brand_clicks": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "non_brand_impressions": {"type": ["integer", "null"], "minimum": 0, "maximum": 1_000_000_000_000_000},
+                                    "ai_queries": {
+                                        "anyOf": [
+                                            array({"type": "object"}, max_items=5000),
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                    "ai_rows": {
+                                        "anyOf": [
+                                            array({"type": "object"}, max_items=5000),
+                                            {"type": "null"},
+                                        ]
+                                    },
+                                    "ai_response": {"type": ["object", "null"]},
+                                    "ai_totals": {"type": ["object", "null"]},
+                                    "site_totals": {"type": ["object", "null"]},
+                                    "ai_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
+                                    "ai_gsc_error": {"type": ["string", "boolean", "null"], "maxLength": 1000},
+                                    "partial_window": {"type": "boolean"},
+                                }
+                            ),
+                            "minProperties": 1,
+                        },
+                        max_items=260,
+                    ),
+                    "minItems": 1,
+                },
+                "brand_regex": string(200),
+                "pages": {
+                    "anyOf": [
+                        array({"type": "object", "minProperties": 1}, max_items=5000),
+                        {"type": "object"},
+                    ]
+                },
+                "ai_pages": {
+                    "anyOf": [
+                        array({"type": "object", "minProperties": 1}, max_items=5000),
+                        {"type": "object"},
+                    ]
+                },
+                "t1_regex": string(200),
+                "t2_paths": array(string(1024), max_items=200),
+                "allowed_hosts": array(string(255), max_items=64),
+            },
+            "weeks",
+            "brand_regex",
+        ),
+        compute_seo_scoreboard,
     ),
 }
 

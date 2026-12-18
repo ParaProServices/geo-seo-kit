@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import io
 import json
@@ -21,6 +21,29 @@ _POSITION_DROP_THRESHOLD_DEC = Decimal("1.5")
 DEMAND_DROP_RATIO = -0.20
 
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
+ALLOWED_SCOPES = ("overall", "generativeAi")
+AI_DATA_START = "2026-05-18"
+_AI_DATA_START_DATE = date(2026, 5, 18)
+AI_SCOPE_NOTE = (
+    "Google Search Console scope=generativeAi includes branded searches (no query-level brand "
+    "filter is available) and returns clicks, impressions, and CTR only (no average position)."
+)
+_FORBIDDEN_AI_POSITION_KEYS = frozenset({"position", "position_before", "position_after"})
+_FORBIDDEN_DIMENSION_KEYS = frozenset(
+    {
+        "page",
+        "url",
+        "query",
+        "top pages",
+        "top queries",
+        "country",
+        "device",
+        "date",
+        "searchappearance",
+    }
+)
+_MAX_SAFE_COUNT = 10**15
+_MAX_SAFE_POSITION = 10_000.0
 REQUIRED_ROW_METRICS = (
     "clicks_before",
     "clicks_after",
@@ -28,6 +51,12 @@ REQUIRED_ROW_METRICS = (
     "impressions_after",
     "position_before",
     "position_after",
+)
+AI_REQUIRED_ROW_METRICS = (
+    "clicks_before",
+    "clicks_after",
+    "impressions_before",
+    "impressions_after",
 )
 
 # Verified Google Search Status Dashboard timeline (offline default).
@@ -95,6 +124,8 @@ def _fmt_pct(value: float | None, *, fallback: str = "n/a") -> str:
 def _parse_iso_date(value: Any, label: str) -> date | None:
     if value is None:
         return None
+    if isinstance(value, datetime):
+        raise ValueError(f"{label} must be a YYYY-MM-DD date, not datetime")
     if isinstance(value, date):
         return value
     require(isinstance(value, str), f"{label} must be a YYYY-MM-DD string")
@@ -111,12 +142,15 @@ def _parse_int(val: Any, label: str = "number") -> int:
     if isinstance(val, bool):
         raise ValueError(f"Invalid boolean for {label}")
     if isinstance(val, int):
-        require(val >= 0, f"{label} must be >= 0")
+        require(
+            0 <= val <= _MAX_SAFE_COUNT,
+            f"{label} must be between 0 and {_MAX_SAFE_COUNT}, got {val!r}",
+        )
         return val
     if isinstance(val, float):
         require(
-            math.isfinite(val) and val >= 0.0 and val.is_integer(),
-            f"{label} must be a finite non-negative integer, got {val!r}",
+            math.isfinite(val) and 0.0 <= val <= _MAX_SAFE_COUNT and val.is_integer(),
+            f"{label} must be a finite non-negative integer <= {_MAX_SAFE_COUNT}, got {val!r}",
         )
         return int(val)
     if not isinstance(val, str):
@@ -130,8 +164,10 @@ def _parse_int(val: Any, label: str = "number") -> int:
         dec = Decimal(cleaned)
     except InvalidOperation as exc:
         raise ValueError(f"Invalid integer for {label}: {val!r}") from exc
-    if not dec.is_finite() or dec < 0 or dec != dec.to_integral_value():
-        raise ValueError(f"{label} must be a finite non-negative integer, got {val!r}")
+    if not dec.is_finite() or dec < 0 or dec > _MAX_SAFE_COUNT or dec != dec.to_integral_value():
+        raise ValueError(
+            f"{label} must be a finite non-negative integer <= {_MAX_SAFE_COUNT}, got {val!r}"
+        )
     return int(dec)
 
 
@@ -141,8 +177,16 @@ def _parse_float(val: Any, label: str = "number") -> float:
     if isinstance(val, bool):
         raise ValueError(f"Invalid boolean for {label}")
     if isinstance(val, (int, float)):
-        fval = float(val)
-        require(math.isfinite(fval) and fval >= 0.0, f"{label} must be a finite non-negative number")
+        try:
+            fval = float(val)
+        except OverflowError as exc:
+            raise ValueError(
+                f"{label} must be a finite number between 0 and {_MAX_SAFE_POSITION}"
+            ) from exc
+        require(
+            math.isfinite(fval) and 0.0 <= fval <= _MAX_SAFE_POSITION,
+            f"{label} must be a finite number between 0 and {_MAX_SAFE_POSITION}",
+        )
         return fval
     if not isinstance(val, str):
         raise ValueError(f"Invalid number for {label}: {val!r}")
@@ -153,7 +197,10 @@ def _parse_float(val: Any, label: str = "number") -> float:
         fval = float(text)
     except ValueError as exc:
         raise ValueError(f"Invalid number for {label}: {val!r}") from exc
-    require(math.isfinite(fval) and fval >= 0.0, f"{label} must be a finite non-negative number")
+    require(
+        math.isfinite(fval) and 0.0 <= fval <= _MAX_SAFE_POSITION,
+        f"{label} must be a finite number between 0 and {_MAX_SAFE_POSITION}",
+    )
     return fval
 
 
@@ -239,8 +286,13 @@ def _select_before_after_cols(
     return c2, c1, inferred
 
 
-def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
+def parse_gsc_delta_csv(
+    text: str,
+    *,
+    scope: str = "overall",
+) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
     """Parse a Google Search Console Compare Pages CSV export into normalized row dicts."""
+    require(scope in ALLOWED_SCOPES, f"Unsupported scope {scope!r}; expected one of {ALLOWED_SCOPES}")
     require(isinstance(text, str) and text.strip(), "CSV content is empty")
     raw_reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
     try:
@@ -260,9 +312,24 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
     require(url_col is not None, "CSV missing Top pages / Page / url column")
     assert url_col is not None
 
+    if scope == "generativeAi":
+        pos_cols = [
+            name
+            for name in fieldnames
+            if name and re.search(r"\bposition(?:_before|_after)?\b", name, re.I)
+        ]
+        if pos_cols:
+            raise ValueError(
+                f"CSV contains position column(s) {pos_cols!r}; Google Search Console returns no "
+                "position metric for scope=generativeAi, indicating a connector dropped the scope "
+                "parameter and returned overall traffic (position_leak / data_error)."
+            )
+
     c_before, c_after, win_c = _select_before_after_cols(fieldnames, "clicks")
     i_before, i_after, win_i = _select_before_after_cols(fieldnames, "impressions")
-    p_before, p_after, win_p = _select_before_after_cols(fieldnames, "position")
+    p_before, p_after, win_p = _select_before_after_cols(
+        fieldnames, "position", optional=(scope == "generativeAi")
+    )
     ctr_before, ctr_after, _ = _select_before_after_cols(fieldnames, "ctr", optional=True)
 
     require(
@@ -273,13 +340,13 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
         i_before is not None and i_after is not None,
         "CSV missing before/after Impressions comparison columns",
     )
-    require(
-        p_before is not None and p_after is not None,
-        "CSV missing before/after Position comparison columns",
-    )
+    if scope != "generativeAi":
+        require(
+            p_before is not None and p_after is not None,
+            "CSV missing before/after Position comparison columns",
+        )
     assert c_before is not None and c_after is not None
     assert i_before is not None and i_after is not None
-    assert p_before is not None and p_after is not None
 
     col_idx = {name: idx for idx, name in enumerate(fieldnames)}
     expected_len = len(fieldnames)
@@ -304,9 +371,15 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
             "clicks_after": _parse_int(raw_cells[col_idx[c_after]], f"row {line_no} clicks_after"),
             "impressions_before": _parse_int(raw_cells[col_idx[i_before]], f"row {line_no} impressions_before"),
             "impressions_after": _parse_int(raw_cells[col_idx[i_after]], f"row {line_no} impressions_after"),
-            "position_before": _parse_float(raw_cells[col_idx[p_before]], f"row {line_no} position_before"),
-            "position_after": _parse_float(raw_cells[col_idx[p_after]], f"row {line_no} position_after"),
         }
+        if scope != "generativeAi":
+            assert p_before is not None and p_after is not None
+            row["position_before"] = _parse_float(
+                raw_cells[col_idx[p_before]], f"row {line_no} position_before"
+            )
+            row["position_after"] = _parse_float(
+                raw_cells[col_idx[p_after]], f"row {line_no} position_after"
+            )
         if ctr_before and raw_cells[col_idx[ctr_before]].strip():
             row["ctr_before"] = raw_cells[col_idx[ctr_before]].strip()
         if ctr_after and raw_cells[col_idx[ctr_after]].strip():
@@ -316,10 +389,132 @@ def parse_gsc_delta_csv(text: str) -> tuple[list[dict[str, Any]], dict[str, str 
     return rows, inferred_window
 
 
-def _normalize_row(item: dict[str, Any], idx: int) -> dict[str, Any]:
+def _check_no_ai_position_keys(item: dict[str, Any], label: str) -> None:
+    for key in item:
+        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS:
+            raise ValueError(
+                f"{label} contains '{key}'; Google Search Console returns no position metric for "
+                "scope=generativeAi, indicating a connector dropped the scope parameter and "
+                "returned overall traffic (position_leak / data_error)."
+            )
+
+
+def _require_dimensionless_dict(d: dict[str, Any], label: str) -> None:
+    if "keys" in d and d["keys"] is not None:
+        keys_val = d["keys"]
+        if not isinstance(keys_val, list) or len(keys_val) > 0:
+            raise ValueError(f"{label} must be dimensionless (no keys), got keys={keys_val!r}")
+    for key in d:
+        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_DIMENSION_KEYS:
+            raise ValueError(
+                f"{label} must be dimensionless (property-level without '{key}' dimension)"
+            )
+
+
+def _check_totals_envelope_error(payload: dict[str, Any], label: str) -> None:
+    if payload.get("ok") is False:
+        err = payload.get("error") or payload.get("message") or f"{label} returned ok=False"
+        raise ValueError(f"{label} data_error: {str(err).strip() or f'{label} returned ok=False'}")
+    raw_err = payload.get("error")
+    if raw_err is not None and raw_err is not False:
+        if isinstance(raw_err, str):
+            if raw_err.strip():
+                raise ValueError(f"{label} data_error: {raw_err.strip()}")
+        else:
+            raise ValueError(f"{label} data_error: {str(raw_err).strip() or f'{label} returned error'}")
+
+
+def _extract_totals_metrics(
+    payload: Any,
+    label: str,
+    *,
+    ai_scope: bool = False,
+) -> tuple[int, int | None]:
+    """Validate and extract (impressions, optional clicks) from a dimensionless totals payload."""
+    if isinstance(payload, dict):
+        _check_totals_envelope_error(payload, label)
+        if ai_scope:
+            _check_no_ai_position_keys(payload, label)
+        if "rows" in payload:
+            raw_rows = payload["rows"]
+            require(isinstance(raw_rows, list), f"{label}.rows must be a list")
+            if len(raw_rows) == 0:
+                return 0, 0
+            require(
+                len(raw_rows) == 1,
+                f"{label} must be dimensionless (at most 1 property-level row), got {len(raw_rows)}",
+            )
+            row = raw_rows[0]
+            require(isinstance(row, dict), f"{label}.rows[0] must be a dict")
+            if ai_scope:
+                _check_no_ai_position_keys(row, f"{label}.rows[0]")
+            _require_dimensionless_dict(row, f"{label}.rows[0]")
+            impr = _parse_int(row.get("impressions"), f"{label}.rows[0].impressions")
+            clicks: int | None = None
+            if "clicks" in row and row["clicks"] is not None:
+                clicks = _parse_int(row["clicks"], f"{label}.rows[0].clicks")
+            return impr, clicks
+        if "responseAggregationType" in payload:
+            agg = payload.get("responseAggregationType")
+            require(isinstance(agg, str) and agg.strip(), f"{label}.responseAggregationType must be non-empty")
+            return 0, 0
+        if "impressions" in payload:
+            _require_dimensionless_dict(payload, label)
+            impr = _parse_int(payload.get("impressions"), f"{label}.impressions")
+            clicks = None
+            if "clicks" in payload and payload["clicks"] is not None:
+                clicks = _parse_int(payload["clicks"], f"{label}.clicks")
+            return impr, clicks
+        raise ValueError(
+            f"{label} is malformed: expected dimensionless totals dict with 'impressions' or GSC response"
+        )
+    if isinstance(payload, list):
+        if len(payload) == 0:
+            return 0, 0
+        require(
+            len(payload) == 1,
+            f"{label} must be dimensionless (at most 1 property-level row), got {len(payload)}",
+        )
+        row = payload[0]
+        require(isinstance(row, dict), f"{label}[0] must be a dict")
+        if ai_scope:
+            _check_no_ai_position_keys(row, f"{label}[0]")
+        _require_dimensionless_dict(row, f"{label}[0]")
+        impr = _parse_int(row.get("impressions"), f"{label}[0].impressions")
+        clicks = None
+        if "clicks" in row and row["clicks"] is not None:
+            clicks = _parse_int(row["clicks"], f"{label}[0].clicks")
+        return impr, clicks
+    raise ValueError(f"{label} must be a dict or list")
+
+
+def _extract_totals_impressions(
+    payload: Any,
+    label: str,
+    *,
+    ai_scope: bool = False,
+) -> int:
+    """Validate and extract property-level impressions from a dimensionless totals payload."""
+    impr, _ = _extract_totals_metrics(payload, label, ai_scope=ai_scope)
+    return impr
+
+
+def _normalize_row(item: dict[str, Any], idx: int, *, scope: str = "overall") -> dict[str, Any]:
     require(isinstance(item, dict), f"Row {idx} must be a JSON object")
     url = str(item.get("url") or item.get("page") or item.get("Top pages") or "").strip()
     require(bool(url), f"Row {idx} missing url")
+    if scope == "generativeAi":
+        _check_no_ai_position_keys(item, f"rows[{idx}]")
+        for key in AI_REQUIRED_ROW_METRICS:
+            if key not in item or item[key] is None:
+                raise ValueError(f"rows[{idx}] missing required field {key}")
+        return {
+            "url": url,
+            "clicks_before": _parse_int(item["clicks_before"], f"rows[{idx}].clicks_before"),
+            "clicks_after": _parse_int(item["clicks_after"], f"rows[{idx}].clicks_after"),
+            "impressions_before": _parse_int(item["impressions_before"], f"rows[{idx}].impressions_before"),
+            "impressions_after": _parse_int(item["impressions_after"], f"rows[{idx}].impressions_after"),
+        }
     for key in REQUIRED_ROW_METRICS:
         if key not in item or item[key] is None:
             raise ValueError(f"rows[{idx}] missing required field {key}")
@@ -334,21 +529,36 @@ def _normalize_row(item: dict[str, Any], idx: int) -> dict[str, Any]:
     }
 
 
-def load_gsc_delta_file(path: Path) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
+def load_gsc_delta_file(
+    path: Path,
+    *,
+    scope: str = "overall",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Load GSC page comparison rows from CSV or JSON export."""
+    require(scope in ALLOWED_SCOPES, f"Unsupported scope {scope!r}; expected one of {ALLOWED_SCOPES}")
     if path.suffix.casefold() == ".json":
         payload = read_json(path)
-        meta: dict[str, str | None] = {}
+        meta: dict[str, Any] = {}
         if isinstance(payload, dict):
+            if scope == "generativeAi":
+                _check_no_ai_position_keys(payload, "payload")
             raw_rows = payload.get("rows") if "rows" in payload else payload.get("pages")
             for k in ("baseline_start", "baseline_end", "compare_start", "compare_end"):
                 if payload.get(k):
                     meta[k] = str(payload[k]).strip()
+            for k in (
+                "ai_totals_before",
+                "ai_totals_after",
+                "site_totals_before",
+                "site_totals_after",
+            ):
+                if k in payload and payload[k] is not None:
+                    meta[k] = payload[k]
         else:
             raw_rows = payload
         require(isinstance(raw_rows, list), "Expected JSON list of GSC comparison rows")
-        return [_normalize_row(item, i) for i, item in enumerate(raw_rows)], meta
-    return parse_gsc_delta_csv(read_text(path))
+        return [_normalize_row(item, i, scope=scope) for i, item in enumerate(raw_rows)], meta
+    return parse_gsc_delta_csv(read_text(path), scope=scope)
 
 
 def parse_google_incidents_payload(payload: Any) -> list[dict[str, Any]]:
@@ -489,22 +699,24 @@ def _merge_timeline(
     return merged
 
 
-def classify_page_delta(row: dict[str, Any], idx: int = 0) -> dict[str, Any]:
+def classify_page_delta(
+    row: dict[str, Any],
+    idx: int = 0,
+    *,
+    scope: str = "overall",
+) -> dict[str, Any]:
     """Deterministically classify one page's before/after GSC metrics."""
-    norm = _normalize_row(row, idx)
+    require(scope in ALLOWED_SCOPES, f"Unsupported scope {scope!r}; expected one of {ALLOWED_SCOPES}")
+    norm = _normalize_row(row, idx, scope=scope)
     cb = norm["clicks_before"]
     ca = norm["clicks_after"]
     ib = norm["impressions_before"]
     ia = norm["impressions_after"]
-    pb = norm["position_before"]
-    pa = norm["position_after"]
 
     clicks_delta = ca - cb
     clicks_delta_pct = _pct_delta(cb, ca)
     impressions_delta = ia - ib
     impressions_delta_pct = _pct_delta(ib, ia)
-    pos_delta_dec = Decimal(str(pa)) - Decimal(str(pb))
-    position_delta = round(float(pos_delta_dec), 2)
     ctr_before_pct = round(100.0 * cb / ib, 2) if ib > 0 else None
     ctr_after_pct = round(100.0 * ca / ia, 2) if ia > 0 else None
     ctr_delta_pp = (
@@ -513,10 +725,86 @@ def classify_page_delta(row: dict[str, Any], idx: int = 0) -> dict[str, Any]:
         else None
     )
     ctr_declined = ib > 0 and ia > 0 and (ca * ib < cb * ia)
+    demand_dropped = ib > 0 and (impressions_delta * 5 <= -ib)
+
+    if scope == "generativeAi":
+        if clicks_delta > 0:
+            bucket = "GAIN"
+            if clicks_delta_pct is not None:
+                reason = f"[generativeAi] Clicks increased by +{clicks_delta} ({clicks_delta_pct:+.1f}%)."
+            else:
+                reason = f"[generativeAi] Clicks increased by +{clicks_delta} (from 0 baseline)."
+        elif clicks_delta < 0:
+            if demand_dropped:
+                bucket = "DEMAND"
+                reason = (
+                    f"[generativeAi] Clicks dropped {clicks_delta} and impressions fell "
+                    f"{_fmt_pct(impressions_delta_pct)} (<= -20%)."
+                )
+            elif ctr_declined:
+                bucket = "CTR_AIO"
+                reason = (
+                    f"[generativeAi] Clicks dropped {clicks_delta} while impressions stayed > -20% "
+                    f"({_fmt_pct(impressions_delta_pct)}) and CTR declined "
+                    f"({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%)."
+                )
+            else:
+                bucket = "MIXED"
+                ctr_note = (
+                    f"measured CTR did not decline ({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%)"
+                    if ctr_before_pct is not None and ctr_after_pct is not None
+                    else "measured CTR was unavailable for comparison"
+                )
+                reason = (
+                    f"[generativeAi] Clicks dropped {clicks_delta}, impressions shifted "
+                    f"{_fmt_pct(impressions_delta_pct)}, and {ctr_note}."
+                )
+        else:
+            new_visibility = ib == 0 and ia > 0
+            large_imp_shift = ib > 0 and abs(impressions_delta) * 5 >= ib
+            if new_visibility:
+                bucket = "MIXED"
+                reason = (
+                    f"[generativeAi] Clicks flat (0) with new AI search visibility: impressions grew "
+                    f"from 0 to {ia} (+{impressions_delta})."
+                )
+            elif large_imp_shift:
+                bucket = "MIXED"
+                reason = (
+                    f"[generativeAi] Clicks flat (0) while impressions "
+                    f"({_fmt_pct(impressions_delta_pct)}) shifted materially."
+                )
+            else:
+                bucket = "FLAT"
+                reason = "[generativeAi] Clicks and impressions remained stable."
+
+        return {
+            "url": norm["url"],
+            "bucket": bucket,
+            "clicks_before": cb,
+            "clicks_after": ca,
+            "clicks_delta": clicks_delta,
+            "clicks_delta_pct": clicks_delta_pct,
+            "impressions_before": ib,
+            "impressions_after": ia,
+            "impressions_delta": impressions_delta,
+            "impressions_delta_pct": impressions_delta_pct,
+            "ctr_before_pct": ctr_before_pct,
+            "ctr_after_pct": ctr_after_pct,
+            "ctr_delta_pp": ctr_delta_pp,
+            "position_before": None,
+            "position_after": None,
+            "position_delta": None,
+            "reason": reason,
+        }
+
+    pb = norm["position_before"]
+    pa = norm["position_after"]
+    pos_delta_dec = Decimal(str(pa)) - Decimal(str(pb))
+    position_delta = round(float(pos_delta_dec), 2)
 
     has_both_pos = pb > 0.0 and pa > 0.0
     pos_worsened = has_both_pos and pos_delta_dec >= _POSITION_DROP_THRESHOLD_DEC
-    demand_dropped = ib > 0 and (impressions_delta * 5 <= -ib)
 
     if clicks_delta > 0:
         bucket = "GAIN"
@@ -730,12 +1018,90 @@ def _evaluate_timeline_overlay(
     return overlay, warnings
 
 
+def _evaluate_ai_availability_warnings(
+    *,
+    baseline_start: date | None,
+    baseline_end: date | None,
+    compare_start: date | None,
+    compare_end: date | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Check baseline and compare windows against Google's 2026-05-18 generativeAi floor."""
+    ai_warnings: list[dict[str, Any]] = []
+    any_unavailable = False
+    for name, w_start, w_end in (
+        ("baseline", baseline_start, baseline_end),
+        ("compare", compare_start, compare_end),
+    ):
+        if w_start is None and w_end is None:
+            continue
+        if w_start is not None and w_end is not None:
+            win_label = f"{w_start.isoformat()}..{w_end.isoformat()}"
+        elif w_end is not None:
+            win_label = f"ending {w_end.isoformat()}"
+        else:
+            assert w_start is not None
+            win_label = f"starting {w_start.isoformat()}"
+
+        if w_end is not None and w_end < _AI_DATA_START_DATE:
+            any_unavailable = True
+            ai_warnings.append(
+                {
+                    "code": f"ai_data_unavailable_{name}",
+                    "severity": "warning",
+                    "window": name,
+                    "ai_data_start": AI_DATA_START,
+                    "window_start": w_start.isoformat() if w_start else None,
+                    "window_end": w_end.isoformat(),
+                    "message": (
+                        f"The {name} window ({win_label}) ends before Google scope=generativeAi "
+                        f"availability ({AI_DATA_START}); AI search comparison is unavailable for this window."
+                    ),
+                }
+            )
+        elif w_start is not None and w_start < _AI_DATA_START_DATE:
+            ai_warnings.append(
+                {
+                    "code": f"ai_data_partial_{name}",
+                    "severity": "warning",
+                    "window": name,
+                    "ai_data_start": AI_DATA_START,
+                    "window_start": w_start.isoformat(),
+                    "window_end": w_end.isoformat() if w_end else None,
+                    "message": (
+                        f"The {name} window ({win_label}) straddles Google scope=generativeAi "
+                        f"availability ({AI_DATA_START}); AI search metrics only cover {AI_DATA_START} onward."
+                    ),
+                }
+            )
+    return ai_warnings, any_unavailable
+
+
 def _build_recommended_actions(
     bucket_counts: dict[str, int],
     bucket_click_deltas: dict[str, int],
     warnings: list[dict[str, Any]],
     active_or_upcoming: list[dict[str, Any]],
+    *,
+    scope: str = "overall",
+    ai_window_unavailable: bool = False,
 ) -> list[dict[str, Any]]:
+    if ai_window_unavailable:
+        return [
+            {
+                "rank": 1,
+                "bucket": "DATA_AVAILABILITY",
+                "priority": "high",
+                "title": f"Re-export scope=generativeAi windows on or after {AI_DATA_START}",
+                "impacted_pages": sum(bucket_counts.values()),
+                "click_delta": sum(bucket_click_deltas.values()),
+                "action": (
+                    f"At least one comparison window ends before Google scope=generativeAi data "
+                    f"availability ({AI_DATA_START}). Re-export both windows on or after "
+                    f"{AI_DATA_START} before acting on AI search delta buckets."
+                ),
+            }
+        ]
+
     actions: list[dict[str, Any]] = []
 
     overlap_warnings = [w for w in warnings if w["code"] == "baseline_overlaps_update_window"]
@@ -763,26 +1129,49 @@ def _build_recommended_actions(
     ]
     loss_buckets.sort(key=lambda item: (item[2], -item[1], item[0]))
 
-    playbooks = {
-        "POSITION": (
-            "Audit core-update ranking drops on top POSITION losers",
-            "Inspect top POSITION-bucket pages for intent mismatch, thin SSR copy, internal-link starvation, "
-            "and QRG Section 9.4 freshness/lastmod integrity; avoid panic edits until rolling updates finish.",
-        ),
-        "CTR_AIO": (
-            "Defend against AI Overview / SERP click capture on CTR_AIO pages",
-            "Rankings held steady while CTR fell — strengthen above-the-fold BLUF answer capsules, original data "
-            "tables, clear entity Schema.org markup, and track AI citation share alongside GSC clicks.",
-        ),
-        "DEMAND": (
-            "Verify query seasonality before rewriting DEMAND-drop pages",
-            "Positions held steady while impressions fell >=20% — confirm market/seasonal demand shifts in GSC "
-            "Queries before altering high-ranking copy, and expand into adjacent rising queries.",
-        ),
-    }
+    if scope == "generativeAi":
+        playbooks = {
+            "CTR_AIO": (
+                "Improve AI search click-through on CTR_AIO pages",
+                "AI search impressions stayed within -20% while clicks and CTR declined — strengthen "
+                "above-the-fold BLUF answer capsules, original data tables, clear citation cues, and "
+                "entity Schema.org markup so AI search answers earn clicks.",
+            ),
+            "DEMAND": (
+                "Verify AI search demand shifts before rewriting DEMAND-drop pages",
+                "AI search impressions fell >=20% alongside clicks — confirm topic seasonality and "
+                "AI visibility coverage before altering page copy, and expand into adjacent rising prompts.",
+            ),
+        }
+        mixed_guidance = (
+            "AI search clicks dipped without a >=20% impression drop or measured CTR decline — "
+            "inspect page-level impression and CTR shifts alongside overall GSC traffic before making structural edits."
+        )
+    else:
+        playbooks = {
+            "POSITION": (
+                "Audit core-update ranking drops on top POSITION losers",
+                "Inspect top POSITION-bucket pages for intent mismatch, thin SSR copy, internal-link starvation, "
+                "and QRG Section 9.4 freshness/lastmod integrity; avoid panic edits until rolling updates finish.",
+            ),
+            "CTR_AIO": (
+                "Defend against AI Overview / SERP click capture on CTR_AIO pages",
+                "Rankings held steady while CTR fell — strengthen above-the-fold BLUF answer capsules, original data "
+                "tables, clear entity Schema.org markup, and track AI citation share alongside GSC clicks.",
+            ),
+            "DEMAND": (
+                "Verify query seasonality before rewriting DEMAND-drop pages",
+                "Positions held steady while impressions fell >=20% — confirm market/seasonal demand shifts in GSC "
+                "Queries before altering high-ranking copy, and expand into adjacent rising queries.",
+            ),
+        }
+        mixed_guidance = (
+            "Clicks dipped without a large position drop, >=20% demand drop, or measured CTR decline — "
+            "inspect query-level impression shifts in GSC before attributing losses to AI Overviews."
+        )
 
     for bname, count, cdelta in loss_buckets:
-        if count <= 0 or len(actions) >= 3:
+        if count <= 0 or len(actions) >= 3 or bname not in playbooks:
             continue
         title, guidance = playbooks[bname]
         actions.append(
@@ -801,13 +1190,14 @@ def _build_recommended_actions(
             {
                 "bucket": "MIXED",
                 "priority": "medium",
-                "title": "Review query mix on MIXED click-loss pages",
+                "title": (
+                    "Review AI traffic mix on MIXED click-loss pages"
+                    if scope == "generativeAi"
+                    else "Review query mix on MIXED click-loss pages"
+                ),
                 "impacted_pages": bucket_counts["MIXED"],
                 "click_delta": bucket_click_deltas["MIXED"],
-                "action": (
-                    "Clicks dipped without a large position drop, >=20% demand drop, or measured CTR decline — "
-                    "inspect query-level impression shifts in GSC before attributing losses to AI Overviews."
-                ),
+                "action": mixed_guidance,
             }
         )
 
@@ -852,8 +1242,14 @@ def classify_gsc_delta(
     top_n: int = 20,
     fetch_incidents: bool = False,
     extra_incidents: list[dict[str, Any]] | None = None,
+    scope: str = "overall",
+    ai_totals_before: Any = None,
+    ai_totals_after: Any = None,
+    site_totals_before: Any = None,
+    site_totals_after: Any = None,
 ) -> dict[str, Any]:
     """Classify GSC page comparison deltas into deterministic buckets with rollout timeline overlay."""
+    require(scope in ALLOWED_SCOPES, f"Unsupported scope {scope!r}; expected one of {ALLOWED_SCOPES}")
     require(isinstance(rows, list) and len(rows) > 0, "rows must be a non-empty list")
     require(
         isinstance(top_n, int) and not isinstance(top_n, bool) and top_n >= 1,
@@ -869,7 +1265,60 @@ def classify_gsc_delta(
     if c_start and c_end:
         require(c_start <= c_end, "compare_start must be <= compare_end")
 
-    classified = [classify_page_delta(row, idx) for idx, row in enumerate(rows)]
+    classified = [classify_page_delta(row, idx, scope=scope) for idx, row in enumerate(rows)]
+
+    ai_share_before_pct: float | None = None
+    ai_share_after_pct: float | None = None
+    ai_share_delta_pp: float | None = None
+    if scope == "generativeAi":
+        ai_before = (
+            _extract_totals_metrics(ai_totals_before, "ai_totals_before", ai_scope=True)
+            if ai_totals_before is not None
+            else None
+        )
+        site_before = (
+            _extract_totals_metrics(site_totals_before, "site_totals_before", ai_scope=False)
+            if site_totals_before is not None
+            else None
+        )
+        if ai_before is not None and site_before is not None:
+            ai_ib, ai_cb = ai_before
+            site_ib, site_cb = site_before
+            if ai_ib > site_ib:
+                raise ValueError(
+                    f"ai_totals_before impressions ({ai_ib}) exceed site_totals_before impressions ({site_ib})"
+                )
+            if ai_cb is not None and site_cb is not None and ai_cb > site_cb:
+                raise ValueError(
+                    f"ai_totals_before clicks ({ai_cb}) exceed site_totals_before clicks ({site_cb})"
+                )
+            ai_share_before_pct = round(100.0 * ai_ib / site_ib, 2) if site_ib > 0 else None
+
+        ai_after = (
+            _extract_totals_metrics(ai_totals_after, "ai_totals_after", ai_scope=True)
+            if ai_totals_after is not None
+            else None
+        )
+        site_after = (
+            _extract_totals_metrics(site_totals_after, "site_totals_after", ai_scope=False)
+            if site_totals_after is not None
+            else None
+        )
+        if ai_after is not None and site_after is not None:
+            ai_ia, ai_ca = ai_after
+            site_ia, site_ca = site_after
+            if ai_ia > site_ia:
+                raise ValueError(
+                    f"ai_totals_after impressions ({ai_ia}) exceed site_totals_after impressions ({site_ia})"
+                )
+            if ai_ca is not None and site_ca is not None and ai_ca > site_ca:
+                raise ValueError(
+                    f"ai_totals_after clicks ({ai_ca}) exceed site_totals_after clicks ({site_ca})"
+                )
+            ai_share_after_pct = round(100.0 * ai_ia / site_ia, 2) if site_ia > 0 else None
+
+        if ai_share_before_pct is not None and ai_share_after_pct is not None:
+            ai_share_delta_pp = round(ai_share_after_pct - ai_share_before_pct, 2)
 
     bucket_counts = {b: 0 for b in BUCKETS}
     bucket_click_deltas = {b: 0 for b in BUCKETS}
@@ -914,6 +1363,16 @@ def classify_gsc_delta(
         live_fetch_error=live_error,
     )
 
+    ai_window_unavailable = False
+    if scope == "generativeAi":
+        ai_avail_warnings, ai_window_unavailable = _evaluate_ai_availability_warnings(
+            baseline_start=b_start,
+            baseline_end=b_end,
+            compare_start=c_start,
+            compare_end=c_end,
+        )
+        warnings.extend(ai_avail_warnings)
+
     losing_pages = sorted(
         (p for p in classified if p["clicks_delta"] < 0),
         key=lambda p: (p["clicks_delta"], -p["clicks_before"], p["url"]),
@@ -924,30 +1383,46 @@ def classify_gsc_delta(
         bucket_click_deltas=bucket_click_deltas,
         warnings=warnings,
         active_or_upcoming=overlay["active_or_upcoming_updates"],
+        scope=scope,
+        ai_window_unavailable=ai_window_unavailable,
     )
 
-    return {
+    summary: dict[str, Any] = {
+        "total_pages": len(classified),
+        "total_clicks_before": total_cb,
+        "total_clicks_after": total_ca,
+        "total_clicks_delta": total_cd,
+        "total_clicks_delta_pct": _pct_delta(total_cb, total_ca),
+        "total_impressions_before": total_ib,
+        "total_impressions_after": total_ia,
+        "total_impressions_delta": total_id,
+        "total_impressions_delta_pct": _pct_delta(total_ib, total_ia),
+        "bucket_counts": bucket_counts,
+        "bucket_click_deltas": bucket_click_deltas,
+        "dominant_loss_driver": dominant_loss_driver,
+    }
+    report: dict[str, Any] = {
         "ok": True,
-        "summary": {
-            "total_pages": len(classified),
-            "total_clicks_before": total_cb,
-            "total_clicks_after": total_ca,
-            "total_clicks_delta": total_cd,
-            "total_clicks_delta_pct": _pct_delta(total_cb, total_ca),
-            "total_impressions_before": total_ib,
-            "total_impressions_after": total_ia,
-            "total_impressions_delta": total_id,
-            "total_impressions_delta_pct": _pct_delta(total_ib, total_ia),
-            "bucket_counts": bucket_counts,
-            "bucket_click_deltas": bucket_click_deltas,
-            "dominant_loss_driver": dominant_loss_driver,
-        },
+        "summary": summary,
         "timeline_overlay": overlay,
         "warnings": warnings,
         "top_losing_pages": losing_pages,
         "recommended_actions": recommended_actions,
         "pages": classified,
     }
+    if scope == "generativeAi":
+        summary["scope"] = "generativeAi"
+        summary["includes_brand_searches"] = True
+        summary["ai_share_before_pct"] = ai_share_before_pct
+        summary["ai_share_after_pct"] = ai_share_after_pct
+        summary["ai_share_delta_pp"] = ai_share_delta_pp
+        report["scope"] = "generativeAi"
+        report["includes_brand_searches"] = True
+        report["ai_scope_note"] = AI_SCOPE_NOTE
+        report["ai_share_before_pct"] = ai_share_before_pct
+        report["ai_share_after_pct"] = ai_share_after_pct
+        report["ai_share_delta_pp"] = ai_share_delta_pp
+    return report
 
 
 def _render_md(report: dict[str, Any]) -> str:
@@ -960,8 +1435,26 @@ def _render_md(report: dict[str, Any]) -> str:
         f"- Impressions: {s['total_impressions_before']} -> {s['total_impressions_after']} ({s['total_impressions_delta']:+d}, {_fmt_pct(s['total_impressions_delta_pct'])})",
         f"- Dominant loss driver: **{s['dominant_loss_driver']}**",
         f"- Timeline source: `{report['timeline_overlay']['source']}`",
-        "",
     ]
+    if report.get("scope") == "generativeAi":
+        before_s = (
+            f"{report['ai_share_before_pct']:.2f}%"
+            if report.get("ai_share_before_pct") is not None
+            else "n/a"
+        )
+        after_s = (
+            f"{report['ai_share_after_pct']:.2f}%"
+            if report.get("ai_share_after_pct") is not None
+            else "n/a"
+        )
+        delta_s = (
+            f"{report['ai_share_delta_pp']:+.2f} pp"
+            if report.get("ai_share_delta_pp") is not None
+            else "n/a"
+        )
+        lines.append("- Scope: `generativeAi` (includes branded searches; no position metric)")
+        lines.append(f"- AI share of site impressions: {before_s} -> {after_s} ({delta_s})")
+    lines.append("")
     if report["warnings"]:
         lines.append("## Warnings")
         lines.append("")
@@ -994,10 +1487,13 @@ def _render_md(report: dict[str, Any]) -> str:
             ]
         )
         for p in report["top_losing_pages"]:
+            if p["position_before"] is not None and p["position_after"] is not None:
+                pos_cell = f"{p['position_before']:.1f} -> {p['position_after']:.1f} ({p['position_delta']:+.1f})"
+            else:
+                pos_cell = "n/a (generativeAi)"
             lines.append(
                 f"| {md(p['url'])} | `{p['bucket']}` | {p['clicks_before']} | {p['clicks_after']} | "
-                f"{p['clicks_delta']:+d} | {_fmt_pct(p['impressions_delta_pct'])} | "
-                f"{p['position_before']:.1f} -> {p['position_after']:.1f} ({p['position_delta']:+.1f}) |"
+                f"{p['clicks_delta']:+d} | {_fmt_pct(p['impressions_delta_pct'])} | {pos_cell} |"
             )
     lines.append("")
 
@@ -1055,6 +1551,12 @@ def configure(parser) -> None:
         help="Max losing pages to include in top_losing_pages (default: 20)",
     )
     parser.add_argument(
+        "--scope",
+        choices=ALLOWED_SCOPES,
+        default="overall",
+        help="GSC traffic scope: overall (default) or generativeAi (no position metric)",
+    )
+    parser.add_argument(
         "--fetch-incidents",
         action="store_true",
         help="Optionally fetch live Google Search Status Dashboard incidents.json (offline by default)",
@@ -1063,7 +1565,8 @@ def configure(parser) -> None:
 
 
 def run(args) -> int:
-    rows, inferred = load_gsc_delta_file(args.input_path)
+    scope = getattr(args, "scope", "overall")
+    rows, inferred = load_gsc_delta_file(args.input_path, scope=scope)
     report = classify_gsc_delta(
         rows,
         baseline_start=args.baseline_start or inferred.get("baseline_start"),
@@ -1072,6 +1575,11 @@ def run(args) -> int:
         compare_end=args.compare_end or inferred.get("compare_end"),
         top_n=args.top,
         fetch_incidents=args.fetch_incidents,
+        scope=scope,
+        ai_totals_before=inferred.get("ai_totals_before"),
+        ai_totals_after=inferred.get("ai_totals_after"),
+        site_totals_before=inferred.get("site_totals_before"),
+        site_totals_after=inferred.get("site_totals_after"),
     )
     emit(
         args,

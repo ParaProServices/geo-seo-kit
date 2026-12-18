@@ -65,6 +65,46 @@ EFFORT_MULTIPLIER = {
     "high": 0.70,
 }
 
+ACTION_BUCKETS = ("OWN", "CLAIM", "EARN", "CORRECT")
+
+_CORRECT_CODES = frozenset(
+    {
+        "brand_fact_drift_source",
+        "wrong_claim",
+        "llms_txt_brand_steering",
+        "search_inject_hidden_prompt",
+        "freshness_future_date",
+        "schema_date_order_invalid",
+        "schema_date_modified_mismatch",
+        "md_word_parity_drift",
+        "md_heading_drift",
+        "canonical_mismatch",
+        "broken_sitemap_url",
+        "schema_jsonld_syntax_error",
+        "schema_duplicate_id",
+        "schema_dangling_id_ref",
+        "schema_id_cycle",
+        "schema_references_noindex_url",
+        "schema_dataset_creator_type",
+    }
+)
+_CLAIM_CODES = frozenset({"dmarc_weak_or_missing", "mentioned_without_link"})
+_EARN_CODES = frozenset({"zero_mention_buyer_prompt", "gsc_ai_blindspot"})
+
+
+def classify_action_bucket(source: str, code: str) -> str:
+    """Classify an action into OWN, CLAIM, EARN, or CORRECT."""
+    norm_code = str(code or "").strip().lower()
+    if norm_code in _CORRECT_CODES or "drift" in norm_code or "wrong_claim" in norm_code:
+        return "CORRECT"
+    if norm_code in _CLAIM_CODES or any(
+        tok in norm_code for tok in ("profile", "directory", "listing", "sameas", "entity_consistency")
+    ):
+        return "CLAIM"
+    if norm_code in _EARN_CODES or source == "gsc_ai_join":
+        return "EARN"
+    return "OWN"
+
 
 def _effort_mult(effort: str) -> float:
     return EFFORT_MULTIPLIER.get(effort, 1.0)
@@ -119,7 +159,7 @@ def prioritize_findings(
     top_n: int = 3,
 ) -> dict[str, Any]:
     """Combine audit findings, link-graph orphans, GSC blindspots, and brand drift into a Top-N action queue."""
-    require(isinstance(top_n, int) and 1 <= top_n <= 50, "top_n must be between 1 and 50")
+    require(type(top_n) is int and 1 <= top_n <= 50, "top_n must be between 1 and 50")
 
     candidates_by_key: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -140,6 +180,7 @@ def prioritize_findings(
         candidate = {
             "source": source,
             "code": code,
+            "bucket": classify_action_bucket(source, code),
             "target": target,
             "impact_score": clamped_impact,
             "effort": effort,
@@ -291,11 +332,27 @@ def prioritize_findings(
         for row in brand_audit.get("prompt_consensus") or []:
             if not isinstance(row, dict):
                 continue
-            mention_pct = float(row.get("mention_rate_pct") or 0.0)
-            link_pct = float(row.get("link_rate_pct") or 0.0)
+            raw_mention = row.get("mention_rate_pct")
+            raw_link = row.get("link_rate_pct")
+            mention_pct: float | None = None
+            if isinstance(raw_mention, (int, float)) and not isinstance(raw_mention, bool):
+                try:
+                    m_val = float(raw_mention)
+                except OverflowError:
+                    m_val = float("nan")
+                if math.isfinite(m_val):
+                    mention_pct = m_val
+            link_pct: float | None = None
+            if isinstance(raw_link, (int, float)) and not isinstance(raw_link, bool):
+                try:
+                    l_val = float(raw_link)
+                except OverflowError:
+                    l_val = float("nan")
+                if math.isfinite(l_val):
+                    link_pct = l_val
             prompt = str(row.get("prompt") or "").strip()
             engine = str(row.get("engine") or "unknown").strip()
-            if not prompt:
+            if not prompt or mention_pct is None:
                 continue
             if mention_pct == 0.0:
                 _add(
@@ -329,11 +386,17 @@ def prioritize_findings(
         for idx, item in enumerate(candidates[:top_n])
     ]
 
+    by_bucket = {b: 0 for b in ACTION_BUCKETS}
+    for item in candidates:
+        b = item.get("bucket", "OWN")
+        by_bucket[b] = by_bucket.get(b, 0) + 1
+
     return {
         "ok": True,
         "top_n": top_n,
         "total_candidates": len(candidates),
         "deferred_count": max(0, len(candidates) - len(ranked)),
+        "by_bucket": by_bucket,
         "top_actions": ranked,
     }
 
@@ -352,13 +415,13 @@ def _render_md(report: dict[str, Any]) -> str:
 
     lines.extend(
         [
-            "| Rank | Priority | Impact | Effort | Source | Code | Target | Why It Matters | Next Action |",
-            "| ---: | ---: | ---: | --- | --- | --- | --- | --- | --- |",
+            "| Rank | Bucket | Priority | Impact | Effort | Source | Code | Target | Why It Matters | Next Action |",
+            "| ---: | --- | ---: | ---: | --- | --- | --- | --- | --- | --- |",
         ]
     )
     for item in report["top_actions"]:
         lines.append(
-            f"| #{item['rank']} | {item['priority_score']} | {item['impact_score']} | {md(item['effort'])} | "
+            f"| #{item['rank']} | {md(item.get('bucket', 'OWN'))} | {item['priority_score']} | {item['impact_score']} | {md(item['effort'])} | "
             f"{md(item['source'])} | {md(item['code'])} | {md(item['target'])} | "
             f"{md(item['why_it_matters'])} | {md(item['recommended_action'])} |"
         )
@@ -369,6 +432,7 @@ def _render_csv(report: dict[str, Any]) -> str:
     buf = io.StringIO(newline="")
     fields = [
         "rank",
+        "bucket",
         "priority_score",
         "impact_score",
         "effort",

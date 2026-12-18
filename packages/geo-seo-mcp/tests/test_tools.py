@@ -33,7 +33,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 22)
+        self.assertEqual(len(tools), 24)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -710,7 +710,7 @@ class Offline(unittest.TestCase):
         )
         self.assertEqual(len(dup_prio["top_actions"]), 1)
         self.assertEqual(dup_prio["top_actions"][0]["why_it_matters"], "crit")
-        self.assertGreaterEqual(dup_prio["top_actions"][0]["impact_score"], 95.0)
+        self.assertEqual(dup_prio["top_actions"][0]["impact_score"], 90.0)
         # 6c. decimal price equivalence ($9.5 == $9.50)
         price_res = call(
             "aeo_score_brand_audit",
@@ -862,8 +862,12 @@ class Offline(unittest.TestCase):
             },
         )
         self.assertTrue(huge_join["ok"])
-        huge_prio = call("aeo_prioritize_findings", {"orphan_urls": ["/a"], "top_n": 10**400})
-        self.assertTrue(huge_prio["ok"])
+        with self.assertRaises(ValueError):
+            call("aeo_prioritize_findings", {"orphan_urls": ["/a"], "top_n": 10**400})
+        with self.assertRaises(ValueError):
+            call("aeo_prioritize_findings", {"orphan_urls": ["/a"], "top_n": 51})
+        with self.assertRaises(ValueError):
+            call("aeo_prioritize_findings", {"orphan_urls": ["/a"], "top_n": True})
         with self.assertRaises(ValueError):
             call("aeo_mine_gsc_queries", {"rows": [{"query": "a"}], "custom_regex": "a{4294967296}"})
         # 7h. mention lift with link drop keeps VERIFIED_LIFT precedence

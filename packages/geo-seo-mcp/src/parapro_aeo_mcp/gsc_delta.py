@@ -11,6 +11,13 @@ POSITION_DROP_THRESHOLD = 1.5
 _POSITION_DROP_THRESHOLD_DEC = Decimal("1.5")
 DEMAND_DROP_RATIO = -0.20
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
+VALID_SCOPES = ("overall", "generativeAi")
+AI_DATA_START = "2026-05-18"
+_AI_DATA_START_DATE = date(2026, 5, 18)
+_MAX_SAFE_INT = 1_000_000_000_000_000
+_MAX_SAFE_POSITION = 10_000.0
+_FORBIDDEN_AI_POSITION_KEYS = frozenset({"position", "position_before", "position_after"})
+_DIMENSION_KEYS = frozenset({"page", "url", "query"})
 REQUIRED_ROW_METRICS = (
     "clicks_before",
     "clicks_after",
@@ -18,6 +25,12 @@ REQUIRED_ROW_METRICS = (
     "impressions_after",
     "position_before",
     "position_after",
+)
+REQUIRED_AI_ROW_METRICS = (
+    "clicks_before",
+    "clicks_after",
+    "impressions_before",
+    "impressions_after",
 )
 GOOGLE_STATUS_INCIDENTS_URL = "https://status.search.google.com/incidents.json"
 
@@ -108,10 +121,14 @@ def _parse_int(val, label):
     if isinstance(val, int):
         if val < 0:
             raise ValueError(f"{label} must be >= 0")
+        if val > _MAX_SAFE_INT:
+            raise ValueError(f"{label} exceeds maximum safe integer ({_MAX_SAFE_INT})")
         return val
     if isinstance(val, float):
         if not math.isfinite(val) or val < 0.0 or not val.is_integer():
             raise ValueError(f"{label} must be a finite non-negative integer, got {val!r}")
+        if val > _MAX_SAFE_INT:
+            raise ValueError(f"{label} exceeds maximum safe integer ({_MAX_SAFE_INT})")
         return int(val)
     if not isinstance(val, str):
         raise ValueError(f"Invalid integer for {label}")
@@ -122,9 +139,11 @@ def _parse_int(val, label):
         raise ValueError(f"{label} must be >= 0")
     try:
         dec = Decimal(cleaned)
-    except InvalidOperation as exc:
+    except (InvalidOperation, OverflowError) as exc:
         raise ValueError(f"Invalid integer for {label}") from exc
-    if not dec.is_finite() or dec < 0 or dec != dec.to_integral_value():
+    if not dec.is_finite() or dec < 0 or dec > _MAX_SAFE_INT:
+        raise ValueError(f"{label} must be a finite non-negative integer <= {_MAX_SAFE_INT}")
+    if dec != dec.to_integral_value():
         raise ValueError(f"{label} must be a finite non-negative integer")
     return int(dec)
 
@@ -135,9 +154,12 @@ def _parse_float(val, label):
     if isinstance(val, bool):
         raise ValueError(f"Invalid boolean for {label}")
     if isinstance(val, (int, float)):
-        fval = float(val)
-        if not math.isfinite(fval) or fval < 0.0:
-            raise ValueError(f"{label} must be a finite non-negative number")
+        try:
+            fval = float(val)
+        except OverflowError as exc:
+            raise ValueError(f"{label} number overflow") from exc
+        if not math.isfinite(fval) or fval < 0.0 or fval > _MAX_SAFE_POSITION:
+            raise ValueError(f"{label} must be a finite number between 0 and {_MAX_SAFE_POSITION}")
         return fval
     if not isinstance(val, str):
         raise ValueError(f"Invalid number for {label}")
@@ -146,10 +168,10 @@ def _parse_float(val, label):
         raise ValueError(f"Missing required number for {label}")
     try:
         fval = float(text)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise ValueError(f"Invalid number for {label}") from exc
-    if not math.isfinite(fval) or fval < 0.0:
-        raise ValueError(f"{label} must be a finite non-negative number")
+    if not math.isfinite(fval) or fval < 0.0 or fval > _MAX_SAFE_POSITION:
+        raise ValueError(f"{label} must be a finite number between 0 and {_MAX_SAFE_POSITION}")
     return fval
 
 
@@ -230,7 +252,7 @@ def _select_before_after_cols(fieldnames, metric, optional=False):
     return c2, c1, inferred
 
 
-def _parse_csv(text):
+def _parse_csv(text, scope="overall"):
     raw_reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
     try:
         header = next(raw_reader)
@@ -251,9 +273,24 @@ def _parse_csv(text):
 
     c_before, c_after, win_c = _select_before_after_cols(fieldnames, "clicks")
     i_before, i_after, win_i = _select_before_after_cols(fieldnames, "impressions")
-    p_before, p_after, win_p = _select_before_after_cols(fieldnames, "position")
-    if not (c_before and c_after and i_before and i_after and p_before and p_after):
-        raise ValueError("CSV missing before/after Clicks, Impressions, or Position columns")
+    if scope == "generativeAi":
+        pos_cols = [
+            name
+            for name in fieldnames
+            if name and re.search(r"\bposition(?:_before|_after)?\b", name, re.I)
+        ]
+        if pos_cols:
+            raise ValueError(
+                f"position_leak: generativeAi CSV must not contain position columns: {pos_cols}"
+            )
+        p_before = p_after = None
+        win_p = {}
+        if not (c_before and c_after and i_before and i_after):
+            raise ValueError("CSV missing before/after Clicks or Impressions columns")
+    else:
+        p_before, p_after, win_p = _select_before_after_cols(fieldnames, "position")
+        if not (c_before and c_after and i_before and i_after and p_before and p_after):
+            raise ValueError("CSV missing before/after Clicks, Impressions, or Position columns")
 
     col_idx = {name: idx for idx, name in enumerate(fieldnames)}
     expected_len = len(fieldnames)
@@ -273,17 +310,21 @@ def _parse_csv(text):
         url = raw_cells[col_idx[url_col]].strip()
         if not url:
             raise ValueError(f"CSV row {line_no} missing url")
-        rows.append(
-            {
-                "url": url,
-                "clicks_before": _parse_int(raw_cells[col_idx[c_before]], f"row {line_no} clicks_before"),
-                "clicks_after": _parse_int(raw_cells[col_idx[c_after]], f"row {line_no} clicks_after"),
-                "impressions_before": _parse_int(raw_cells[col_idx[i_before]], f"row {line_no} impressions_before"),
-                "impressions_after": _parse_int(raw_cells[col_idx[i_after]], f"row {line_no} impressions_after"),
-                "position_before": _parse_float(raw_cells[col_idx[p_before]], f"row {line_no} position_before"),
-                "position_after": _parse_float(raw_cells[col_idx[p_after]], f"row {line_no} position_after"),
-            }
-        )
+        entry = {
+            "url": url,
+            "clicks_before": _parse_int(raw_cells[col_idx[c_before]], f"row {line_no} clicks_before"),
+            "clicks_after": _parse_int(raw_cells[col_idx[c_after]], f"row {line_no} clicks_after"),
+            "impressions_before": _parse_int(raw_cells[col_idx[i_before]], f"row {line_no} impressions_before"),
+            "impressions_after": _parse_int(raw_cells[col_idx[i_after]], f"row {line_no} impressions_after"),
+        }
+        if scope != "generativeAi":
+            entry["position_before"] = _parse_float(
+                raw_cells[col_idx[p_before]], f"row {line_no} position_before"
+            )
+            entry["position_after"] = _parse_float(
+                raw_cells[col_idx[p_after]], f"row {line_no} position_after"
+            )
+        rows.append(entry)
     if not rows:
         raise ValueError("CSV contains no data rows")
     return rows, inferred
@@ -431,28 +472,145 @@ def _find_clean_baseline_end(candidate, intervals):
     return current
 
 
-def _classify_row(item, idx):
+def _find_position_leak_key(obj):
+    if not isinstance(obj, dict):
+        return None
+    for key in obj:
+        if isinstance(key, str) and key.strip().casefold() in _FORBIDDEN_AI_POSITION_KEYS:
+            return key
+    return None
+
+
+def _check_dimensionless_obj(obj, label):
+    if "keys" in obj and obj["keys"] is not None:
+        raw_keys = obj["keys"]
+        if not isinstance(raw_keys, list) or len(raw_keys) > 0:
+            raise ValueError(f"{label} must be dimensionless property totals (non-empty keys disallowed)")
+    for key in obj:
+        if isinstance(key, str) and key.strip().casefold() in _DIMENSION_KEYS:
+            raise ValueError(f"{label} must be dimensionless property totals (dimension key {key!r} disallowed)")
+
+
+def _parse_totals_obj(val, label, *, reject_position=False):
+    if val is None:
+        return None
+    if not isinstance(val, dict):
+        raise ValueError(f"{label} must be an object")
+    if val.get("ok") is False or (val.get("error") is not None and val.get("error") is not False and str(val.get("error")).strip()):
+        raise ValueError(f"{label} contains an upstream GSC error")
+    if reject_position:
+        leak_key = _find_position_leak_key(val)
+        if leak_key is not None:
+            raise ValueError(
+                f"position_leak: {label} must not contain '{leak_key}' for scope=generativeAi"
+            )
+    _check_dimensionless_obj(val, label)
+
+    if "rows" in val:
+        rows = val["rows"]
+        if not isinstance(rows, list):
+            raise ValueError(f"{label}.rows must be a list")
+        if len(rows) == 0:
+            return {"clicks": 0, "impressions": 0}
+        if len(rows) > 1:
+            raise ValueError(
+                f"{label} must be dimensionless (at most 1 property-level row), got {len(rows)} rows"
+            )
+        row = rows[0]
+        if not isinstance(row, dict):
+            raise ValueError(f"{label}.rows[0] must be an object")
+        if reject_position:
+            leak_key = _find_position_leak_key(row)
+            if leak_key is not None:
+                raise ValueError(
+                    f"position_leak: {label}.rows[0] must not contain '{leak_key}' for scope=generativeAi"
+                )
+        _check_dimensionless_obj(row, f"{label}.rows[0]")
+        has_clicks = "clicks" in row and row["clicks"] is not None
+        has_impr = "impressions" in row and row["impressions"] is not None
+        if not has_clicks and not has_impr:
+            raise ValueError(f"{label}.rows[0] must include clicks and/or impressions")
+        clicks = _parse_int(row["clicks"], f"{label}.rows[0].clicks") if has_clicks else None
+        impr = _parse_int(row["impressions"], f"{label}.rows[0].impressions") if has_impr else None
+        return {"clicks": clicks, "impressions": impr}
+
+    has_clicks = "clicks" in val and val["clicks"] is not None
+    has_impr = "impressions" in val and val["impressions"] is not None
+    if not has_clicks and not has_impr:
+        raise ValueError(f"{label} must include clicks and/or impressions")
+    clicks = _parse_int(val["clicks"], f"{label}.clicks") if has_clicks else None
+    impr = _parse_int(val["impressions"], f"{label}.impressions") if has_impr else None
+    return {"clicks": clicks, "impressions": impr}
+
+
+def _safe_share_pct(numerator, denominator):
+    if numerator is None or denominator is None or denominator <= 0:
+        return None
+    try:
+        val = 100.0 * numerator / denominator
+    except OverflowError as exc:
+        raise ValueError("Metric value out of range for share calculation") from exc
+    if not math.isfinite(val):
+        raise ValueError("Non-finite share percentage")
+    return round(val, 2)
+
+
+def _classify_ai_window_availability(win_start, win_end):
+    if win_start is None and win_end is None:
+        return "unknown"
+    if win_end is not None and win_end < _AI_DATA_START_DATE:
+        return "unavailable"
+    if win_start is not None and win_start < _AI_DATA_START_DATE:
+        return "straddling"
+    return "available"
+
+
+def _classify_row(item, idx, scope="overall"):
     if not isinstance(item, dict):
         raise ValueError(f"rows[{idx}] must be an object")
     url = str(item.get("url") or "").strip()
     if not url:
         raise ValueError(f"rows[{idx}] missing url")
-    for key in REQUIRED_ROW_METRICS:
-        if key not in item or item[key] is None:
-            raise ValueError(f"rows[{idx}] missing required field {key}")
+
+    if scope == "generativeAi":
+        leak_key = _find_position_leak_key(item)
+        if leak_key is not None:
+            raise ValueError(
+                f"position_leak: rows[{idx}] contains '{leak_key}', "
+                "which is invalid for scope=generativeAi"
+            )
+        for key in REQUIRED_AI_ROW_METRICS:
+            if key not in item or item[key] is None:
+                raise ValueError(f"rows[{idx}] missing required field {key}")
+    else:
+        for key in REQUIRED_ROW_METRICS:
+            if key not in item or item[key] is None:
+                raise ValueError(f"rows[{idx}] missing required field {key}")
+
     cb = _parse_int(item["clicks_before"], f"rows[{idx}].clicks_before")
     ca = _parse_int(item["clicks_after"], f"rows[{idx}].clicks_after")
     ib = _parse_int(item["impressions_before"], f"rows[{idx}].impressions_before")
     ia = _parse_int(item["impressions_after"], f"rows[{idx}].impressions_after")
-    pb = _parse_float(item["position_before"], f"rows[{idx}].position_before")
-    pa = _parse_float(item["position_after"], f"rows[{idx}].position_after")
+
+    if scope == "generativeAi":
+        pb = None
+        pa = None
+        pos_delta_dec = None
+        position_delta = None
+        has_both_pos = False
+        pos_worsened = False
+    else:
+        pb = _parse_float(item["position_before"], f"rows[{idx}].position_before")
+        pa = _parse_float(item["position_after"], f"rows[{idx}].position_after")
+        pos_delta_dec = Decimal(str(pa)) - Decimal(str(pb))
+        position_delta = round(float(pos_delta_dec), 2)
+        has_both_pos = pb > 0.0 and pa > 0.0
+        pos_worsened = has_both_pos and pos_delta_dec >= _POSITION_DROP_THRESHOLD_DEC
 
     clicks_delta = ca - cb
     clicks_delta_pct = _pct_delta(cb, ca)
     impressions_delta = ia - ib
     impressions_delta_pct = _pct_delta(ib, ia)
-    pos_delta_dec = Decimal(str(pa)) - Decimal(str(pb))
-    position_delta = round(float(pos_delta_dec), 2)
     ctr_before_pct = round(100.0 * cb / ib, 2) if ib > 0 else None
     ctr_after_pct = round(100.0 * ca / ia, 2) if ia > 0 else None
     ctr_delta_pp = (
@@ -461,9 +619,6 @@ def _classify_row(item, idx):
         else None
     )
     ctr_declined = ib > 0 and ia > 0 and (ca * ib < cb * ia)
-
-    has_both_pos = pb > 0.0 and pa > 0.0
-    pos_worsened = has_both_pos and pos_delta_dec >= _POSITION_DROP_THRESHOLD_DEC
     demand_dropped = ib > 0 and (impressions_delta * 5 <= -ib)
 
     if clicks_delta > 0:
@@ -481,18 +636,31 @@ def _classify_row(item, idx):
             )
         elif demand_dropped:
             bucket = "DEMAND"
-            reason = (
-                f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
-                f"({pb:.1f} -> {pa:.1f}), and impressions fell {_fmt_pct(impressions_delta_pct)} (<= -20%)."
-            )
+            if scope == "generativeAi":
+                reason = (
+                    f"AI search clicks dropped {clicks_delta} ({_fmt_pct(clicks_delta_pct)}) "
+                    f"and impressions fell {_fmt_pct(impressions_delta_pct)} (<= -20%)."
+                )
+            else:
+                reason = (
+                    f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
+                    f"({pb:.1f} -> {pa:.1f}), and impressions fell {_fmt_pct(impressions_delta_pct)} (<= -20%)."
+                )
         elif ctr_declined:
             bucket = "CTR_AIO"
-            reason = (
-                f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
-                f"({pb:.1f} -> {pa:.1f}), impressions stayed > -20% ({_fmt_pct(impressions_delta_pct)}), "
-                f"and CTR declined ({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%) — "
-                "classic AI Overview / SERP feature click capture."
-            )
+            if scope == "generativeAi":
+                reason = (
+                    f"AI search clicks dropped {clicks_delta} while impressions stayed > -20% "
+                    f"({_fmt_pct(impressions_delta_pct)}) and CTR declined "
+                    f"({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%)."
+                )
+            else:
+                reason = (
+                    f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
+                    f"({pb:.1f} -> {pa:.1f}), impressions stayed > -20% ({_fmt_pct(impressions_delta_pct)}), "
+                    f"and CTR declined ({ctr_before_pct:.2f}% -> {ctr_after_pct:.2f}%) — "
+                    "classic AI Overview / SERP feature click capture."
+                )
         else:
             bucket = "MIXED"
             ctr_note = (
@@ -500,11 +668,17 @@ def _classify_row(item, idx):
                 if ctr_before_pct is not None and ctr_after_pct is not None
                 else "measured CTR was unavailable for comparison"
             )
-            reason = (
-                f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
-                f"({pb:.1f} -> {pa:.1f}), impressions shifted {_fmt_pct(impressions_delta_pct)}, and {ctr_note} — "
-                "review query mix and modest demand shifts rather than assuming CTR/AI Overview capture."
-            )
+            if scope == "generativeAi":
+                reason = (
+                    f"AI search clicks dropped {clicks_delta} while impressions shifted "
+                    f"{_fmt_pct(impressions_delta_pct)} and {ctr_note}."
+                )
+            else:
+                reason = (
+                    f"Clicks dropped {clicks_delta} while position held within {POSITION_DROP_THRESHOLD} spots "
+                    f"({pb:.1f} -> {pa:.1f}), impressions shifted {_fmt_pct(impressions_delta_pct)}, and {ctr_note} — "
+                    "review query mix and modest demand shifts rather than assuming CTR/AI Overview capture."
+                )
     else:
         new_visibility = ib == 0 and ia > 0
         large_imp_shift = ib > 0 and abs(impressions_delta) * 5 >= ib
@@ -517,13 +691,23 @@ def _classify_row(item, idx):
             )
         elif large_imp_shift or large_pos_shift:
             bucket = "MIXED"
-            reason = (
-                f"Clicks flat (0) while impressions ({_fmt_pct(impressions_delta_pct)}) "
-                f"or position ({position_delta:+.2f}) shifted materially."
-            )
+            if scope == "generativeAi":
+                reason = (
+                    f"AI search clicks flat (0) while impressions ({_fmt_pct(impressions_delta_pct)}) "
+                    "shifted materially."
+                )
+            else:
+                reason = (
+                    f"Clicks flat (0) while impressions ({_fmt_pct(impressions_delta_pct)}) "
+                    f"or position ({position_delta:+.2f}) shifted materially."
+                )
         else:
             bucket = "FLAT"
-            reason = "Clicks, impressions, and average position remained stable."
+            reason = (
+                "AI search clicks and impressions remained stable."
+                if scope == "generativeAi"
+                else "Clicks, impressions, and average position remained stable."
+            )
 
     return {
         "url": url,
@@ -539,8 +723,8 @@ def _classify_row(item, idx):
         "ctr_before_pct": ctr_before_pct,
         "ctr_after_pct": ctr_after_pct,
         "ctr_delta_pp": ctr_delta_pp,
-        "position_before": round(pb, 2),
-        "position_after": round(pa, 2),
+        "position_before": round(pb, 2) if pb is not None else None,
+        "position_after": round(pa, 2) if pa is not None else None,
         "position_delta": position_delta,
         "reason": reason,
     }
@@ -555,17 +739,50 @@ def classify_gsc_delta(
     compare_end=None,
     top_n=20,
     incidents=None,
+    scope="overall",
+    ai_totals_before=None,
+    ai_totals_after=None,
+    site_totals_before=None,
+    site_totals_after=None,
 ):
     """Classify GSC Compare Pages click deltas offline with Google Search Status Dashboard overlay."""
+    if not isinstance(scope, str) or scope not in VALID_SCOPES:
+        raise ValueError(f"scope must be one of {VALID_SCOPES}")
     if rows is None and csv_text is None:
         raise ValueError("Provide either rows or csv_text")
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
         raise ValueError("top_n must be a positive integer")
 
+    ai_tb = _parse_totals_obj(ai_totals_before, "ai_totals_before", reject_position=True)
+    ai_ta = _parse_totals_obj(ai_totals_after, "ai_totals_after", reject_position=True)
+    site_tb = _parse_totals_obj(site_totals_before, "site_totals_before", reject_position=False)
+    site_ta = _parse_totals_obj(site_totals_after, "site_totals_after", reject_position=False)
+
+    for period, ai_t, site_t in (("before", ai_tb, site_tb), ("after", ai_ta, site_ta)):
+        if ai_t is not None and site_t is not None:
+            if (
+                ai_t["impressions"] is not None
+                and site_t["impressions"] is not None
+                and ai_t["impressions"] > site_t["impressions"]
+            ):
+                raise ValueError(
+                    f"ai_totals_{period}.impressions ({ai_t['impressions']}) exceeds "
+                    f"site_totals_{period}.impressions ({site_t['impressions']})"
+                )
+            if (
+                ai_t["clicks"] is not None
+                and site_t["clicks"] is not None
+                and ai_t["clicks"] > site_t["clicks"]
+            ):
+                raise ValueError(
+                    f"ai_totals_{period}.clicks ({ai_t['clicks']}) exceeds "
+                    f"site_totals_{period}.clicks ({site_t['clicks']})"
+                )
+
     inferred = {}
     input_rows = []
     if csv_text is not None:
-        parsed_rows, inferred = _parse_csv(csv_text)
+        parsed_rows, inferred = _parse_csv(csv_text, scope=scope)
         input_rows.extend(parsed_rows)
     if rows is not None:
         input_rows.extend(rows)
@@ -581,7 +798,7 @@ def classify_gsc_delta(
     if c_start and c_end and c_start > c_end:
         raise ValueError("compare_start must be <= compare_end")
 
-    classified = [_classify_row(r, i) for i, r in enumerate(input_rows)]
+    classified = [_classify_row(r, i, scope=scope) for i, r in enumerate(input_rows)]
 
     bucket_counts = {b: 0 for b in BUCKETS}
     bucket_click_deltas = {b: 0 for b in BUCKETS}
@@ -667,113 +884,203 @@ def classify_gsc_delta(
         if _window_overlaps_update(c_start, c_end, u_start, u_end):
             overlapping_compare.append(upd)
 
+    ai_unavailable_windows = []
+    ai_straddling_windows = []
+    if scope == "generativeAi":
+        b_avail = _classify_ai_window_availability(b_start, b_end)
+        c_avail = _classify_ai_window_availability(c_start, c_end)
+        if b_avail == "unavailable":
+            ai_unavailable_windows.append("baseline")
+        elif b_avail == "straddling":
+            ai_straddling_windows.append("baseline")
+        if c_avail == "unavailable":
+            ai_unavailable_windows.append("compare")
+        elif c_avail == "straddling":
+            ai_straddling_windows.append("compare")
+
+        if ai_unavailable_windows:
+            win_list = ", ".join(ai_unavailable_windows)
+            warnings.append(
+                {
+                    "code": "ai_window_before_data_availability",
+                    "severity": "warning",
+                    "ai_data_start": AI_DATA_START,
+                    "affected_windows": list(ai_unavailable_windows),
+                    "message": (
+                        f"The {win_list} window(s) fall entirely before GSC generativeAi data availability "
+                        f"({AI_DATA_START}); ordinary change recommendations are suppressed."
+                    ),
+                }
+            )
+        elif ai_straddling_windows:
+            win_list = ", ".join(ai_straddling_windows)
+            warnings.append(
+                {
+                    "code": "ai_data_before_start",
+                    "severity": "warning",
+                    "ai_data_start": AI_DATA_START,
+                    "affected_windows": list(ai_straddling_windows),
+                    "message": (
+                        f"The {win_list} window(s) straddle GSC generativeAi data availability "
+                        f"({AI_DATA_START}); baseline/compare totals may be partial."
+                    ),
+                }
+            )
+
     actions = []
     overlap_warnings = [w for w in warnings if w["code"] == "baseline_overlaps_update_window"]
-    if overlap_warnings:
-        earliest = min(overlap_warnings, key=lambda w: w["recommended_baseline_end"])
+    if ai_unavailable_windows:
+        win_list = ", ".join(ai_unavailable_windows)
         actions.append(
             {
-                "bucket": "BASELINE_HYGIENE",
+                "bucket": "AI_DATA_AVAILABILITY",
                 "priority": "high",
-                "title": "Re-export clean pre-update baseline",
+                "title": "Re-export generativeAi windows on or after 2026-05-18",
                 "impacted_pages": len(classified),
                 "click_delta": total_cd,
                 "action": (
-                    f"Your baseline overlaps {earliest['update_name']} ({earliest['update_start_date']}). "
-                    f"Re-export GSC Compare with baseline ending on or before {earliest['recommended_baseline_end']} "
-                    "before making structural content changes."
+                    f"The {win_list} window(s) end before GSC generativeAi availability ({AI_DATA_START}). "
+                    f"Re-export both baseline and compare windows starting on or after {AI_DATA_START} "
+                    "before acting on AI search delta recommendations."
                 ),
             }
         )
+    else:
+        if overlap_warnings:
+            earliest = min(overlap_warnings, key=lambda w: w["recommended_baseline_end"])
+            actions.append(
+                {
+                    "bucket": "BASELINE_HYGIENE",
+                    "priority": "high",
+                    "title": "Re-export clean pre-update baseline",
+                    "impacted_pages": len(classified),
+                    "click_delta": total_cd,
+                    "action": (
+                        f"Your baseline overlaps {earliest['update_name']} ({earliest['update_start_date']}). "
+                        f"Re-export GSC Compare with baseline ending on or before {earliest['recommended_baseline_end']} "
+                        "before making structural content changes."
+                    ),
+                }
+            )
 
-    playbooks = {
-        "POSITION": (
-            "Audit core-update ranking drops on top POSITION losers",
-            "Inspect top POSITION-bucket pages for intent mismatch, thin SSR copy, internal-link starvation, "
-            "and QRG Section 9.4 freshness/lastmod integrity; avoid panic edits until rolling updates finish.",
-        ),
-        "CTR_AIO": (
-            "Defend against AI Overview / SERP click capture on CTR_AIO pages",
-            "Rankings held steady while CTR fell — strengthen above-the-fold BLUF answer capsules, original data "
-            "tables, clear entity Schema.org markup, and track AI citation share alongside GSC clicks.",
-        ),
-        "DEMAND": (
-            "Verify query seasonality before rewriting DEMAND-drop pages",
-            "Positions held steady while impressions fell >=20% — confirm market/seasonal demand shifts in GSC "
-            "Queries before altering high-ranking copy, and expand into adjacent rising queries.",
-        ),
-    }
-    loss_buckets = [
-        ("POSITION", bucket_counts["POSITION"], bucket_click_deltas["POSITION"]),
-        ("CTR_AIO", bucket_counts["CTR_AIO"], bucket_click_deltas["CTR_AIO"]),
-        ("DEMAND", bucket_counts["DEMAND"], bucket_click_deltas["DEMAND"]),
-    ]
-    loss_buckets.sort(key=lambda item: (item[2], -item[1], item[0]))
-    for bname, count, cdelta in loss_buckets:
-        if count <= 0 or len(actions) >= 3:
-            continue
-        title, guidance = playbooks[bname]
-        actions.append(
-            {
-                "bucket": bname,
-                "priority": "high" if abs(cdelta) >= 100 or bname in ("POSITION", "CTR_AIO") else "medium",
-                "title": title,
-                "impacted_pages": count,
-                "click_delta": cdelta,
-                "action": guidance,
-            }
-        )
-
-    if len(actions) < 3 and bucket_counts["MIXED"] > 0 and bucket_click_deltas["MIXED"] < 0:
-        actions.append(
-            {
-                "bucket": "MIXED",
-                "priority": "medium",
-                "title": "Review query mix on MIXED click-loss pages",
-                "impacted_pages": bucket_counts["MIXED"],
-                "click_delta": bucket_click_deltas["MIXED"],
-                "action": (
-                    "Clicks dipped without a large position drop, >=20% demand drop, or measured CTR decline — "
-                    "inspect query-level impression shifts in GSC before attributing losses to AI Overviews."
+        if scope == "generativeAi":
+            playbooks = {
+                "POSITION": (
+                    "Audit ranking drops on top POSITION losers",
+                    "Inspect top POSITION-bucket pages.",
+                ),
+                "CTR_AIO": (
+                    "Defend AI search CTR on CTR_AIO pages",
+                    "AI search clicks and CTR declined while AI impressions held within -20% "
+                    "(scope=generativeAi reports clicks, impressions, and CTR only, without average position) — "
+                    "strengthen above-the-fold BLUF answer capsules, original data tables, clear entity Schema.org "
+                    "markup, and track AI citation share alongside GSC clicks.",
+                ),
+                "DEMAND": (
+                    "Verify AI search impression demand before rewriting DEMAND-drop pages",
+                    "AI search impressions fell >=20% alongside clicks (scope=generativeAi reports no average "
+                    "position) — confirm seasonal or query-mix demand shifts in AI search before altering copy, "
+                    "and expand into adjacent rising queries.",
                 ),
             }
-        )
-
-    if len(actions) < 3 and bucket_counts["GAIN"] > 0:
-        actions.append(
-            {
-                "bucket": "GAIN",
-                "priority": "low",
-                "title": "Reinforce winning GAIN templates",
-                "impacted_pages": bucket_counts["GAIN"],
-                "click_delta": bucket_click_deltas["GAIN"],
-                "action": (
-                    "Document structure, schema, and internal-link patterns on GAIN pages and replicate "
-                    "them on lagging sibling URLs."
+            mixed_action = (
+                "AI search clicks dipped without a >=20% impression drop or measured CTR decline "
+                "(scope=generativeAi reports clicks, impressions, and CTR only) — inspect AI query-level "
+                "impression shifts before making structural rewrites."
+            )
+        else:
+            playbooks = {
+                "POSITION": (
+                    "Audit core-update ranking drops on top POSITION losers",
+                    "Inspect top POSITION-bucket pages for intent mismatch, thin SSR copy, internal-link starvation, "
+                    "and QRG Section 9.4 freshness/lastmod integrity; avoid panic edits until rolling updates finish.",
+                ),
+                "CTR_AIO": (
+                    "Defend against AI Overview / SERP click capture on CTR_AIO pages",
+                    "Rankings held steady while CTR fell — strengthen above-the-fold BLUF answer capsules, original data "
+                    "tables, clear entity Schema.org markup, and track AI citation share alongside GSC clicks.",
+                ),
+                "DEMAND": (
+                    "Verify query seasonality before rewriting DEMAND-drop pages",
+                    "Positions held steady while impressions fell >=20% — confirm market/seasonal demand shifts in GSC "
+                    "Queries before altering high-ranking copy, and expand into adjacent rising queries.",
                 ),
             }
-        )
-    if len(actions) < 3 and active_or_upcoming:
-        names = ", ".join(f"{u['name']} ({u['status']})" for u in active_or_upcoming[:2])
-        actions.append(
-            {
-                "bucket": "MONITORING",
-                "priority": "low",
-                "title": "Monitor active and preannounced Google updates",
-                "impacted_pages": len(classified),
-                "click_delta": total_cd,
-                "action": f"Re-run delta classification after stabilization for: {names}.",
-            }
-        )
+            mixed_action = (
+                "Clicks dipped without a large position drop, >=20% demand drop, or measured CTR decline — "
+                "inspect query-level impression shifts in GSC before attributing losses to AI Overviews."
+            )
+
+        loss_buckets = [
+            ("POSITION", bucket_counts["POSITION"], bucket_click_deltas["POSITION"]),
+            ("CTR_AIO", bucket_counts["CTR_AIO"], bucket_click_deltas["CTR_AIO"]),
+            ("DEMAND", bucket_counts["DEMAND"], bucket_click_deltas["DEMAND"]),
+        ]
+        loss_buckets.sort(key=lambda item: (item[2], -item[1], item[0]))
+        for bname, count, cdelta in loss_buckets:
+            if count <= 0 or len(actions) >= 3:
+                continue
+            title, guidance = playbooks[bname]
+            actions.append(
+                {
+                    "bucket": bname,
+                    "priority": "high" if abs(cdelta) >= 100 or bname in ("POSITION", "CTR_AIO") else "medium",
+                    "title": title,
+                    "impacted_pages": count,
+                    "click_delta": cdelta,
+                    "action": guidance,
+                }
+            )
+
+        if len(actions) < 3 and bucket_counts["MIXED"] > 0 and bucket_click_deltas["MIXED"] < 0:
+            actions.append(
+                {
+                    "bucket": "MIXED",
+                    "priority": "medium",
+                    "title": "Review query mix on MIXED click-loss pages",
+                    "impacted_pages": bucket_counts["MIXED"],
+                    "click_delta": bucket_click_deltas["MIXED"],
+                    "action": mixed_action,
+                }
+            )
+
+        if len(actions) < 3 and bucket_counts["GAIN"] > 0:
+            actions.append(
+                {
+                    "bucket": "GAIN",
+                    "priority": "low",
+                    "title": "Reinforce winning GAIN templates",
+                    "impacted_pages": bucket_counts["GAIN"],
+                    "click_delta": bucket_click_deltas["GAIN"],
+                    "action": (
+                        "Document structure, schema, and internal-link patterns on GAIN pages and replicate "
+                        "them on lagging sibling URLs."
+                    ),
+                }
+            )
+        if len(actions) < 3 and active_or_upcoming:
+            names = ", ".join(f"{u['name']} ({u['status']})" for u in active_or_upcoming[:2])
+            actions.append(
+                {
+                    "bucket": "MONITORING",
+                    "priority": "low",
+                    "title": "Monitor active and preannounced Google updates",
+                    "impacted_pages": len(classified),
+                    "click_delta": total_cd,
+                    "action": f"Re-run delta classification after stabilization for: {names}.",
+                }
+            )
 
     losing_pages = sorted(
         (p for p in classified if p["clicks_delta"] < 0),
         key=lambda p: (p["clicks_delta"], -p["clicks_before"], p["url"]),
     )[:top_n]
 
-    return {
+    result = {
         "ok": True,
+        "scope": scope,
         "summary": {
+            "scope": scope,
             "total_pages": len(classified),
             "total_clicks_before": total_cb,
             "total_clicks_after": total_ca,
@@ -809,3 +1116,73 @@ def classify_gsc_delta(
         "recommended_actions": [{"rank": idx + 1, **act} for idx, act in enumerate(actions[:3])],
         "pages": classified,
     }
+
+    if scope == "generativeAi" or any(v is not None for v in (ai_tb, ai_ta, site_tb, site_ta)):
+        ai_impr_share_before = (
+            _safe_share_pct(ai_tb["impressions"], site_tb["impressions"])
+            if ai_tb and site_tb
+            else None
+        )
+        ai_impr_share_after = (
+            _safe_share_pct(ai_ta["impressions"], site_ta["impressions"])
+            if ai_ta and site_ta
+            else None
+        )
+        ai_impr_share_delta_pp = (
+            round(ai_impr_share_after - ai_impr_share_before, 2)
+            if ai_impr_share_before is not None and ai_impr_share_after is not None
+            else None
+        )
+        ai_clicks_share_before = (
+            _safe_share_pct(ai_tb["clicks"], site_tb["clicks"])
+            if ai_tb and site_tb
+            else None
+        )
+        ai_clicks_share_after = (
+            _safe_share_pct(ai_ta["clicks"], site_ta["clicks"])
+            if ai_ta and site_ta
+            else None
+        )
+        ai_clicks_share_delta_pp = (
+            round(ai_clicks_share_after - ai_clicks_share_before, 2)
+            if ai_clicks_share_before is not None and ai_clicks_share_after is not None
+            else None
+        )
+        ai_clicks_delta = (
+            ai_ta["clicks"] - ai_tb["clicks"]
+            if ai_tb and ai_ta and ai_tb["clicks"] is not None and ai_ta["clicks"] is not None
+            else None
+        )
+        ai_impr_delta = (
+            ai_ta["impressions"] - ai_tb["impressions"]
+            if ai_tb and ai_ta and ai_tb["impressions"] is not None and ai_ta["impressions"] is not None
+            else None
+        )
+        result["ai_totals_summary"] = {
+            "ai_data_start": AI_DATA_START,
+            "includes_brand_searches": True,
+            "ai_totals_before": ai_tb,
+            "ai_totals_after": ai_ta,
+            "site_totals_before": site_tb,
+            "site_totals_after": site_ta,
+            "ai_clicks_delta": ai_clicks_delta,
+            "ai_clicks_delta_pct": (
+                _pct_delta(ai_tb["clicks"], ai_ta["clicks"])
+                if ai_tb and ai_ta and ai_tb["clicks"] is not None and ai_ta["clicks"] is not None
+                else None
+            ),
+            "ai_impressions_delta": ai_impr_delta,
+            "ai_impressions_delta_pct": (
+                _pct_delta(ai_tb["impressions"], ai_ta["impressions"])
+                if ai_tb and ai_ta and ai_tb["impressions"] is not None and ai_ta["impressions"] is not None
+                else None
+            ),
+            "ai_share_of_site_impressions_before_pct": ai_impr_share_before,
+            "ai_share_of_site_impressions_after_pct": ai_impr_share_after,
+            "ai_share_of_site_impressions_delta_pp": ai_impr_share_delta_pp,
+            "ai_share_of_site_clicks_before_pct": ai_clicks_share_before,
+            "ai_share_of_site_clicks_after_pct": ai_clicks_share_after,
+            "ai_share_of_site_clicks_delta_pp": ai_clicks_share_delta_pp,
+        }
+
+    return result

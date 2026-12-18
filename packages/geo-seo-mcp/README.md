@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Twenty-two read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries and core-update click deltas, QRG Section 9.4 freshness integrity, server-log AI crawler blocks and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Twenty tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Twenty-four read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, and offline AI search query fan-out funnels. Twenty-two tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 22 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 24 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-two tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-four tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -407,7 +407,7 @@ Audits Google Search Quality Rater Guidelines Section 9.4 (Dec 10, 2026) freshne
 }
 ```
 
-Classifies Google Search Console Compare Pages exports (normalized JSON rows or raw Compare CSV text) offline into `POSITION`, `DEMAND`, `CTR_AIO`, `GAIN`, `FLAT`, or `MIXED` click-delta buckets, overlays the built-in verified Google Search Status Dashboard rollout timeline (Nov 2026 Core, Dec 2026 Core, Dec 2026 Spam, Jan 2027 Core preannounced), warns when `baseline_end` falls inside an active rollout window, and returns top losing pages plus top 3 recommended actions.
+Classifies Google Search Console Compare Pages exports (normalized JSON rows or raw Compare CSV text) offline into `POSITION`, `DEMAND`, `CTR_AIO`, `GAIN`, `FLAT`, or `MIXED` click-delta buckets, overlays the built-in verified Google Search Status Dashboard rollout timeline (Nov 2026 Core, Dec 2026 Core, Dec 2026 Spam, Jan 2027 Core preannounced), warns when `baseline_end` falls inside an active rollout window, and returns top losing pages plus top 3 recommended actions. Pass `"scope": "generativeAi"` (default `"overall"`) to evaluate Google Search Console `generativeAi` exports with strict `position`-leak rejection and optional dimensionless `ai_totals_before`/`ai_totals_after`/`site_totals_before`/`site_totals_after` AI impression-share calculations (`includes_brand_searches: true`).
 
 ### `aeo_trace_wrong_claims` · offline
 
@@ -494,6 +494,83 @@ Audits AI-cited URLs offline against `crawl_pages` for `cited_url_dead` (404/410
 ```
 
 Audits cross-directory entity profiles offline against canonical brand specifications for consistency (`CONSISTENT` / `DRIFT` / `CONFUSED` / `UNREACHABLE`), preserving required-term span protection (so `"not a law firm"` does not trigger forbidden `"law firm"`), and outputs paste-ready canonical copy.
+
+### `aeo_evaluate_publish_watch` · offline
+
+```json
+{
+  "as_of": "2026-12-17",
+  "drop_threshold_pct": 25.0,
+  "window_days": 7,
+  "gsc_lag_days": 3,
+  "items": [
+    {
+      "url": "https://example.invalid/guide",
+      "published_at": "2026-12-01",
+      "expected_title": "Example Guide",
+      "html": "<html><head><title>Example Guide</title><meta name=\"description\" content=\"Official guide.\"><link rel=\"canonical\" href=\"https://example.invalid/guide\"><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"headline\":\"Example Guide\"}</script></head><body><svg><title>Icon</title></svg><h1>Example Guide</h1></body></html>",
+      "baseline_clicks_7d": 120,
+      "current_clicks_7d": 132,
+      "baseline_impr_7d": 2400,
+      "current_impr_7d": 2550,
+      "baseline_ai_clicks_7d": 30,
+      "current_ai_clicks_7d": 34,
+      "baseline_ai_impr_7d": 600,
+      "current_ai_impr_7d": 640
+    }
+  ]
+}
+```
+
+Evaluates post-publish HTML health and overall + `generativeAi` traffic regressions offline without network requests. Parses supplied `html` (ignoring `<svg><title>` tags) for `<title>`, optional `expected_title`, `<meta name="description">`, `<link rel="canonical">`, and JSON-LD syntax; enforces Google Search Console's 3-day reporting lag (`waiting_for_data` before `window_days + gsc_lag_days` have elapsed, never emitting silent zeroes); raises confirmed-zero rollback alerts on complete windows; surfaces explicit `data_error` on `gsc_error`/`ai_gsc_error`; and prefixes `generativeAi` alerts with `"AI "`.
+
+### `aeo_compute_seo_scoreboard` · offline
+
+```json
+{
+  "brand_regex": "\\bexample\\b",
+  "t1_regex": "^/guides/",
+  "t2_paths": ["/pricing"],
+  "allowed_hosts": ["example.invalid"],
+  "weeks": [
+    {
+      "week_start": "2026-12-01",
+      "week_end": "2026-12-07",
+      "queries": [
+        {"query": "example pricing", "clicks": 40, "impressions": 200},
+        {"query": "how to file oklahoma records request", "clicks": 15, "impressions": 300}
+      ],
+      "ai_queries": [
+        {"query": "how to file oklahoma records request", "clicks": 4, "impressions": 90}
+      ],
+      "ai_totals": {"clicks": 12, "impressions": 400},
+      "site_totals": {"clicks": 200, "impressions": 4000}
+    },
+    {
+      "week_start": "2026-12-08",
+      "week_end": "2026-12-14",
+      "queries": [
+        {"query": "example pricing", "clicks": 42, "impressions": 210},
+        {"query": "how to file oklahoma records request", "clicks": 22, "impressions": 420}
+      ],
+      "ai_queries": [
+        {"query": "how to file oklahoma records request", "clicks": 6, "impressions": 130}
+      ],
+      "ai_totals": {"clicks": 18, "impressions": 560},
+      "site_totals": {"clicks": 240, "impressions": 4800}
+    }
+  ],
+  "pages": [
+    {"url": "https://example.invalid/guides/ora", "clicks": 35, "impressions": 700, "position": 6.4},
+    {"url": "https://example.invalid/pricing", "clicks": 50, "impressions": 500, "position": 2.1}
+  ],
+  "ai_pages": [
+    {"url": "https://example.invalid/guides/ora", "clicks": 9, "impressions": 180}
+  ]
+}
+```
+
+Computes a multi-week non-brand linear growth curve, weekly `ai_search` scoreboard (`AI_DATA_START = "2026-05-18"`, `position`-leak `data_error` guard on `generativeAi` rows/totals/pages, dimensionless `ai_share_of_site_impressions_pct` with `includes_brand_searches: true`, `partial_window`/`stale` trend flags, and raw GSC `responseAggregationType` empty-row distinction), plus 4-track `tracks` and `tracks_ai` (Track 1 regex pages, Track 2 path pages, Track 3 non-brand query curve, and Track 4 striking-distance pages with overall-position URL join for `tracks_ai.track_4`). Compiles `brand_regex` and `t1_regex` with ReDoS-hardened regex validation.
 
 ## Protocol and tests
 

@@ -23,6 +23,7 @@ from . import (
     freshness_integrity,
     gsc,
     gsc_delta,
+    gsc_scoreboard,
     join_gsc,
     link_graph,
     lint,
@@ -33,6 +34,7 @@ from . import (
     schema_audit,
     sov,
     tracker,
+    watch,
 )
 from .common import check_output_parents, is_linked, publish, require
 
@@ -138,7 +140,15 @@ COMMANDS = {
     ),
     "gsc-delta": (
         gsc_delta,
-        "Classify GSC Compare Pages click deltas (POSITION/DEMAND/CTR_AIO/GAIN/FLAT/MIXED) with Google rollout overlay",
+        "Classify GSC Compare Pages click deltas (POSITION/DEMAND/CTR_AIO/GAIN/FLAT/MIXED) with Google rollout overlay and scope=generativeAi support",
+    ),
+    "scoreboard": (
+        gsc_scoreboard,
+        "Compute 4-track non-brand GSC scoreboard and Google scope=generativeAi share/trend with position-leak guard",
+    ),
+    "watch": (
+        watch,
+        "Run 14-day post-publish HTML/JSON-LD and overall/generativeAi GSC regression guardrail with 3-day lag awareness",
     ),
     "claim-trace": (
         claim_trace,
@@ -182,7 +192,7 @@ def main(argv=None):
         re.error,
         OverflowError,
     ) as exc:
-        print(f"aeo-kit {args.command} error: {exc}", file=sys.stderr)
+        print(f"geo-seo {args.command} error: {exc}", file=sys.stderr)
         return 2
 
 
