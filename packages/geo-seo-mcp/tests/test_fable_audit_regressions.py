@@ -76,7 +76,7 @@ class FableAuditMcpRegressions(unittest.TestCase):
                 self.assertIn("Malformed", payload["error"])
 
     def test_m3_mine_gsc_queries_rejects_redos_and_unsafe_regex_fast(self) -> None:
-        hostile_rows = [{"query": "a" * 40 + "!"}]
+        hostile_rows = [{"query": "a" * 500}]
         t0 = time.perf_counter()
         with self.assertRaises(ValueError):
             call("aeo_mine_gsc_queries", {"rows": hostile_rows, "custom_regex": "(a+)+$"})
@@ -94,13 +94,37 @@ class FableAuditMcpRegressions(unittest.TestCase):
             "(?!bar)foo",
             "(?<=a)b",
             "(?<!a)b",
+            "(?x)a * a * a * b",
+            "(?i)a*a*a*b",
+            "a*a*b",
+            "a*a*a*b",
+            "a*a*a*a*b",
+            "a+a+b",
+            "a{0,50}a{0,50}a{0,50}b",
+            "a{,50}a{,50}a{,50}b",
+            "a{1,3}a{1,3}b",
+            "a?a?a?a?a?b",
+            "(a|a)(a|a)(a|a)b",
+            "a*(a|a|a|a|a|a|a|a)(a|a|a|a|a|a|a|a)b",
+            "a*(a|a)(a|a)a?a?a?a?b",
+            "a{51}",
+            "a{,51}",
             "a{101}",
             "a" * 201,
         )
         for pat in unsafe_patterns:
             with self.subTest(pattern=pat[:40]):
+                t_start = time.perf_counter()
                 with self.assertRaises(ValueError):
-                    audits.mine_gsc_queries(hostile_rows, custom_regex=pat)
+                    call("aeo_mine_gsc_queries", {"rows": hostile_rows, "custom_regex": pat})
+                dt_ms = (time.perf_counter() - t_start) * 1000.0
+                self.assertLess(dt_ms, 50.0, f"Rejection of {pat!r} took {dt_ms:.2f}ms")
+
+        # Worst-case allowed shape stays fast even on a 500-char hostile query
+        t_ok = time.perf_counter()
+        bounded = call("aeo_mine_gsc_queries", {"rows": hostile_rows, "custom_regex": "a*(a|a|a|a)(a|a)b"})
+        self.assertEqual(bounded["counts"]["unique_matched"], 0)
+        self.assertLess((time.perf_counter() - t_ok) * 1000.0, 200.0)
 
         safe = call(
             "aeo_mine_gsc_queries",
@@ -108,6 +132,16 @@ class FableAuditMcpRegressions(unittest.TestCase):
         )
         self.assertEqual(safe["counts"]["unique_matched"], 1)
         self.assertIn("custom", safe["top_buyer_candidates"][0]["matched_buckets"])
+
+        realistic = call(
+            "aeo_mine_gsc_queries",
+            {
+                "rows": [{"query": "oklahoma commutation pricing guide"}],
+                "custom_regex": r"(commutation|clemency|parole)\s+(cost|pricing|fee|lawyer|attorney)",
+            },
+        )
+        self.assertEqual(realistic["counts"]["unique_matched"], 1)
+        self.assertIn("custom", realistic["top_buyer_candidates"][0]["matched_buckets"])
 
     def test_m4_attribution_five_parity_fixes(self) -> None:
         # 1. Uppercase GOOGSRC=AI-UK

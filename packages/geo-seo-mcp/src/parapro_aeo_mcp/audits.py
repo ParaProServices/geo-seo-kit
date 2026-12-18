@@ -654,30 +654,47 @@ def score_brand_audit(
 
 
 _MAX_CUSTOM_REGEX_LEN = 200
-_MAX_CUSTOM_REGEX_REPEAT = 100
+_MAX_CUSTOM_REGEX_REPEAT = 50
+_MAX_CUSTOM_REGEX_WIDE_QUANTS = 1
+_MAX_CUSTOM_REGEX_OPT_QUANTS = 4
+_MAX_CUSTOM_REGEX_ALT_GROUPS = 2
+_MAX_CUSTOM_REGEX_PIPES = 16
+_MAX_CUSTOM_REGEX_BRANCH_PRODUCT = 64
+_MAX_CUSTOM_REGEX_WIDE_COMBO = 16
 _CUSTOM_BACKREF_RE = re.compile(r"(?<!\\)(?:\\\\)*(?:\\[1-9]|\\g<|\(\?P=)")
 _CUSTOM_LOOKAROUND_RE = re.compile(r"(?<!\\)(?:\\\\)*\(\?(?:=|!|<=|<!|\(|#)")
-_CUSTOM_WILDCARD_CHAIN_RE = re.compile(r"(?<!\\)(?:\\\\)*\.(?:\*|\+|\{\d+,\s*\})")
 
 
 def _parse_regex_quantifier(pattern, pos):
     n = len(pattern)
     if pos >= n:
-        return None, pos, False, None
+        return None, pos, False, 0, None
     ch = pattern[pos]
-    if ch in ("+", "*"):
+    if ch == "*":
         end = pos + 1
         if end < n and pattern[end] in ("?", "+"):
             end += 1
-        return ch, end, True, None
+        return ch, end, True, 0, None
+    if ch == "+":
+        end = pos + 1
+        if end < n and pattern[end] in ("?", "+"):
+            end += 1
+        return ch, end, True, 1, None
     if ch == "?":
         end = pos + 1
         if end < n and pattern[end] in ("?", "+"):
             end += 1
-        return "?", end, False, 1
+        return "?", end, False, 0, 1
     if ch == "{":
-        m = re.match(r"\{(\d+)(?:,(\d*))?\}[?+]?", pattern[pos:])
+        m = re.match(r"\{(?:(\d+)(?:,(\d*))?|,(\d+))\}[?+]?", pattern[pos:])
         if m:
+            if m.group(3) is not None:
+                hi = int(m.group(3))
+                if hi > _MAX_CUSTOM_REGEX_REPEAT:
+                    raise ValueError(
+                        f"custom_regex repetition bound exceeds maximum ({_MAX_CUSTOM_REGEX_REPEAT})"
+                    )
+                return "{}", pos + m.end(), False, 0, hi
             lo = int(m.group(1))
             hi_raw = m.group(2)
             if lo > _MAX_CUSTOM_REGEX_REPEAT or (hi_raw and int(hi_raw) > _MAX_CUSTOM_REGEX_REPEAT):
@@ -685,21 +702,34 @@ def _parse_regex_quantifier(pattern, pos):
                     f"custom_regex repetition bound exceeds maximum ({_MAX_CUSTOM_REGEX_REPEAT})"
                 )
             if hi_raw is None:
-                return "{}", pos + m.end(), False, lo
+                return "{}", pos + m.end(), False, lo, lo
             if hi_raw == "":
-                return "{}", pos + m.end(), True, None
-            return "{}", pos + m.end(), False, int(hi_raw)
-    return None, pos, False, None
+                return "{}", pos + m.end(), True, lo, None
+            return "{}", pos + m.end(), False, lo, int(hi_raw)
+    return None, pos, False, 0, None
 
 
 def _has_unsafe_quantifier_nesting(pattern):
-    """Detect nested quantifiers or quantified alternations such as (a+)+$, (a*)+, (a+){2,}, (a|aa)+."""
-    # [has_any_quantifier, has_alternation, has_nested_group_quant]
-    stack = [[False, False, False]]
+    """Detect exponential or polynomial ReDoS shapes in custom_regex.
+
+    Rejects nested quantifiers, quantified alternations, unsupported (?...)
+    group extensions (such as inline flags like (?x) or lookarounds),
+    >1 unbounded/wide quantifier (blocking polynomial backtracking like
+    a*a*a*b or a{,50}a{,50}a{,50}b), >4 optional quantifiers, >2 parenthesized
+    alternation groups, >16 pipes, or unbounded quantifiers combined with
+    high alternation/optional branching.
+    """
+    # [has_any_quantifier, has_alternation, has_nested_group_quant, group_pipes]
+    stack = [[False, False, False, 0]]
     in_char_class = False
     i = 0
     n = len(pattern)
     prev_was_quant = False
+    wide_quants = 0
+    opt_quants = 0
+    alt_groups = 0
+    pipes = 0
+    branch_product = 1
     while i < n:
         ch = pattern[i]
         if ch == "\\":
@@ -721,7 +751,7 @@ def _has_unsafe_quantifier_nesting(pattern):
                 i += 1
             continue
         if ch == "(":
-            stack.append([False, False, False])
+            stack.append([False, False, False, 0])
             prev_was_quant = False
             i += 1
             if i < n and pattern[i] == "?":
@@ -730,25 +760,47 @@ def _has_unsafe_quantifier_nesting(pattern):
                     i += 1
                 elif i < n and pattern[i] == "P" and i + 1 < n and pattern[i + 1] == "<":
                     gt = pattern.find(">", i + 2)
-                    if gt != -1:
-                        i = gt + 1
+                    if gt == -1:
+                        return True
+                    i = gt + 1
+                else:
+                    return True
             continue
         if ch == "|":
             stack[-1][1] = True
+            stack[-1][3] += 1
+            pipes += 1
+            if pipes > _MAX_CUSTOM_REGEX_PIPES:
+                return True
             prev_was_quant = False
             i += 1
             continue
         if ch == ")":
-            group_flags = stack.pop() if len(stack) > 1 else [False, False, False]
+            group_flags = stack.pop() if len(stack) > 1 else [False, False, False, 0]
+            if group_flags[1]:
+                alt_groups += 1
+                branch_product *= group_flags[3] + 1
+                if alt_groups > _MAX_CUSTOM_REGEX_ALT_GROUPS or branch_product > _MAX_CUSTOM_REGEX_BRANCH_PRODUCT:
+                    return True
             i += 1
-            q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+            q_kind, q_end, is_unbounded, lo, hi = _parse_regex_quantifier(pattern, i)
             if q_kind is not None:
-                if (is_unbounded or (max_rep is not None and max_rep > 1)) and (
+                is_wide = is_unbounded or (hi is not None and hi - lo > 1)
+                is_opt = (not is_unbounded) and (hi is not None and hi - lo == 1)
+                if is_wide:
+                    wide_quants += 1
+                    if wide_quants > _MAX_CUSTOM_REGEX_WIDE_QUANTS:
+                        return True
+                elif is_opt:
+                    opt_quants += 1
+                    if opt_quants > _MAX_CUSTOM_REGEX_OPT_QUANTS:
+                        return True
+                if (is_unbounded or (hi is not None and hi > 1)) and (
                     group_flags[0] or group_flags[1] or group_flags[2]
                 ):
                     return True
                 stack[-1][0] = True
-                if is_unbounded or (max_rep is not None and max_rep > 1):
+                if is_unbounded or (hi is not None and hi > 1):
                     stack[-1][2] = True
                 i = q_end
                 prev_was_quant = True
@@ -757,16 +809,28 @@ def _has_unsafe_quantifier_nesting(pattern):
                 stack[-1][2] = stack[-1][2] or group_flags[2]
                 prev_was_quant = False
             continue
-        q_kind, q_end, is_unbounded, max_rep = _parse_regex_quantifier(pattern, i)
+        q_kind, q_end, is_unbounded, lo, hi = _parse_regex_quantifier(pattern, i)
         if q_kind is not None:
             if prev_was_quant:
                 return True
+            is_wide = is_unbounded or (hi is not None and hi - lo > 1)
+            is_opt = (not is_unbounded) and (hi is not None and hi - lo == 1)
+            if is_wide:
+                wide_quants += 1
+                if wide_quants > _MAX_CUSTOM_REGEX_WIDE_QUANTS:
+                    return True
+            elif is_opt:
+                opt_quants += 1
+                if opt_quants > _MAX_CUSTOM_REGEX_OPT_QUANTS:
+                    return True
             stack[-1][0] = True
             i = q_end
             prev_was_quant = True
             continue
         prev_was_quant = False
         i += 1
+    if wide_quants > 0 and branch_product * (1 << opt_quants) > _MAX_CUSTOM_REGEX_WIDE_COMBO:
+        return True
     return False
 
 
@@ -780,9 +844,9 @@ def _compile_safe_custom_regex(pattern):
     if _CUSTOM_LOOKAROUND_RE.search(pattern):
         raise ValueError("Lookarounds and advanced group extensions are disallowed in custom_regex")
     if _has_unsafe_quantifier_nesting(pattern):
-        raise ValueError("Nested quantifiers or quantified alternations are disallowed in custom_regex")
-    if len(_CUSTOM_WILDCARD_CHAIN_RE.findall(pattern)) > 3:
-        raise ValueError("Excessive unbounded wildcards are disallowed in custom_regex")
+        raise ValueError(
+            "Unsafe backtracking pattern (nested quantifiers, multiple unbounded/wide quantifiers, or excessive alternation) is disallowed in custom_regex"
+        )
     try:
         return re.compile(pattern, re.IGNORECASE)
     except (re.error, OverflowError) as exc:

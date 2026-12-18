@@ -65,17 +65,49 @@ class FableAuditKitRegressions(unittest.TestCase):
                     self.assertIn("Malformed", stderr.getvalue())
 
     def test_m3_gsc_mine_rejects_redos_and_unsafe_regex_fast(self) -> None:
-        rows = [{"query": "a" * 40 + "!", "clicks": 1, "impressions": 10, "position": 2.0}]
+        rows = [{"query": "a" * 500, "clicks": 1, "impressions": 10, "position": 2.0}]
         t0 = time.perf_counter()
         with self.assertRaises(ValueError):
             gsc.mine_gsc_queries(rows, custom_regex="(a+)+$")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self.assertLess(elapsed_ms, 50.0, f"ReDoS rejection took {elapsed_ms:.2f}ms")
 
-        for pat in ("(a|aa)+$", r"(a)\1", "(?=a)a", "a{101}", "a" * 201):
+        unsafe_patterns = (
+            "(a|aa)+$",
+            r"(a)\1",
+            "(?=a)a",
+            "(?x)a * a * a * b",
+            "a*a*b",
+            "a*a*a*b",
+            "a*a*a*a*b",
+            "a{0,50}a{0,50}a{0,50}b",
+            "a{,50}a{,50}a{,50}b",
+            "(a|a)(a|a)(a|a)b",
+            "a*(a|a|a|a|a|a|a|a)(a|a|a|a|a|a|a|a)b",
+            "a*(a|a)(a|a)a?a?a?a?b",
+            "a{51}",
+            "a{,51}",
+            "a{101}",
+            "a" * 201,
+        )
+        for pat in unsafe_patterns:
             with self.subTest(pattern=pat[:30]):
+                t_start = time.perf_counter()
                 with self.assertRaises(ValueError):
                     gsc.mine_gsc_queries(rows, custom_regex=pat)
+                dt_ms = (time.perf_counter() - t_start) * 1000.0
+                self.assertLess(dt_ms, 50.0, f"Rejection of {pat!r} took {dt_ms:.2f}ms")
+
+        t_ok = time.perf_counter()
+        bounded = gsc.mine_gsc_queries(rows, custom_regex="a*(a|a|a|a)(a|a)b")
+        self.assertEqual(bounded["counts"]["unique_matched"], 0)
+        self.assertLess((time.perf_counter() - t_ok) * 1000.0, 200.0)
+
+        realistic = gsc.mine_gsc_queries(
+            [{"query": "oklahoma commutation pricing guide", "clicks": 1, "impressions": 10, "position": 2.0}],
+            custom_regex=r"(commutation|clemency|parole)\s+(cost|pricing|fee|lawyer|attorney)",
+        )
+        self.assertEqual(realistic["counts"]["unique_matched"], 1)
 
     def test_m4_attribution_completed_events_union(self) -> None:
         rep = attribution.attribute_ai_traffic(
