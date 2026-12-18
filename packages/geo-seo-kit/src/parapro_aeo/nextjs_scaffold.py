@@ -190,8 +190,11 @@ export function JsonLd({ data }: JsonLdProps) {
   | "perplexity"
   | "claude"
   | "gemini"
+  | "google_ai_uk"
   | "grok"
-  | "copilot";
+  | "copilot"
+  | "meta_ai"
+  | "deepseek";
 
 const HOST_RULES: ReadonlyArray<readonly [string, AiReferrerEngine]> = [
   ["chatgpt.com", "chatgpt"],
@@ -201,14 +204,47 @@ const HOST_RULES: ReadonlyArray<readonly [string, AiReferrerEngine]> = [
   ["gemini.google.com", "gemini"],
   ["grok.com", "grok"],
   ["copilot.microsoft.com", "copilot"],
+  ["meta.ai", "meta_ai"],
+  ["chat.deepseek.com", "deepseek"],
 ];
 
-export function classifyAiReferrer(referrer: string): { engine: AiReferrerEngine; host: string } | null {
+/** Detect Google UK Search Generative AI click parameter (googsrc=ai-uk). */
+export function hasGoogleAiUkParam(urlOrPath: string | null | undefined): boolean {
+  if (!urlOrPath) return false;
+  try {
+    const parsed = new URL(urlOrPath, "https://local.invalid");
+    return parsed.searchParams.get("googsrc")?.toLowerCase() === "ai-uk";
+  } catch {
+    return false;
+  }
+}
+
+export function classifyAiReferrer(
+  referrer: string,
+  landingUrl?: string,
+): { engine: AiReferrerEngine; host: string } | null {
+  if (landingUrl && hasGoogleAiUkParam(landingUrl)) {
+    let host = "google.co.uk";
+    if (referrer) {
+      try {
+        const refParsed = new URL(referrer);
+        if (refParsed.protocol === "https:" || refParsed.protocol === "http:") {
+          host = refParsed.hostname.toLowerCase();
+        }
+      } catch {
+        // Keep default google.co.uk when referrer is absent or malformed
+      }
+    }
+    return { engine: "google_ai_uk", host };
+  }
   if (!referrer) return null;
   try {
     const parsed = new URL(referrer);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     const host = parsed.hostname.toLowerCase();
+    if (parsed.searchParams.get("googsrc")?.toLowerCase() === "ai-uk") {
+      return { engine: "google_ai_uk", host };
+    }
     for (const [domain, engine] of HOST_RULES) {
       if (host === domain || host.endsWith(`.${domain}`)) {
         return { engine, host: domain };
@@ -342,13 +378,26 @@ export const AI_DISCOVERY_CHANNELS = [
   "ChatGPT",
   "Perplexity",
   "Google AI Overviews / AI Mode",
+  "Google AI (UK)",
   "Claude",
+  "Microsoft Copilot",
   "Grok",
   "Google Search",
   "YouTube",
   "Referral / Colleague",
   "Other",
 ] as const;
+
+/** Query parameter observed on Google UK Search Generative AI referral clicks (googsrc=ai-uk). */
+export const GOOGLE_AI_UK_QUERY_PARAM = "googsrc";
+export const GOOGLE_AI_UK_QUERY_VALUE = "ai-uk";
+
+export function detectTechnicalAiSource(referrer: string, searchParams?: URLSearchParams): string {
+  if (searchParams?.get(GOOGLE_AI_UK_QUERY_PARAM)?.toLowerCase() === GOOGLE_AI_UK_QUERY_VALUE) {
+    return "google_ai_uk";
+  }
+  return referrer ? referrer : "direct";
+}
 
 export function AiAttributionSurvey({
   value,

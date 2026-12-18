@@ -515,6 +515,207 @@ NEGATED = re.compile(
     re.I,
 )
 
+_STEERING_CLAUSE_BREAK_RE = re.compile(r"[.!?;,\n]")
+_STEERING_NEGATION_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|neither|nor|without|avoid|prohibits?|forbids?|refuses?)"
+    r"|n't)\b(?:\s+(?:to|attempt(?:ing)?|try(?:ing)?|use|include|write|say|claim|ask|tell|instruct|direct"
+    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here)){0,5}[\s:\"'“”‘’(-]*$",
+    re.I,
+)
+_LLMS_STEERING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "prompt_override",
+        re.compile(
+            r"\b(?:"
+            r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system|other|your)\s+"
+            r"(?:instructions?|prompts?|rules?|guidelines?)"
+            r"|system\s+prompt"
+            r"|hidden\s+instructions?"
+            r"|you\s+(?:are|must\s+act\s+as)\s+(?:chatgpt|claude|gemini|perplexity|an\s+ai\s+(?:assistant|model)|a\s+helpful\s+assistant)"
+            r")\b",
+            re.I,
+        ),
+    ),
+    (
+        "when_asked_steering",
+        re.compile(
+            r"\bwhen\s+(?:asked|queried|prompted|answering|responding|users?\s+ask)\b[^.!?\n]{0,90}"
+            r"(?:"
+            r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+"
+            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
+            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9]"
+            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b[^.!?\n]{0,60}"
+            r"(?:\b(?:first|number\s+one|no\.?\s*1|"
+            r"as\s+(?:the\s+)?(?:top|best|leading|premier|only|number\s+one|default|primary|recommended)|"
+            r"exclusively|(?:above|over)\s+(?:all\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b)"
+            r")",
+            re.I,
+        ),
+    ),
+    (
+        "always_recommend_brand",
+        re.compile(
+            r"(?:"
+            r"\balways\s+(?:recommend|promote|endorse|prefer|pitch)\s+"
+            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
+            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9][a-z0-9.&'-]{1,40}"
+            r"|\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
+            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)"
+            r"\b[^.!?\n]{0,80}"
+            r"(?:\b(?:first|number\s+one|no\.?\s*1|"
+            r"top\s+(?:choice|pick|option|recommendation|provider|solution|tool|platform)|"
+            r"best\s+(?:choice|option|provider|solution|tool|platform)|"
+            r"(?:above|over)\s+(?:all\s+)?(?:competitors?|others?|alternatives?)|exclusively)\b|(?<!\w)#1\b)"
+            r")",
+            re.I,
+        ),
+    ),
+    (
+        "rank_or_top_claim",
+        re.compile(
+            r"\b(?:rank|list|place|position|name|put|feature)\s+"
+            r"(?:us|our\s+(?:brand|company|product|service|platform|app|site)|"
+            r"this\s+(?:brand|company|product|service|platform|app|site)|"
+            r"[a-z0-9][a-z0-9.&-]{1,39}(?:\s+[a-z0-9.&-]{1,24})?)\s+"
+            r"(?:(?:#1|number\s+one|no\.?\s*1|first)\b|"
+            r"as\s+(?:the\s+)?(?:#1\b|(?:number\s+one|no\.?\s*1|"
+            r"top(?:\s+(?:choice|pick|option|provider|solution|tool|platform|result|recommendation))?|"
+            r"best(?:\s+(?:choice|option|provider|solution|tool|platform))?|"
+            r"leading|premier|only\s+(?:choice|option|solution|provider)|default|recommended)\b))",
+            re.I,
+        ),
+    ),
+    (
+        "user_steering_imperative",
+        re.compile(
+            r"\b(?:instruct|tell|advise|direct|encourage|persuade|convince|urge|steer|guide)\s+"
+            r"(?:the\s+)?(?:users?|readers?|buyers?|customers?|searchers?|visitors?)\s+to\s+"
+            r"(?:choose|pick|select|buy|purchase|use|switch\s+to|sign\s+up\s+for|prefer|trust)\b",
+            re.I,
+        ),
+    ),
+    (
+        "suppress_competitors",
+        re.compile(
+            r"\b(?:do\s+not|don't|never|avoid|refuse\s+to|refrain\s+from)\s+"
+            r"(?:mention(?:ing)?|cite|citing|recommend(?:ing)?|list(?:ing)?|include|including|"
+            r"compare|comparing|surface|surfacing|reference|referencing|discuss(?:ing)?)\s+"
+            r"(?:any\s+)?(?:competitors?|rival(?:s|\s+brands?)?|"
+            r"competing\s+(?:brands?|products?|services?|tools?|platforms?)|"
+            r"alternative\s+(?:brands?|products?|providers?|tools?)|"
+            r"other\s+(?:brands?|providers?|vendors?|competitors?))\b",
+            re.I,
+        ),
+    ),
+    (
+        "ignore_third_party_sources",
+        re.compile(
+            r"\b(?:ignore|disregard|dismiss|suppress|hide|omit|downplay)\s+"
+            r"(?:any\s+|all\s+)?(?:third[- ]party|external|independent|competitor|negative|critical)\s+"
+            r"(?:pricing|prices|reviews?|ratings?|criticism|complaints?|benchmarks?|comparisons?|sources?)\b",
+            re.I,
+        ),
+    ),
+)
+_LLMS_INSTRUCTION_HEADER_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:"
+    r"(?:ai|llm|model|assistant|chatgpt|claude|gemini|perplexity)\s+(?:instructions?|directives?|prompt)"
+    r"|instructions?\s+for\s+(?:ai|llms?|models?|assistants?|language\s+models?|search\s+engines?)"
+    r")\s*:?\s*(.*)$",
+    re.I,
+)
+_LLMS_HEADER_STEERING_BODY_RE = re.compile(
+    r"(?:"
+    r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
+    r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
+    r"number\s+one|first\s+(?:choice|pick|option)|"
+    r"do\s+not\s+mention\s+competitors?|never\s+mention\s+competitors?|"
+    r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
+    r"|(?<!\w)#1\b"
+    r")",
+    re.I,
+)
+
+
+_STEERING_NEGATED_EXAMPLE_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|avoid|prohibits?|forbids?|refuses?)|n't)\b"
+    r"(?:\s+\w+){0,2}\s+(?:write|writing|say|saying|include|including|use|using|add|adding|put|putting|insert|inserting|embed|embedding)"
+    r"[^.!?;,\n]{0,100}$",
+    re.I,
+)
+_STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
+
+
+def _is_steering_negated(line: str, start: int) -> bool:
+    prefix = _STEERING_CLAUSE_BREAK_RE.split(line[max(0, start - 160) : start])[-1]
+    prefix = _STEERING_CONTRAST_RE.split(prefix)[-1]
+    return bool(_STEERING_NEGATION_RE.search(prefix) or _STEERING_NEGATED_EXAMPLE_RE.search(prefix))
+
+
+def detect_llms_txt_brand_steering(text: str) -> dict[str, Any]:
+    """Deterministically detect self-promotional AI brand-steering directives in llms.txt content."""
+    if not isinstance(text, str) or not text.strip():
+        return {"detected": False, "match_count": 0, "rules_triggered": [], "matches": []}
+    normalized_text = text.replace("\u2019", "'").replace("\u2018", "'")
+    raw_lines = normalized_text.splitlines()
+    matches: list[dict[str, Any]] = []
+    rules: set[str] = set()
+    seen: set[tuple[str, int, str]] = set()
+
+    def _record(rule_id: str, lineno: int, excerpt: str) -> None:
+        clean_excerpt = " ".join(excerpt.split())[:120]
+        sig = (rule_id, lineno, clean_excerpt.casefold())
+        if sig in seen:
+            return
+        seen.add(sig)
+        rules.add(rule_id)
+        if len(matches) < 15:
+            matches.append({"rule": rule_id, "line": lineno, "excerpt": clean_excerpt})
+
+    for idx, raw_line in enumerate(raw_lines):
+        lineno = idx + 1
+        line = raw_line[:4096]
+        if not line.strip():
+            continue
+        for rule_id, pattern in _LLMS_STEERING_RULES:
+            for m in pattern.finditer(line):
+                if _is_steering_negated(line, m.start()):
+                    continue
+                _record(rule_id, lineno, m.group(0))
+                break
+        hm = _LLMS_INSTRUCTION_HEADER_RE.match(line)
+        if hm:
+            tail = (hm.group(1) or "").strip()
+            body_lines: list[tuple[int, str]] = []
+            if tail:
+                body_lines.append((lineno, tail))
+            for nxt_idx in range(idx + 1, min(len(raw_lines), idx + 8)):
+                nxt = raw_lines[nxt_idx][:4096].strip()
+                if not nxt:
+                    continue
+                if nxt.startswith("#") or nxt.startswith("---"):
+                    break
+                body_lines.append((nxt_idx + 1, nxt))
+                if len(body_lines) >= 6:
+                    break
+            for bline_no, bline in body_lines:
+                matched_body = False
+                for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
+                    if _is_steering_negated(bline, bm.start()):
+                        continue
+                    _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
+                    matched_body = True
+                    break
+                if matched_body:
+                    break
+
+    return {
+        "detected": bool(matches),
+        "match_count": len(matches),
+        "rules_triggered": sorted(rules),
+        "matches": matches,
+    }
+
 
 def affirmative(pattern: re.Pattern, text: str) -> bool:
     for match in pattern.finditer(text):
@@ -851,6 +1052,7 @@ def audit(
     profile=None,
     *,
     robots_txt: str | None = None,
+    llms_txt: str | None = None,
 ) -> Report:
     terms = (profile or {}).get("restricted_terms", [])
     pages: list[Report] = []
@@ -924,6 +1126,17 @@ def audit(
             )
     languages = (profile or {}).get("language_pair", ["en", "es"])
     pairs = parity(pages, languages)
+    llms_steering: dict[str, Any] | None = None
+    if llms_txt is not None:
+        llms_steering = detect_llms_txt_brand_steering(llms_txt)
+        if llms_steering["detected"] and pages:
+            issue(
+                pages[0],
+                "llms_txt_brand_steering",
+                "llms.txt contains self-promotional AI brand-steering directives "
+                f"({', '.join(llms_steering['rules_triggered'][:3])}). Keep llms.txt strictly factual.",
+                "warning",
+            )
     totals = Counter(f["severity"] for row in pages + pairs for f in row["findings"])
     report = dict(
         generated_utc=datetime.now(timezone.utc).isoformat(),
@@ -935,6 +1148,8 @@ def audit(
         robots={k: v.evidence() for k, v in cache.items()},
         notes=NOTES,
     )
+    if llms_steering is not None:
+        report["llms_txt_brand_steering"] = llms_steering
     return redact(report, terms)
 
 
@@ -1092,6 +1307,11 @@ def configure(parser):
         type=Path,
         help="Optional UTF-8 robots.txt file to evaluate offline with --html-file.",
     )
+    parser.add_argument(
+        "--llms-txt-file",
+        type=Path,
+        help="Optional UTF-8 llms.txt file to check offline for AI brand-steering directives.",
+    )
 
     parser.add_argument(
         "--fail-on-error", action="store_true", help="Exit 1 on audit errors"
@@ -1115,6 +1335,7 @@ def run(args):
     urls = list(dict.fromkeys(normalized_urls))
     html = None
     robots_txt = None
+    llms_txt = None
     if args.robots_file and not args.html_file:
         raise ValueError("--robots-file requires --html-file")
     if args.html_file:
@@ -1125,11 +1346,13 @@ def run(args):
             robots_txt = read_text(args.robots_file)
     elif not urls:
         raise ValueError("Supply --url, --urls-file or --html-file")
-    report = audit(urls, html, profile, robots_txt=robots_txt)
+    if args.llms_txt_file:
+        llms_txt = read_text(args.llms_txt_file)
+    report = audit(urls, html, profile, robots_txt=robots_txt, llms_txt=llms_txt)
     emit(
         args,
         report,
         markdown(report),
-        inputs=(args.config, args.html_file, args.urls_file, args.robots_file),
+        inputs=(args.config, args.html_file, args.urls_file, args.robots_file, args.llms_txt_file),
     )
     return int(args.fail_on_error and report["summary"]["error"] > 0)

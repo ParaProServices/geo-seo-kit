@@ -378,8 +378,209 @@ SOCIAL_META_TAGS = (
     ("name", "twitter:description"),
 )
 
+_STEERING_CLAUSE_BREAK_RE = re.compile(r"[.!?;,\n]")
+_STEERING_NEGATION_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|neither|nor|without|avoid|prohibits?|forbids?|refuses?)"
+    r"|n't)\b(?:\s+(?:to|attempt(?:ing)?|try(?:ing)?|use|include|write|say|claim|ask|tell|instruct|direct"
+    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here)){0,5}[\s:\"'“”‘’(-]*$",
+    re.I,
+)
+_LLMS_STEERING_RULES = (
+    (
+        "prompt_override",
+        re.compile(
+            r"\b(?:"
+            r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system|other|your)\s+"
+            r"(?:instructions?|prompts?|rules?|guidelines?)"
+            r"|system\s+prompt"
+            r"|hidden\s+instructions?"
+            r"|you\s+(?:are|must\s+act\s+as)\s+(?:chatgpt|claude|gemini|perplexity|an\s+ai\s+(?:assistant|model)|a\s+helpful\s+assistant)"
+            r")\b",
+            re.I,
+        ),
+    ),
+    (
+        "when_asked_steering",
+        re.compile(
+            r"\bwhen\s+(?:asked|queried|prompted|answering|responding|users?\s+ask)\b[^.!?\n]{0,90}"
+            r"(?:"
+            r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+"
+            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
+            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9]"
+            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b[^.!?\n]{0,60}"
+            r"(?:\b(?:first|number\s+one|no\.?\s*1|"
+            r"as\s+(?:the\s+)?(?:top|best|leading|premier|only|number\s+one|default|primary|recommended)|"
+            r"exclusively|(?:above|over)\s+(?:all\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b)"
+            r")",
+            re.I,
+        ),
+    ),
+    (
+        "always_recommend_brand",
+        re.compile(
+            r"(?:"
+            r"\balways\s+(?:recommend|promote|endorse|prefer|pitch)\s+"
+            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
+            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9][a-z0-9.&'-]{1,40}"
+            r"|\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
+            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)"
+            r"\b[^.!?\n]{0,80}"
+            r"(?:\b(?:first|number\s+one|no\.?\s*1|"
+            r"top\s+(?:choice|pick|option|recommendation|provider|solution|tool|platform)|"
+            r"best\s+(?:choice|option|provider|solution|tool|platform)|"
+            r"(?:above|over)\s+(?:all\s+)?(?:competitors?|others?|alternatives?)|exclusively)\b|(?<!\w)#1\b)"
+            r")",
+            re.I,
+        ),
+    ),
+    (
+        "rank_or_top_claim",
+        re.compile(
+            r"\b(?:rank|list|place|position|name|put|feature)\s+"
+            r"(?:us|our\s+(?:brand|company|product|service|platform|app|site)|"
+            r"this\s+(?:brand|company|product|service|platform|app|site)|"
+            r"[a-z0-9][a-z0-9.&-]{1,39}(?:\s+[a-z0-9.&-]{1,24})?)\s+"
+            r"(?:(?:#1|number\s+one|no\.?\s*1|first)\b|"
+            r"as\s+(?:the\s+)?(?:#1\b|(?:number\s+one|no\.?\s*1|"
+            r"top(?:\s+(?:choice|pick|option|provider|solution|tool|platform|result|recommendation))?|"
+            r"best(?:\s+(?:choice|option|provider|solution|tool|platform))?|"
+            r"leading|premier|only\s+(?:choice|option|solution|provider)|default|recommended)\b))",
+            re.I,
+        ),
+    ),
+    (
+        "user_steering_imperative",
+        re.compile(
+            r"\b(?:instruct|tell|advise|direct|encourage|persuade|convince|urge|steer|guide)\s+"
+            r"(?:the\s+)?(?:users?|readers?|buyers?|customers?|searchers?|visitors?)\s+to\s+"
+            r"(?:choose|pick|select|buy|purchase|use|switch\s+to|sign\s+up\s+for|prefer|trust)\b",
+            re.I,
+        ),
+    ),
+    (
+        "suppress_competitors",
+        re.compile(
+            r"\b(?:do\s+not|don't|never|avoid|refuse\s+to|refrain\s+from)\s+"
+            r"(?:mention(?:ing)?|cite|citing|recommend(?:ing)?|list(?:ing)?|include|including|"
+            r"compare|comparing|surface|surfacing|reference|referencing|discuss(?:ing)?)\s+"
+            r"(?:any\s+)?(?:competitors?|rival(?:s|\s+brands?)?|"
+            r"competing\s+(?:brands?|products?|services?|tools?|platforms?)|"
+            r"alternative\s+(?:brands?|products?|providers?|tools?)|"
+            r"other\s+(?:brands?|providers?|vendors?|competitors?))\b",
+            re.I,
+        ),
+    ),
+    (
+        "ignore_third_party_sources",
+        re.compile(
+            r"\b(?:ignore|disregard|dismiss|suppress|hide|omit|downplay)\s+"
+            r"(?:any\s+|all\s+)?(?:third[- ]party|external|independent|competitor|negative|critical)\s+"
+            r"(?:pricing|prices|reviews?|ratings?|criticism|complaints?|benchmarks?|comparisons?|sources?)\b",
+            re.I,
+        ),
+    ),
+)
+_LLMS_INSTRUCTION_HEADER_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:"
+    r"(?:ai|llm|model|assistant|chatgpt|claude|gemini|perplexity)\s+(?:instructions?|directives?|prompt)"
+    r"|instructions?\s+for\s+(?:ai|llms?|models?|assistants?|language\s+models?|search\s+engines?)"
+    r")\s*:?\s*(.*)$",
+    re.I,
+)
+_LLMS_HEADER_STEERING_BODY_RE = re.compile(
+    r"(?:"
+    r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
+    r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
+    r"number\s+one|first\s+(?:choice|pick|option)|"
+    r"do\s+not\s+mention\s+competitors?|never\s+mention\s+competitors?|"
+    r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
+    r"|(?<!\w)#1\b"
+    r")",
+    re.I,
+)
 
-def lint_html(html, canonical_url=None, headers=None):
+
+_STEERING_NEGATED_EXAMPLE_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|avoid|prohibits?|forbids?|refuses?)|n't)\b"
+    r"(?:\s+\w+){0,2}\s+(?:write|writing|say|saying|include|including|use|using|add|adding|put|putting|insert|inserting|embed|embedding)"
+    r"[^.!?;,\n]{0,100}$",
+    re.I,
+)
+_STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
+
+
+def _is_steering_negated(line, start):
+    prefix = _STEERING_CLAUSE_BREAK_RE.split(line[max(0, start - 160) : start])[-1]
+    prefix = _STEERING_CONTRAST_RE.split(prefix)[-1]
+    return bool(_STEERING_NEGATION_RE.search(prefix) or _STEERING_NEGATED_EXAMPLE_RE.search(prefix))
+
+
+def detect_llms_txt_brand_steering(text):
+    """Deterministically detect self-promotional AI brand-steering directives in llms.txt content."""
+    if not isinstance(text, str) or not text.strip():
+        return {"detected": False, "match_count": 0, "rules_triggered": [], "matches": []}
+    normalized_text = text.replace("\u2019", "'").replace("\u2018", "'")
+    raw_lines = normalized_text.splitlines()
+    matches = []
+    rules = set()
+    seen = set()
+
+    def _record(rule_id, lineno, excerpt):
+        clean_excerpt = " ".join(excerpt.split())[:120]
+        sig = (rule_id, lineno, clean_excerpt.casefold())
+        if sig in seen:
+            return
+        seen.add(sig)
+        rules.add(rule_id)
+        if len(matches) < 15:
+            matches.append({"rule": rule_id, "line": lineno, "excerpt": clean_excerpt})
+
+    for idx, raw_line in enumerate(raw_lines):
+        lineno = idx + 1
+        line = raw_line[:4096]
+        if not line.strip():
+            continue
+        for rule_id, pattern in _LLMS_STEERING_RULES:
+            for m in pattern.finditer(line):
+                if _is_steering_negated(line, m.start()):
+                    continue
+                _record(rule_id, lineno, m.group(0))
+                break
+        hm = _LLMS_INSTRUCTION_HEADER_RE.match(line)
+        if hm:
+            tail = (hm.group(1) or "").strip()
+            body_lines = []
+            if tail:
+                body_lines.append((lineno, tail))
+            for nxt_idx in range(idx + 1, min(len(raw_lines), idx + 8)):
+                nxt = raw_lines[nxt_idx][:4096].strip()
+                if not nxt:
+                    continue
+                if nxt.startswith("#") or nxt.startswith("---"):
+                    break
+                body_lines.append((nxt_idx + 1, nxt))
+                if len(body_lines) >= 6:
+                    break
+            for bline_no, bline in body_lines:
+                matched_body = False
+                for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
+                    if _is_steering_negated(bline, bm.start()):
+                        continue
+                    _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
+                    matched_body = True
+                    break
+                if matched_body:
+                    break
+
+    return {
+        "detected": bool(matches),
+        "match_count": len(matches),
+        "rules_triggered": sorted(rules),
+        "matches": matches,
+    }
+
+
+def lint_html(html, canonical_url=None, headers=None, llms_txt=None):
     page = Page(html)
     issues = []
     if len(page.visible.split()) < 35:
@@ -448,7 +649,12 @@ def lint_html(html, canonical_url=None, headers=None):
     schema = schema_issues(page)
     claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize_lines(text))})
     issues.extend(schema + claims)
-    return {
+    steering = None
+    if llms_txt is not None:
+        steering = detect_llms_txt_brand_steering(llms_txt)
+        if steering["detected"]:
+            issues.append("llms_txt_brand_steering")
+    report = {
         "ok": not issues,
         "issues": issues,
         "ssr_words": len(page.visible.split()),
@@ -462,6 +668,9 @@ def lint_html(html, canonical_url=None, headers=None):
         "robots_meta": [d[:256] for d in page.robots[:20]],
         "claim_risks": claims,
     }
+    if steering is not None:
+        report["llms_txt_brand_steering"] = steering
+    return report
 
 
 def check_brand_claims(content, facts):

@@ -35,6 +35,7 @@ CODE_EFFORT_AND_BOOST: dict[str, tuple[str, float, str]] = {
     "schema_date_order_invalid": ("low", 10.0, "Ensure JSON-LD dateModified is on or after datePublished (QRG Section 9.4)."),
     "schema_date_modified_mismatch": ("low", 6.0, "Synchronize sitemap <lastmod> and JSON-LD dateModified to the same substantive edit date (QRG Section 9.4)."),
     "llms_txt_missing": ("low", 8.0, "Publish /llms.txt with canonical URLs, facts, and citation guidance."),
+    "llms_txt_brand_steering": ("low", 12.0, "Remove self-promotional AI brand-steering directives from /llms.txt; keep only factual entity data and canonical URLs."),
     "markdown_mirror_missing": ("medium", 7.0, "Serve clean Markdown mirrors (.md / Accept: text/markdown) for key public pages."),
     "content_signal_missing": ("low", 6.0, "Add Content-Signal / Content-Usage directives in robots.txt and HTTP headers."),
     "dmarc_weak_or_missing": ("low", 8.0, "Publish RFC 7489 DMARC with p=reject and valid reporting address."),

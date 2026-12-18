@@ -159,8 +159,8 @@ CONSENSUS_ROW = obj(
 
 TOOLS = {
     "aeo_lint_html": (
-        "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots and risky claims.",
-        obj({"html": string(), "canonical_url": URL}, "html"),
+        "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",
+        obj({"html": string(), "canonical_url": URL, "llms_txt": string()}, "html"),
         lint_html,
     ),
     "aeo_lint_url": (
@@ -276,7 +276,7 @@ TOOLS = {
         analyze_bot_logs,
     ),
     "aeo_attribute_ai_traffic": (
-        "Join AI-referred visits/leads/revenue with optional bot hit counts and citation rates offline.",
+        "Join AI-referred visits/leads/revenue with optional bot hit counts, citation rates, and self-reported dark-traffic survey reconciliation offline.",
         obj(
             {
                 "referrals": {
@@ -288,6 +288,9 @@ TOOLS = {
                                 "leads": {"type": "integer", "minimum": 0},
                                 "conversions": {"type": "integer", "minimum": 0},
                                 "revenue_usd": {"type": "number"},
+                                "referrer": string(2048),
+                                "landing_url": string(2048),
+                                "googsrc": string(64),
                             },
                             "engine",
                         ),
@@ -316,6 +319,22 @@ TOOLS = {
                         "engine",
                     ),
                     max_items=50,
+                ),
+                "self_reported": array(
+                    {
+                        **obj(
+                            {
+                                "engine": string(100),
+                                "self_reported_source": string(200),
+                                "signups": {"type": "integer", "minimum": 0},
+                                "conversions": {"type": "integer", "minimum": 0},
+                                "revenue_usd": {"type": "number", "minimum": 0},
+                                "technical_source": string(100),
+                            }
+                        ),
+                        "minProperties": 1,
+                    },
+                    max_items=500,
                 ),
             },
             "referrals",
