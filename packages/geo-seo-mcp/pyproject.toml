@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-kit-mcp"
-version = "0.3.2"
+version = "0.3.3"
 description = "Read-only MCP tools for answer extractability, brand claims and source freshness"
 readme = "README.md"
 license = "MIT AND CC-BY-SA-3.0"

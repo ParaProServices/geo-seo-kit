@@ -27,7 +27,7 @@ class Distribution(unittest.TestCase):
         self.assertEqual(manifest["packages"][0]["transport"], {"type": "stdio"})
         self.assertRegex(manifest["name"], r"^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$")
         self.assertFalse(manifest["name"].startswith("io.github.example/"))
-        self.assertEqual(manifest["name"], "io.github.paraproservices/geo-seo-mcp")
+        self.assertEqual(manifest["name"], "io.github.ParaProServices/geo-seo-mcp")
         self.assertLessEqual(len(manifest["description"]), 100)
         self.assertNotEqual(manifest["packages"][0]["version"], "latest")
         self.assertTrue(manifest["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/"))
