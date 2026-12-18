@@ -95,11 +95,30 @@ def _is_schema_context(ctx: Any) -> bool:
     return False
 
 
-def _norm_url_pair(url: str) -> tuple[str, str]:
+def _format_host_port(sp) -> str:
+    host = (sp.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = sp.port
+    except ValueError:
+        port = None
+    scheme = sp.scheme.lower()
+    if port is not None and not (
+        (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    ):
+        return f"{host}:{port}"
+    return host
+
+
+def _norm_url_pair(url: str, base_url: str = "") -> tuple[str, str]:
     """Return (normalized_with_fragment, normalized_without_fragment) for reliable noindex matching."""
     raw = str(url or "").strip()
     if not raw:
         return ("", "")
+    sp_raw = urlsplit(raw)
+    if base_url and not sp_raw.scheme:
+        raw = urljoin(base_url, raw)
     sp = urlsplit(raw)
     if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
         return (raw.casefold(), raw.split("#", 1)[0].casefold())
@@ -107,12 +126,12 @@ def _norm_url_pair(url: str) -> tuple[str, str]:
         base = normalized(raw)
     except ValueError:
         path = sp.path or "/"
-        base = f"{sp.scheme.lower()}://{sp.hostname.lower()}{path}" + (f"?{sp.query}" if sp.query else "")
+        base = f"{sp.scheme.lower()}://{_format_host_port(sp)}{path}" + (f"?{sp.query}" if sp.query else "")
     bs = urlsplit(base)
     path = bs.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
-    no_frag = f"{bs.scheme.lower()}://{(bs.hostname or '').lower()}{path}" + (
+    no_frag = f"{bs.scheme.lower()}://{_format_host_port(bs)}{path}" + (
         f"?{bs.query}" if bs.query else ""
     )
     with_frag = f"{no_frag}#{sp.fragment}" if sp.fragment else no_frag
@@ -280,7 +299,7 @@ def audit_schema(
     noindex_index: dict[str, str] = {}
     noindex_urls_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
     for nu in noindex_urls_clean:
-        wf, nf = _norm_url_pair(nu)
+        wf, nf = _norm_url_pair(nu, base_url=url)
         if wf:
             noindex_index[wf] = nu
         if nf:
@@ -299,15 +318,60 @@ def audit_schema(
             "Add Schema.org JSON-LD (e.g., Organization, WebSite, WebPage, Article, FAQPage) matching visible SSR content.",
         )
 
+    def _id_key(value: str) -> str:
+        raw = value.strip()
+        if not raw:
+            return ""
+        # Resolve local fragments and relative paths against the document URL when available.
+        try:
+            sp_raw = urlsplit(raw)
+        except ValueError:
+            return raw
+        key = urljoin(url, raw) if url and not sp_raw.scheme else raw
+        # Canonicalize scheme, host, normalized non-default port, and empty root path
+        # so `#org`, `https://site#org`, and `https://site/#org` map to one canonical key.
+        try:
+            parts = urlsplit(key)
+        except ValueError:
+            return key
+        if parts.scheme.lower() in ("http", "https") and parts.hostname:
+            host_port = _format_host_port(parts)
+            path = parts.path or "/"
+            frag = f"#{parts.fragment}" if parts.fragment else ""
+            query = f"?{parts.query}" if parts.query else ""
+            return f"{parts.scheme.lower()}://{host_port}{path}{query}{frag}"
+        return key
+
     # 3. Walk JSON-LD graph: collect nodes, @id definitions, @id references, edges, and noindex leaks
     nodes_report: list[dict[str, Any]] = []
-    defined_ids: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    defined_ids_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    raw_defined_ids: set[str] = set()
     referenced_ids: set[str] = set()
     ref_sources: dict[str, list[str]] = defaultdict(list)
     edges: dict[str, set[str]] = defaultdict(set)
     leaked_refs: list[dict[str, Any]] = []
     seen_leaks: set[tuple[str, str, str]] = set()
     unique_types: set[str] = set()
+    pending_faq_refs: list[tuple[str, str]] = []
+    pending_dataset_creator_refs: list[tuple[int, str, str]] = []
+
+    def _validate_dataset_creator_node(creator: dict[str, Any], c_idx: int, ref_label: str | None = None) -> None:
+        raw_c_types = _as_list(creator.get("@type"))
+        c_types = _types(creator)
+        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
+        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
+            found_desc = (
+                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
+                if c_types and len(c_types) == len(raw_c_types)
+                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
+            )
+            via_ref = f" (via `@id`: `{ref_label}`)" if ref_label else ""
+            add_finding(
+                "schema_dataset_creator_type",
+                "medium",
+                f"Dataset `creator` entry #{c_idx}{via_ref} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
+            )
 
     def _check_leakage(node: dict[str, Any], node_id: str, node_types: list[str]) -> None:
         if not noindex_index:
@@ -316,7 +380,7 @@ def audit_schema(
             if field_name not in node:
                 continue
             for val in _extract_urls_from_value(node[field_name]):
-                wf, nf = _norm_url_pair(val)
+                wf, nf = _norm_url_pair(val, base_url=url)
                 matched = noindex_index.get(wf) or noindex_index.get(nf)
                 if matched:
                     sig = (field_name, val, matched)
@@ -341,7 +405,8 @@ def audit_schema(
     def _audit_node(
         node: dict[str, Any],
         block_num: int,
-        parent_id: str | None = None,
+        parent_key: str | None = None,
+        parent_raw_id: str | None = None,
         is_top_level: bool = False,
         depth: int = 0,
     ) -> None:
@@ -356,25 +421,30 @@ def audit_schema(
 
         if _is_id_only_ref(node):
             ref_id = node["@id"].strip()
+            ref_key = _id_key(ref_id)
             referenced_ids.add(ref_id)
-            if parent_id:
-                edges[parent_id].add(ref_id)
-                ref_sources[ref_id].append(parent_id)
+            if parent_key:
+                edges[parent_key].add(ref_key)
+                ref_sources[ref_id].append(parent_raw_id or parent_key)
             else:
                 ref_sources[ref_id].append(f"block#{block_num}")
             _check_leakage(node, ref_id, [])
             return
 
         node_id = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
+        node_key = _id_key(node_id) if node_id else ""
         types = _types(node)
 
-        if parent_id and node_id:
-            edges[parent_id].add(node_id)
+        if parent_key and node_key:
+            edges[parent_key].add(node_key)
 
         # Record @id definition if node defines a type or properties beyond @id/@context
         extra_keys = set(node.keys()) - {"@id", "@context"}
-        if node_id and (types or extra_keys):
-            defined_ids[node_id].append({"block": block_num, "types": types})
+        if node_key and (types or extra_keys):
+            defined_ids_by_key[node_key].append(
+                {"block": block_num, "types": types, "raw_id": node_id, "node": node}
+            )
+            raw_defined_ids.add(node_id)
 
         if not types:
             # Top-level or nested node without @type and not an @id-only ref
@@ -442,7 +512,11 @@ def audit_schema(
             if "FAQPage" in types and _is_nonempty(node.get("mainEntity")):
                 questions = _as_list(node.get("mainEntity"))
                 for q in questions:
-                    if isinstance(q, dict) and (_is_id_only_ref(q) or "Question" in _types(q)):
+                    if isinstance(q, dict) and _is_id_only_ref(q):
+                        raw_ref = q["@id"].strip()
+                        pending_faq_refs.append((_id_key(raw_ref), raw_ref))
+                        continue
+                    if isinstance(q, dict) and "Question" in _types(q):
                         continue
                     add_finding(
                         "schema_faq_invalid_item",
@@ -468,22 +542,10 @@ def audit_schema(
                 for c_idx, creator in enumerate(creators, 1):
                     if isinstance(creator, dict):
                         if _is_id_only_ref(creator):
+                            raw_ref = creator["@id"].strip()
+                            pending_dataset_creator_refs.append((c_idx, _id_key(raw_ref), raw_ref))
                             continue
-                        raw_c_types = _as_list(creator.get("@type"))
-                        c_types = _types(creator)
-                        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
-                        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
-                            found_desc = (
-                                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
-                                if c_types and len(c_types) == len(raw_c_types)
-                                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
-                            )
-                            add_finding(
-                                "schema_dataset_creator_type",
-                                "medium",
-                                f"Dataset `creator` entry #{c_idx} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
-                                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
-                            )
+                        _validate_dataset_creator_node(creator, c_idx)
                     else:
                         add_finding(
                             "schema_dataset_creator_type",
@@ -506,16 +568,31 @@ def audit_schema(
         _check_leakage(node, node_id, types)
 
         # Recurse into nested dicts/lists
-        current_id = node_id or parent_id
+        current_key = node_key or parent_key
+        current_raw_id = node_id or parent_raw_id
         for key, val in node.items():
             if key in ("@context", "@type", "@id"):
                 continue
             if isinstance(val, dict):
-                _audit_node(val, block_num, parent_id=current_id, is_top_level=False, depth=depth + 1)
+                _audit_node(
+                    val,
+                    block_num,
+                    parent_key=current_key,
+                    parent_raw_id=current_raw_id,
+                    is_top_level=False,
+                    depth=depth + 1,
+                )
             elif isinstance(val, list):
                 for elem in val:
                     if isinstance(elem, dict):
-                        _audit_node(elem, block_num, parent_id=current_id, is_top_level=False, depth=depth + 1)
+                        _audit_node(
+                            elem,
+                            block_num,
+                            parent_key=current_key,
+                            parent_raw_id=current_raw_id,
+                            is_top_level=False,
+                            depth=depth + 1,
+                        )
 
     for block_num, doc_obj in parsed_docs:
         if not doc_obj:
@@ -555,7 +632,7 @@ def audit_schema(
                     continue
                 for gnode in graph:
                     if isinstance(gnode, dict):
-                        _audit_node(gnode, block_num, parent_id=None, is_top_level=True, depth=0)
+                        _audit_node(gnode, block_num, parent_key=None, parent_raw_id=None, is_top_level=True, depth=0)
                     else:
                         add_finding(
                             "schema_invalid_graph_node",
@@ -564,38 +641,49 @@ def audit_schema(
                             "Ensure every item inside `@graph` is a JSON object.",
                         )
             else:
-                _audit_node(root, block_num, parent_id=None, is_top_level=True, depth=0)
+                _audit_node(root, block_num, parent_key=None, parent_raw_id=None, is_top_level=True, depth=0)
 
-    # 4. @id graph integrity checks
-    duplicate_ids = sorted(id_val for id_val, defs in defined_ids.items() if len(defs) > 1)
+    # 3b. Second pass: validate locally defined @id references for FAQPage.mainEntity & Dataset.creator
+    for ref_key, raw_ref in pending_faq_refs:
+        defs = defined_ids_by_key.get(ref_key)
+        if not defs:
+            continue
+        if not any("Question" in d["types"] for d in defs):
+            found_types = sorted({t for d in defs for t in d["types"]})
+            add_finding(
+                "schema_faq_invalid_item",
+                "high",
+                f"FAQPage `mainEntity` reference `{raw_ref}` resolves to `@type` {found_types or ['missing']} instead of `Question`.",
+                "Ensure every FAQPage `mainEntity` `@id` reference resolves to a `@type: Question` node.",
+            )
+
+    for c_idx, ref_key, raw_ref in pending_dataset_creator_refs:
+        defs = defined_ids_by_key.get(ref_key)
+        if not defs:
+            continue
+        for d in defs:
+            _validate_dataset_creator_node(d["node"], c_idx, ref_label=raw_ref)
+
+    # 4. @id graph integrity checks (all canonicalized via _id_key)
+    duplicate_ids = sorted(id_key for id_key, defs in defined_ids_by_key.items() if len(defs) > 1)
     for dup in duplicate_ids:
-        blocks = [d["block"] for d in defined_ids[dup]]
+        defs = defined_ids_by_key[dup]
+        blocks = [d["block"] for d in defs]
+        raw_forms = sorted({d["raw_id"] for d in defs})
+        forms_note = f" (forms {raw_forms})" if len(raw_forms) > 1 else ""
         add_finding(
             "schema_duplicate_id",
             "high",
-            f"Duplicate `@id` definition `{dup}` appears {len(defined_ids[dup])} times (blocks {blocks}).",
+            f"Duplicate `@id` definition `{dup}`{forms_note} appears {len(defs)} times (blocks {blocks}).",
             "Define each `@id` entity once and reference it elsewhere with `{\"@id\": \"...\"}`.",
         )
 
-    def _id_key(value: str) -> str:
-        # A local fragment such as `#org` names `<document url>#org`; compare resolved forms.
-        key = urljoin(url, value) if url and value.startswith("#") else value
-        # An http(s) origin with an empty path is the same resource as its `/` root, so
-        # `https://site#org` and `https://site/#org` name one node.
-        try:
-            parts = urlsplit(key)
-        except ValueError:
-            return key
-        if parts.scheme.lower() in ("http", "https") and parts.netloc and not parts.path:
-            return parts._replace(path="/").geturl()
-        return key
-
-    defined_keys = {_id_key(id_val) for id_val in defined_ids}
+    defined_keys = set(defined_ids_by_key.keys())
     dangling_refs = sorted(ref_id for ref_id in referenced_ids if _id_key(ref_id) not in defined_keys)
     page_base_nf = _norm_url_pair(url)[1] if url else ""
     for dref in dangling_refs:
         is_local_frag = dref.startswith("#") or (
-            page_base_nf and "#" in dref and _norm_url_pair(dref)[1] == page_base_nf
+            page_base_nf and "#" in dref and _norm_url_pair(dref, base_url=url)[1] == page_base_nf
         )
         sev = "high" if is_local_frag else "medium"
         add_finding(
@@ -642,7 +730,7 @@ def audit_schema(
             "syntax_errors": syntax_errors,
             "nodes_audited": len(nodes_report),
             "unique_types": sorted(unique_types),
-            "defined_ids": len(defined_ids),
+            "defined_ids": len(defined_ids_by_key),
             "duplicate_ids": len(duplicate_ids),
             "dangling_refs": len(dangling_refs),
             "cycles": len(cycles),
@@ -650,7 +738,7 @@ def audit_schema(
         },
         "nodes": nodes_report,
         "id_graph": {
-            "defined_ids": sorted(defined_ids.keys()),
+            "defined_ids": sorted(defined_ids_by_key.keys()),
             "duplicate_ids": duplicate_ids,
             "referenced_ids": sorted(referenced_ids),
             "dangling_refs": dangling_refs,

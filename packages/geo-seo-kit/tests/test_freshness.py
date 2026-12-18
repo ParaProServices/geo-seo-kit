@@ -239,7 +239,7 @@ class FreshnessTests(unittest.TestCase):
             "sha256": "a" * 64,
         }
         offline_base = {
-            "version": 1,
+            "version": freshness.VERSION,
             "captured_at_utc": "2026-01-01T00:00:00Z",
             "result": "baseline",
             "sources": [valid_offline_row],

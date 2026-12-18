@@ -375,17 +375,17 @@ export async function GET() {{
 import React from "react";
 
 export const AI_DISCOVERY_CHANNELS = [
-  "ChatGPT",
-  "Perplexity",
-  "Google AI Overviews / AI Mode",
-  "Google AI (UK)",
-  "Claude",
-  "Microsoft Copilot",
-  "Grok",
-  "Google Search",
-  "YouTube",
-  "Referral / Colleague",
-  "Other",
+  { value: "chatgpt", label: "ChatGPT" },
+  { value: "perplexity", label: "Perplexity" },
+  { value: "gemini", label: "Google AI Overviews / AI Mode" },
+  { value: "google_ai_uk", label: "Google AI (UK)" },
+  { value: "claude", label: "Claude" },
+  { value: "copilot", label: "Microsoft Copilot" },
+  { value: "grok", label: "Grok" },
+  { value: "google_search", label: "Google Search" },
+  { value: "youtube", label: "YouTube" },
+  { value: "referral", label: "Referral / Colleague" },
+  { value: "other", label: "Other" },
 ] as const;
 
 /** Query parameter observed on Google UK Search Generative AI referral clicks (googsrc=ai-uk). */
@@ -417,8 +417,8 @@ export function AiAttributionSurvey({
       >
         <option value="">Select an option…</option>
         {AI_DISCOVERY_CHANNELS.map((channel) => (
-          <option key={channel} value={channel}>
-            {channel}
+          <option key={channel.value} value={channel.value}>
+            {channel.label}
           </option>
         ))}
       </select>

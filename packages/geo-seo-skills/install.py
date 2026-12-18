@@ -59,6 +59,7 @@ def _publish_all(files, created_dirs):
     staged = {}
     rollbacks = {}
     committed = []
+    retained_rollbacks = set()
     try:
         for path, data in files.items():
             staged[path] = _stage_file(path, data)
@@ -67,24 +68,42 @@ def _publish_all(files, created_dirs):
         for path, temp in staged.items():
             os.replace(temp, path)
             committed.append(path)
-    except BaseException:
+    except BaseException as exc:
+        rollback_errors = []
         for path in reversed(committed):
             try:
                 if path in rollbacks:
                     os.replace(rollbacks[path], path)
                 else:
                     path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                if path in rollbacks:
+                    retained_rollbacks.add(rollbacks[path])
+                    rollback_errors.append(
+                        f"{path} (restore failed: {rb_exc}; backup preserved at {rollbacks[path]})"
+                    )
+                else:
+                    rollback_errors.append(
+                        f"{path} (cleanup failed: {rb_exc}; manual removal required)"
+                    )
         for temp in (*staged.values(), *rollbacks.values()):
+            if temp in retained_rollbacks:
+                continue
             try:
                 temp.unlink(missing_ok=True)
             except OSError:
                 pass
         _cleanup_dirs(created_dirs)
+        if rollback_errors:
+            raise OSError(
+                f"Skill installation failed ({exc}); rollback incomplete — "
+                f"manual recovery required for: {'; '.join(rollback_errors)}"
+            ) from exc
         raise
     finally:
         for temp in (*staged.values(), *rollbacks.values()):
+            if temp in retained_rollbacks:
+                continue
             try:
                 temp.unlink(missing_ok=True)
             except OSError:

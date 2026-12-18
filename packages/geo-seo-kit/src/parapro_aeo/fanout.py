@@ -186,11 +186,14 @@ def _normalize_host(raw: str) -> str:
     s = raw.strip().lower()
     if not s:
         return ""
-    if "://" not in s and "/" not in s and " " not in s:
+    if "://" not in s and "/" not in s and " " not in s and not s.startswith("[") and s.count(":") <= 1:
         host = s.split(":", 1)[0]
     else:
-        sp = urlsplit(s if "://" in s else f"https://{s}")
-        host = (sp.hostname or "").lower()
+        try:
+            sp = urlsplit(s if "://" in s else f"https://{s}")
+            host = (sp.hostname or "").lower()
+        except ValueError:
+            host = ""
     if host.startswith("www."):
         host = host[4:]
     return host.rstrip(".")
@@ -202,11 +205,28 @@ def _normalize_url(raw: Any) -> str:
     s = raw.strip()
     if not s:
         return ""
-    sp = urlsplit(s)
+    try:
+        sp = urlsplit(s)
+    except ValueError:
+        return ""
     if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
         return ""
     host = sp.hostname.lower()
-    port = f":{sp.port}" if sp.port and not ((sp.scheme.lower() == "https" and sp.port == 443) or (sp.scheme.lower() == "http" and sp.port == 80)) else ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port_num = sp.port
+    except ValueError:
+        return ""
+    port = (
+        f":{port_num}"
+        if port_num
+        and not (
+            (sp.scheme.lower() == "https" and port_num == 443)
+            or (sp.scheme.lower() == "http" and port_num == 80)
+        )
+        else ""
+    )
     path = sp.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
@@ -293,12 +313,15 @@ def _extract_text_parts(value: Any) -> list[str]:
     return []
 
 
-def _dedupe_preserve(items: list[str]) -> list[str]:
+def _dedupe_preserve(items: list[str], *, casefold: bool = False) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for item in items:
-        if item and item not in seen:
-            seen.add(item)
+        if not item:
+            continue
+        key = item.casefold() if casefold else item
+        if key not in seen:
+            seen.add(key)
             out.append(item)
     return out
 
@@ -503,7 +526,7 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "format": fmt,
         "engine": engine or "unknown",
         "prompt": prompt,
-        "queries": _dedupe_preserve(queries),
+        "queries": _dedupe_preserve(queries, casefold=True),
         "raw_queries": queries,
         "pulled_urls": _dedupe_preserve(pulled_urls),
         "cited_urls": _dedupe_preserve(cited_urls),
@@ -685,8 +708,7 @@ def _check_cited_not_top_ranked(
 def _conversion_rate(pulled_set: set[str], cited_set: set[str]) -> float | None:
     if not pulled_set:
         return None
-    denom = len(pulled_set | cited_set)
-    return round(100.0 * len(cited_set) / denom, 1)
+    return round(100.0 * len(pulled_set & cited_set) / len(pulled_set), 1)
 
 
 def _classify_bucket(
@@ -791,8 +813,12 @@ def analyze_fanout(
             cf = q.casefold()
             query_canon.setdefault(cf, q)
             query_occurrences[cf] += 1
+        trace_seen_cf: set[str] = set()
         for q in tr["queries"]:
             cf = q.casefold()
+            if cf in trace_seen_cf:
+                continue
+            trace_seen_cf.add(cf)
             query_canon.setdefault(cf, q)
             query_trace_count[cf] += 1
             query_engines[cf].add(tr["engine"])
@@ -847,22 +873,26 @@ def analyze_fanout(
 
     recurring_queries = [q for q in unique_queries_report if q["count"] >= 2]
 
-    # Build funnel domain reports
+    # Build funnel domain reports (read-only .get() prevents defaultdict auto-insertion)
     all_domains = sorted(
         set(domain_pulled_urls) | set(domain_cited_urls),
-        key=lambda d: (-len(domain_cited_urls[d]), -len(domain_pulled_urls[d]), d),
+        key=lambda d: (
+            -len(domain_cited_urls.get(d, set())),
+            -len(domain_pulled_urls.get(d, set())),
+            d,
+        ),
     )
     pulled_domains_report: list[dict[str, Any]] = []
     cited_domains_report: list[dict[str, Any]] = []
     for dom in all_domains:
-        p_urls = domain_pulled_urls[dom]
-        c_urls = domain_cited_urls[dom]
+        p_urls = domain_pulled_urls.get(dom, set())
+        c_urls = domain_cited_urls.get(dom, set())
         row = {
             "domain": dom,
             "pulled_urls": len(p_urls),
             "cited_urls": len(c_urls),
-            "pulled_hits": domain_pulled_hits[dom],
-            "cited_hits": domain_cited_hits[dom],
+            "pulled_hits": domain_pulled_hits.get(dom, 0),
+            "cited_hits": domain_cited_hits.get(dom, 0),
             "pulled_to_cited_rate_pct": _conversion_rate(p_urls, c_urls),
             "is_brand": _is_brand_host(dom, brand_hosts),
         }
@@ -873,6 +903,7 @@ def analyze_fanout(
 
     unique_pulled_set = set(all_pulled_urls)
     unique_cited_set = set(all_cited_urls)
+    unmatched_cited_set = unique_cited_set - unique_pulled_set
     overall_rate = _conversion_rate(unique_pulled_set, unique_cited_set)
 
     brand_pulled_set = {u for u in unique_pulled_set if _is_brand_host(_url_host(u), brand_hosts)}
@@ -1017,9 +1048,10 @@ def analyze_fanout(
             "unique_queries": len(unique_queries_report),
             "recurring_queries": len(recurring_queries),
             "total_pulled_urls": len(unique_pulled_set),
-            "total_pulled_domains": len(domain_pulled_urls),
+            "total_pulled_domains": len(pulled_domains_report),
             "total_cited_urls": len(unique_cited_set),
-            "total_cited_domains": len(domain_cited_urls),
+            "total_cited_domains": len(cited_domains_report),
+            "unmatched_cited_urls": len(unmatched_cited_set),
             "pulled_to_cited_rate_pct": overall_rate,
             "brand_bucket": overall_bucket,
             "brand_fanout_queries": len(brand_queries_seen),
@@ -1048,6 +1080,7 @@ def analyze_fanout(
         "funnel": {
             "pulled_urls": sorted(unique_pulled_set),
             "cited_urls": sorted(unique_cited_set),
+            "unmatched_cited_urls": sorted(unmatched_cited_set),
             "pulled_domains": pulled_domains_report,
             "cited_domains": cited_domains_report,
             "pulled_to_cited_rate_pct": overall_rate,

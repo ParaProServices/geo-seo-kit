@@ -2,31 +2,82 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from .common import decode_json, emit, read_text, report_options
 
 
+_SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3}
+_RANK_TO_BUCKET = {0: "info", 1: "low", 2: "medium", 3: "high"}
+
+
+def _append_finding(
+    items: list[dict[str, Any]],
+    *,
+    code: str,
+    severity: str,
+    url: str,
+    urls: Any = None,
+    message: str = "",
+) -> None:
+    if not url and isinstance(urls, list):
+        expanded = [str(u).strip() for u in urls if str(u).strip()]
+        if expanded:
+            for item_url in expanded:
+                items.append(
+                    {
+                        "code": code,
+                        "severity": severity,
+                        "url": item_url,
+                        "message": message,
+                    }
+                )
+            return
+    items.append(
+        {
+            "code": code,
+            "severity": severity,
+            "url": url,
+            "message": message,
+        }
+    )
+
+
+def _is_accuracy_results_report(report: dict[str, Any]) -> bool:
+    results = report.get("results")
+    if not isinstance(results, list):
+        return False
+    if "severity_counts" in report or "citation_counts" in report:
+        return True
+    if results and all(isinstance(r, dict) and ("findings" in r or "citation_status" in r) for r in results):
+        return True
+    return False
+
+
 def _extract_findings(report: Any) -> list[dict[str, Any]]:
     if not isinstance(report, dict):
         raise ValueError("Report must be a JSON object")
     items: list[dict[str, Any]] = []
+    recognized = False
+
     if isinstance(report.get("findings"), list):
+        recognized = True
         for f in report["findings"]:
             if isinstance(f, dict):
-                items.append(
-                    {
-                        "code": str(f.get("code") or "unknown"),
-                        "severity": str(f.get("severity") or "medium").lower(),
-                        "url": str(f.get("url") or ""),
-                        "message": str(f.get("message") or ""),
-                    }
+                _append_finding(
+                    items,
+                    code=str(f.get("code") or f.get("rule") or "unknown"),
+                    severity=str(f.get("severity") or "medium").lower(),
+                    url=str(f.get("url") or ""),
+                    urls=f.get("urls"),
+                    message=str(f.get("message") or ""),
                 )
+
     for key in ("pages", "pairs"):
         if not isinstance(report.get(key), list):
             continue
+        recognized = True
         for p in report[key]:
             if not isinstance(p, dict):
                 continue
@@ -36,15 +87,63 @@ def _extract_findings(report: Any) -> list[dict[str, Any]]:
                 p_url = " ".join(str(p.get(lang, "")) for lang in languages).strip()
             for f in p.get("findings") or []:
                 if isinstance(f, dict):
-                    items.append(
-                        {
-                            "code": str(f.get("code") or "unknown"),
-                            "severity": str(f.get("severity") or "warning").lower(),
-                            "url": str(f.get("url") or p_url),
-                            "message": str(f.get("message") or ""),
-                        }
+                    _append_finding(
+                        items,
+                        code=str(f.get("code") or f.get("rule") or "unknown"),
+                        severity=str(f.get("severity") or "warning").lower(),
+                        url=str(f.get("url") or p_url),
+                        urls=f.get("urls"),
+                        message=str(f.get("message") or ""),
                     )
+
+    if _is_accuracy_results_report(report):
+        recognized = True
+        for idx, row in enumerate(report["results"], 1):
+            if not isinstance(row, dict):
+                continue
+            target_parts = [
+                str(row.get("brand") or "").strip(),
+                str(row.get("prompt_id") or "").strip(),
+                str(row.get("engine") or "").strip(),
+                f"#{row.get('index', idx)}",
+            ]
+            target = ":".join(p for p in target_parts if p)
+            row_findings = [f for f in (row.get("findings") or []) if isinstance(f, dict)]
+            row_status = str(row.get("citation_status") or "").strip().lower()
+            row_sev = str(row.get("severity") or "medium").lower()
+            emitted_codes: set[str] = set()
+            for rf in row_findings:
+                code = str(rf.get("code") or rf.get("rule") or "accuracy_finding")
+                sev = str(rf.get("severity") or row_sev or "high").lower()
+                msg = str(rf.get("message") or (f"{row_status}: {code}" if row_status else code))
+                emitted_codes.add(code)
+                _append_finding(
+                    items,
+                    code=code,
+                    severity=sev,
+                    url=str(rf.get("url") or target),
+                    urls=rf.get("urls"),
+                    message=msg,
+                )
+            if row_status == "unsupported_mention" and "missing_citation" not in emitted_codes:
+                _append_finding(
+                    items,
+                    code="unsupported_mention",
+                    severity="medium_unsupported",
+                    url=target,
+                    message=f"Unsupported mention for {row.get('brand') or 'brand'}",
+                )
+            elif row_status == "hallucinated_claim" and not row_findings:
+                _append_finding(
+                    items,
+                    code="hallucinated_claim",
+                    severity=row_sev if row_sev and row_sev != "pass" else "high_entity_drift",
+                    url=target,
+                    message=f"Hallucinated claim for {row.get('brand') or 'brand'}",
+                )
+
     if isinstance(report.get("silent_block_alerts"), list):
+        recognized = True
         for a in report["silent_block_alerts"]:
             if isinstance(a, dict):
                 items.append(
@@ -55,7 +154,9 @@ def _extract_findings(report: Any) -> list[dict[str, Any]]:
                         "message": f"{a.get('bot')} blocked {a.get('blocked_hits')} times",
                     }
                 )
+
     if isinstance(report.get("drift_findings"), list):
+        recognized = True
         for d in report["drift_findings"]:
             if isinstance(d, dict):
                 items.append(
@@ -66,14 +167,27 @@ def _extract_findings(report: Any) -> list[dict[str, Any]]:
                         "message": ", ".join(str(x) for x in d.get("issues") or []),
                     }
                 )
+
+    if not recognized:
+        raise ValueError(
+            "Unsupported or unrecognized report format: expected findings, pages, pairs, "
+            "accuracy results, silent_block_alerts, or drift_findings"
+        )
     return items
 
 
 def _severity_bucket(sev: str) -> str:
-    s = sev.lower()
-    if s in ("critical", "high", "error"):
+    s = sev.strip().lower()
+    if s in (
+        "critical",
+        "high",
+        "error",
+        "critical_legal_risk",
+        "high_entity_drift",
+        "hallucinated_claim",
+    ):
         return "high"
-    if s in ("medium", "warning", "warn"):
+    if s in ("medium", "warning", "warn", "medium_unsupported"):
         return "medium"
     if s == "low":
         return "low"
@@ -119,12 +233,37 @@ def evaluate_gate(
     resolved_count = 0
     if baseline is not None:
         base_findings = [f for f in _extract_findings(baseline) if f["code"] not in ignored]
-        base_sigs = {_sig(f) for f in base_findings if _severity_bucket(f["severity"]) != "info"}
-        curr_sigs = {_sig(f) for f in findings if _severity_bucket(f["severity"]) != "info"}
+        base_ranks: dict[tuple[str, str], int] = {}
+        for f in base_findings:
+            rank = _SEVERITY_RANK[_severity_bucket(f["severity"])]
+            if rank > 0:
+                sig = _sig(f)
+                if rank > base_ranks.get(sig, 0):
+                    base_ranks[sig] = rank
+        curr_ranks: dict[tuple[str, str], int] = {}
+        seen_reg_sigs: set[tuple[str, str]] = set()
         for f in findings:
-            if _severity_bucket(f["severity"]) != "info" and _sig(f) not in base_sigs:
-                new_regressions.append(f)
-        resolved_count = len(base_sigs - curr_sigs)
+            rank = _SEVERITY_RANK[_severity_bucket(f["severity"])]
+            if rank <= 0:
+                continue
+            sig = _sig(f)
+            if rank > curr_ranks.get(sig, 0):
+                curr_ranks[sig] = rank
+            prev_rank = base_ranks.get(sig)
+            if prev_rank is None:
+                if sig not in seen_reg_sigs:
+                    seen_reg_sigs.add(sig)
+                    new_regressions.append(f)
+            elif rank > prev_rank and sig not in seen_reg_sigs:
+                seen_reg_sigs.add(sig)
+                new_regressions.append(
+                    {
+                        **f,
+                        "regression_type": "severity_worsened",
+                        "baseline_severity": _RANK_TO_BUCKET[prev_rank],
+                    }
+                )
+        resolved_count = len(set(base_ranks) - set(curr_ranks))
         if new_regressions:
             reasons.append(f"{len(new_regressions)} new regression finding(s) vs baseline")
 

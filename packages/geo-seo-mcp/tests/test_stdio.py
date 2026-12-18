@@ -167,6 +167,49 @@ class Protocol(unittest.TestCase):
         self.assertIn("Usage: geo-seo-mcp", err.getvalue())
         self.assertNotIn("parapro-aeo-mcp", err.getvalue())
 
+    def test_astra_r5_blockers_return_tool_error_never_internal_error(self):
+        # B1: all 4 malformed nested fanout payloads must return tool isError=True (never -32603)
+        # B2: malformed HTML in aeo_audit_schema & aeo_check_md_parity must return tool isError=True (never -32603)
+        # NIT 4: aggregate revenue overflow (2 x 1e308) must return tool isError=True (never serialization error)
+        calls = [
+            (10, "aeo_analyze_fanout", {"traces": {"output": [{"type": "message", "content": 1}]}}),
+            (
+                11,
+                "aeo_analyze_fanout",
+                {"traces": {"output": [{"type": "message", "content": [{"type": "text", "annotations": True}]}]}},
+            ),
+            (12, "aeo_analyze_fanout", {"traces": {"messages": [{"author": "user"}]}}),
+            (13, "aeo_analyze_fanout", {"traces": {"mapping": {"a": {"message": {"author": "user"}}}}}),
+            (14, "aeo_audit_schema", {"html": "<![unknown]>"}),
+            (15, "aeo_check_md_parity", {"html": "<![unknown]>", "markdown": "test"}),
+            (
+                16,
+                "aeo_attribute_ai_traffic",
+                {
+                    "referrals": [{"engine": "chatgpt", "conversions": 1, "revenue_usd": 1.0}],
+                    "self_reported": [
+                        {"engine": "claude", "conversions": 1, "revenue_usd": 1e308},
+                        {"engine": "claude", "conversions": 1, "revenue_usd": 1e308},
+                    ],
+                },
+            ),
+        ]
+        lines = [
+            json.dumps(request("initialize", 1, **PARAMS)).encode() + b"\n",
+            json.dumps(READY).encode() + b"\n",
+        ]
+        for rid, name, args in calls:
+            lines.append(json.dumps(request("tools/call", rid, name=name, arguments=args)).encode() + b"\n")
+        replies = [json.loads(line) for line in exchange(b"".join(lines)).splitlines()]
+        by_id = {r.get("id"): r for r in replies}
+        for rid, name, _ in calls:
+            with self.subTest(rid=rid, name=name):
+                self.assertIn(rid, by_id)
+                self.assertNotIn("error", by_id[rid], by_id[rid])
+                self.assertTrue(by_id[rid]["result"]["isError"], by_id[rid])
+        for rid in (10, 11, 12, 13):
+            self.assertIn("Trace #1", by_id[rid]["result"]["content"][0]["text"])
+
 
 class LivePipes(unittest.TestCase):
     def exercise(self, framed):

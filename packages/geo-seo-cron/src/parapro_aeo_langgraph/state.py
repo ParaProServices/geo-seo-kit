@@ -1,9 +1,14 @@
 """Validated input boundary and JSON-compatible graph state."""
 
+import math
 import re
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, localcontext
 from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
+
+STAGE_COUNT = 5
+_MAX_BUDGET_USD = Decimal("1e12")
 
 
 class Page(TypedDict):
@@ -134,6 +139,40 @@ def prior_week(week: str) -> str:
     return f"{pyear:04d}-W{pnum:02d}"
 
 
+def usd_to_micros_floor(max_budget_usd: Decimal | str | int | float) -> int:
+    """Convert a USD budget cap to whole micro-dollars using exact decimal floor."""
+    if isinstance(max_budget_usd, bool):
+        raise ValueError("--max-budget-usd must be a finite number >= 0")
+    if isinstance(max_budget_usd, Decimal):
+        amount = max_budget_usd
+    elif isinstance(max_budget_usd, str):
+        raw = max_budget_usd.strip()
+        if not raw:
+            raise ValueError("--max-budget-usd must be a finite number >= 0")
+        try:
+            amount = Decimal(raw)
+        except InvalidOperation as exc:
+            raise ValueError("--max-budget-usd must be a finite number >= 0") from exc
+    elif isinstance(max_budget_usd, int):
+        amount = Decimal(max_budget_usd)
+    elif isinstance(max_budget_usd, float):
+        if not math.isfinite(max_budget_usd):
+            raise ValueError("--max-budget-usd must be a finite number >= 0")
+        amount = Decimal(str(max_budget_usd))
+    else:
+        raise ValueError("--max-budget-usd must be a finite number >= 0")
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("--max-budget-usd must be a finite number >= 0")
+    if amount > _MAX_BUDGET_USD:
+        raise ValueError("--max-budget-usd exceeds supported range")
+    prec = max(28, len(amount.as_tuple().digits) + 16)
+    with localcontext() as ctx:
+        ctx.prec = prec
+        ctx.rounding = ROUND_FLOOR
+        scaled = (amount * Decimal(1_000_000)).to_integral_value(rounding=ROUND_FLOOR)
+    return int(scaled)
+
+
 def share(mentions: Any, total: Any) -> Share:
     hits, count = _number(mentions, "mentions"), _number(total, "total_mentions")
     if hits > count:
@@ -166,13 +205,45 @@ def read_baseline(report: Any, monitor_id: str, week: str) -> Snapshot:
         raise ValueError(
             f"incompatible prior digest {week}: partial/budget-exhausted snapshot cannot serve as a baseline"
         )
-    if report.get("status") not in ("COMPLETED", "AWAITING_HUMAN_APPROVAL"):
+    status = report.get("status")
+    if status not in ("COMPLETED", "AWAITING_HUMAN_APPROVAL"):
         raise ValueError(
-            f"incompatible prior digest {week}: unexpected status {report.get('status')!r}"
+            f"incompatible prior digest {week}: unexpected status {status!r}"
         )
+    raw_targets = _labels(report.get("target_urls"), "prior.target_urls")
+    if not raw_targets or len(set(raw_targets)) != len(raw_targets):
+        raise ValueError("invalid prior target_urls")
     hashes = _mapping(report.get("fingerprints"), "prior.fingerprints")
     if not hashes or not all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()):
         raise ValueError("invalid prior fingerprints")
+    if set(hashes) != set(raw_targets):
+        raise ValueError(
+            f"corrupt prior digest {week}: fingerprints keys do not match target_urls"
+        )
+    steps_used = _number(report.get("budget_steps_used"), "prior.budget_steps_used")
+    max_steps = _number(report.get("max_steps"), "prior.max_steps")
+    cost_used = _number(report.get("cost_micros_used"), "prior.cost_micros_used")
+    step_cost = _number(report.get("step_cost_micros"), "prior.step_cost_micros")
+    max_cost = _number(report.get("max_cost_micros"), "prior.max_cost_micros")
+    if steps_used != STAGE_COUNT or max_steps < steps_used:
+        raise ValueError(
+            f"corrupt prior digest {week}: incomplete stage accounting ({steps_used}/{max_steps})"
+        )
+    if cost_used != steps_used * step_cost or cost_used > max_cost:
+        raise ValueError(
+            f"corrupt prior digest {week}: inconsistent cost accounting ({cost_used}/{max_cost})"
+        )
+    pending_approvals = _labels(
+        report.get("pending_approvals"), "prior.pending_approvals"
+    )
+    if status == "AWAITING_HUMAN_APPROVAL" and not pending_approvals:
+        raise ValueError(
+            f"corrupt prior digest {week}: AWAITING_HUMAN_APPROVAL requires pending_approvals"
+        )
+    if status == "COMPLETED" and pending_approvals:
+        raise ValueError(
+            f"corrupt prior digest {week}: COMPLETED snapshot cannot carry pending_approvals"
+        )
     sov = report.get("sov_summary")
     if not isinstance(sov, dict):
         raise ValueError("invalid prior share of voice")

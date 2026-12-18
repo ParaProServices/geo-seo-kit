@@ -198,6 +198,79 @@ class CronBudgetAndDryRunTests(unittest.TestCase):
                     )
                     self.assertEqual(rc_cbad, 2)
 
+    def test_m5_exact_decimal_budget_floor_never_rounds_up(self):
+        from decimal import Decimal
+        from parapro_aeo_langgraph.state import usd_to_micros_floor
+
+        self.assertEqual(usd_to_micros_floor(Decimal("0.49999999999999999")), 499_999)
+        self.assertEqual(usd_to_micros_floor("0.49999999999999999999999999999"), 499_999)
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "five_stage.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "monitor_id": "m5",
+                        "week": "2026-W50",
+                        "run_id": "m5-2026-W50",
+                        "pages": [
+                            {
+                                "url": "https://example.invalid/",
+                                "title": "Home",
+                                "description": "Summary",
+                                "text": "Clean text.",
+                                "claims": {},
+                            }
+                        ],
+                        "expected_claims": {},
+                        "mentions": 1,
+                        "total_mentions": 1,
+                        "max_steps": 5,
+                        "step_cost_micros": 100_000,
+                        "max_cost_micros": 1_000_000,
+                        "proposed_actions": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_dir = Path(td) / "history"
+            # 5 stages * 100_000 micros = 500_000 micros > 499_999 micros -> exit 4!
+            rc_cli = cli.main(
+                [
+                    "--config",
+                    str(cfg_p),
+                    "--out-dir",
+                    str(out_dir),
+                    "--max-budget-usd",
+                    "0.49999999999999999",
+                    "--dry-run",
+                ]
+            )
+            self.assertEqual(rc_cli, 4)
+
+            lint_p = Path(td) / "lint.json"
+            lint_p.write_text(
+                json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+                encoding="utf-8",
+            )
+            out_cfg = Path(td) / "collected.json"
+            rc_col = collect.main(
+                [
+                    "--monitor-id",
+                    "m5",
+                    "--week",
+                    "2026-W50",
+                    "--lint-json",
+                    str(lint_p),
+                    "--max-budget-usd",
+                    "0.49999999999999999",
+                    "--out",
+                    str(out_cfg),
+                ]
+            )
+            self.assertEqual(rc_col, 0)
+            self.assertEqual(json.loads(out_cfg.read_text(encoding="utf-8"))["max_cost_micros"], 499_999)
+
 
 if __name__ == "__main__":
     unittest.main()

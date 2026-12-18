@@ -329,11 +329,40 @@ class CopyTests(unittest.TestCase):
                 raise OSError("locked file during rollback")
             return orig_replace(src, dst)
 
-        with patch.object(os, "replace", side_effect=fail_commit_and_one_restore), self.assertRaises(OSError):
+        with patch.object(os, "replace", side_effect=fail_commit_and_one_restore), self.assertRaises(OSError) as cm:
             installer.install("claude", self.project, upgrade=True, root=self.pack)
         # First committed file (earlier than the failed rollback entry) must still be restored
         first_skill = c_folder / v.SKILLS[0] / "SKILL.md"
         self.assertEqual(first_skill.read_text(encoding="utf-8"), f"ORIG_{v.SKILLS[0]}")
+        # M9: failed rollback must report both errors, name the failed file, and retain its recovery backup
+        msg = str(cm.exception)
+        self.assertIn("disk full", msg)
+        self.assertIn("locked file during rollback", msg)
+        self.assertIn("manual recovery required", msg)
+        self.assertIn("backup preserved at", msg)
+        preserved = [p for p in c_folder.rglob("*") if p.is_file() and p.name not in {"SKILL.md", "SKILL.md.bak"}]
+        self.assertEqual(len(preserved), 1, f"expected 1 retained rollback snapshot, found {preserved}")
+        self.assertIn(str(preserved[0].resolve()), msg)
+
+    def test_readme_documents_22_mcp_tools_and_validator_enforces_schema_bounds(self):
+        # N2: README documents 22 MCP tools matching companion catalogue
+        readme = (v.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("22 `aeo_*` tools", readme)
+        self.assertNotIn("16 `aeo_*` tools", readme)
+
+        # N3: companion schema string-length and array-size bounds enforced offline
+        over_name = '```json\n{"name":"aeo_check_brand_claims","arguments":{"content":"ok","facts":{"canonical_name":"' + ("a" * 201) + '","launch_status":"live"}}}\n```'
+        self.assertFalse(v.check_example("aeo_check_brand_claims", over_name))
+        exact_name = '```json\n{"name":"aeo_check_brand_claims","arguments":{"content":"ok","facts":{"canonical_name":"' + ("a" * 200) + '","launch_status":"live"}}}\n```'
+        self.assertTrue(v.check_example("aeo_check_brand_claims", exact_name))
+        too_many_terms = '```json\n{"name":"aeo_check_brand_claims","arguments":{"content":"ok","facts":{"canonical_name":"Acme","launch_status":"live","forbidden_mischaracterizations":[' + ",".join('"x"' for _ in range(65)) + ']}}}\n```'
+        self.assertFalse(v.check_example("aeo_check_brand_claims", too_many_terms))
+        over_term = '```json\n{"name":"aeo_audit_llm_accuracy","arguments":{"answer":"ok","rules":{"forbidden_claims":["' + ("x" * 201) + '"]}}}\n```'
+        self.assertFalse(v.check_example("aeo_audit_llm_accuracy", over_term))
+        over_url = '```json\n{"name":"aeo_audit_llm_accuracy","arguments":{"answer":"ok","rules":{"sources":["https://example.invalid/' + ("a" * 4080) + '"]}}}\n```'
+        self.assertFalse(v.check_example("aeo_audit_llm_accuracy", over_url))
+        too_many_content = '```json\n{"name":"aeo_check_brand_claims","arguments":{"content":[' + ",".join('{"a":1}' for _ in range(65)) + '],"facts":{"canonical_name":"Acme","launch_status":"live"}}}\n```'
+        self.assertFalse(v.check_example("aeo_check_brand_claims", too_many_content))
 
     def test_validator_rejects_bad_mcp_examples_empty_fragments_autolinks_and_live_geo_seo(self):
         # check_example rejects whitespace-only strings, unknown keys, non-string answer, extra keys,

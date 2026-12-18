@@ -6,6 +6,8 @@ import json
 import re
 from urllib.parse import urljoin, urlsplit
 
+from .vocabulary import SCHEMA_PROPERTY_DOMAINS, SCHEMA_TYPES as KNOWN_SCHEMA_TYPES
+
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n(?:---|\.\.\.)(?:\r?\n|\Z)", re.S)
 _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _SETEXT_H1_RE = re.compile(r"^\s{0,3}=+\s*$")
@@ -19,8 +21,6 @@ _VOID = frozenset("area base br col embed hr img input link meta param source tr
 _SKIP = frozenset("head script style template noscript svg canvas iframe".split())
 _CHROME = frozenset("nav footer aside form".split())
 _HEADINGS = frozenset(f"h{i}" for i in range(1, 7))
-
-from .vocabulary import SCHEMA_TYPES as KNOWN_SCHEMA_TYPES
 
 TYPE_FIELD_RULES = {
     "Organization": (("name",), ("url", "logo", "sameAs")),
@@ -111,8 +111,11 @@ class _HtmlExtractor(HTMLParser):
         self.robots_meta = []
         self.jsonld_raw = []
         self._jsonld_buf = None
-        self.feed(html)
-        self.close()
+        try:
+            self.feed(html)
+            self.close()
+        except (AssertionError, RecursionError, ValueError) as exc:
+            raise ValueError("Malformed or excessively nested markup") from exc
 
     def _is_hidden(self):
         return any(entry[1] for entry in self.stack)
@@ -502,6 +505,8 @@ def check_md_parity(
     )
     if html_words > 0 and md_words == 0:
         add("md_empty_body", "high", f"Markdown has 0 words vs HTML {html_words} words.", "Render main content to Markdown.")
+    elif html_words == 0 and md_words > 0:
+        add("md_html_empty_body", "high", f"HTML has 0 visible SSR words vs Markdown {md_words} words.", "Render primary content in SSR HTML, not only in Markdown.")
     elif html_words >= 30:
         if word_ratio is not None and (word_ratio < 0.35 or word_ratio > 2.5):
             add(
@@ -560,6 +565,20 @@ def check_md_parity(
         )
         if not vary_accept:
             add("md_missing_vary_accept", "high", "Markdown response missing `Vary: Accept`.", "Emit `Vary: Accept` to prevent CDN cache poisoning.")
+
+    html_vary_accept = None
+    if h_hdrs:
+        html_vary_accept = any(
+            any(tok.strip().lower() in ("accept", "*") for tok in v.split(","))
+            for v in h_hdrs.get("vary", [])
+        )
+        if not html_vary_accept and served_markdown:
+            add(
+                "md_html_missing_vary_accept",
+                "medium",
+                "HTML response on a Markdown-negotiated endpoint is missing `Vary: Accept`.",
+                "Emit `Vary: Accept` on the HTML response as well so shared caches separate HTML and Markdown variants.",
+            )
 
     url_norm = _try_norm_url(url) if url else None
     if url and url_norm is None:
@@ -624,8 +643,14 @@ def check_md_parity(
         has_sig = bool(sig or usage)
         if not has_sig:
             add("md_missing_content_signal", "low", "Missing `Content-Signal` / `Content-Usage` header.", "Add `Content-Signal: ai-train=yes, search=yes, ai-input=yes`.")
-        elif sig.get("search") == "no" or sig.get("ai-input") == "no" or usage.get("search") == "n" or usage.get("ai-input") == "n":
-            add("md_content_signal_restrictive", "medium", "Content-Signal/Content-Usage restricts search or ai-input.", "Confirm policy on public Markdown mirrors.")
+        elif (
+            sig.get("search") in ("no", "n")
+            or sig.get("ai-input") in ("no", "n")
+            or usage.get("search") in ("n", "no")
+            or usage.get("ai-input") in ("n", "no")
+            or usage.get("ai-use") in ("n", "no")
+        ):
+            add("md_content_signal_restrictive", "medium", "Content-Signal/Content-Usage restricts search, ai-input, or ai-use.", "Confirm policy on public Markdown mirrors.")
 
     cookie_checked = bool(c_hdrs)
     cookie_ok = None
@@ -663,6 +688,7 @@ def check_md_parity(
             "tokens_within_tolerance": tokens_ok,
             "served_markdown": served_markdown,
             "vary_accept": vary_accept,
+            "html_vary_accept": html_vary_accept,
             "has_alternate_link": has_alt,
             "has_canonical_link": has_canonical,
             "x_robots_noindex": x_robots_noindex,
@@ -863,6 +889,7 @@ def audit_schema(
     defined_nodes = defaultdict(list)
     faq_id_refs = []
     breadcrumb_id_refs = []
+    dataset_creator_id_refs = []
     referenced_ids = set()
     edges = defaultdict(set)
     unique_types = set()
@@ -905,6 +932,8 @@ def audit_schema(
 
         nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
         nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
+        raw_types = _as_list(node.get("@type"))
+        invalid_raw_types = [t for t in raw_types if not (isinstance(t, str) and t.strip())]
         types = _node_types(node)
         if parent_id and nid:
             edges[parent_id].add(nid)
@@ -913,8 +942,16 @@ def audit_schema(
             defined_ids[nid].append({"block": bnum, "types": types})
             defined_nodes[nid].append(node)
 
+        if invalid_raw_types:
+            add(
+                "schema_invalid_type",
+                "high",
+                f"JSON-LD node in block #{bnum} has invalid `@type` entry: {invalid_raw_types!r}.",
+                "Use non-empty Schema.org class name strings in `@type`.",
+            )
+
         if not types:
-            if top or extra:
+            if not invalid_raw_types and (top or extra):
                 add("schema_missing_type", "high", f"JSON-LD node in block #{bnum} is missing `@type`.", "Declare a Schema.org `@type`.")
         else:
             missing_req, missing_rec, unknown = [], [], []
@@ -933,6 +970,16 @@ def audit_schema(
                         if not _nonempty(node.get(recf)):
                             missing_rec.append(recf)
                             add("schema_missing_recommended_field", "low", f"`{t}` node missing recommended field `{recf}`.", f"Consider adding `{recf}`.")
+            valid_known = [t for t in types if t in KNOWN_SCHEMA_TYPES]
+            if valid_known:
+                for prop, allowed_types in SCHEMA_PROPERTY_DOMAINS.items():
+                    if prop in node and not any(t in allowed_types for t in valid_known):
+                        add(
+                            "schema_property_domain",
+                            "medium",
+                            f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
+                            f"Move `{prop}` onto an appropriate entity type or remove it.",
+                        )
             if "FAQPage" in types and _nonempty(node.get("mainEntity")):
                 for q in _as_list(node.get("mainEntity")):
                     if isinstance(q, dict) and _is_id_ref(q):
@@ -951,6 +998,7 @@ def audit_schema(
                 for c_idx, creator in enumerate(_as_list(node.get("creator")), 1):
                     if isinstance(creator, dict):
                         if _is_id_ref(creator):
+                            dataset_creator_id_refs.append((c_idx, _norm_id(creator["@id"], base_url=valid_base)))
                             continue
                         raw_c_types = _as_list(creator.get("@type"))
                         c_types = _node_types(creator)
@@ -1034,6 +1082,28 @@ def audit_schema(
         if targets and not any(_nonempty(t.get("position")) and _nonempty(t.get("name")) for t in targets):
             add("schema_breadcrumb_invalid_item", "medium", f"BreadcrumbList reference `{ref_id}` missing `position` or `name`.", "Include position and name on ListItem.")
 
+    for c_idx, ref_id in dataset_creator_id_refs:
+        targets = defined_nodes.get(ref_id)
+        if not targets:
+            continue
+        for target in targets:
+            raw_c_types = _as_list(target.get("@type"))
+            c_types = _node_types(target)
+            invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
+            if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
+                found_desc = (
+                    f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
+                    if c_types and len(c_types) == len(raw_c_types)
+                    else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
+                )
+                add(
+                    "schema_dataset_creator_type",
+                    "medium",
+                    f"Dataset `creator` entry #{c_idx} reference `{ref_id}` resolves to {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                    'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
+                )
+                break
+
     dup_ids = sorted(k for k, v in defined_ids.items() if len(v) > 1)
     for d in dup_ids:
         add("schema_duplicate_id", "high", f"Duplicate `@id` definition `{d}`.", "Define each `@id` once and reference with `{\"@id\": \"...\"}`.")
@@ -1041,7 +1111,7 @@ def audit_schema(
     dangling = sorted(r for r in referenced_ids if r not in defined_ids)
     page_nf = page_norm[1] if page_norm is not None else ""
     for r in dangling:
-        r_norm = _try_norm_url(r, base_url=url)
+        r_norm = _try_norm_url(r, base_url=valid_base)
         local = r.startswith("#") or (page_nf and "#" in r and r_norm is not None and r_norm[1] == page_nf)
         add("schema_dangling_id_ref", "high" if local else "medium", f"Dangling `@id` reference `{r}`.", "Define the referenced `@id` node.")
 

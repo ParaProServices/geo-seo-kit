@@ -291,35 +291,44 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
             check_sitemap_urls=True,
             allow_private=True,
         )
-        codes = {f["code"] for f in report["findings"]}
-
-        # Assert all planted issue classes are detected deterministically
-        expected_codes = {
-            "robots_disallowed_paths",       # #1 robots.txt blocking /blog (zero-false-claim disclosure)
-            "robots_disallowed_in_sitemap",  # #1b sitemap contradiction on /blog/post-1
-            "page_noindex",                  # #2 <meta name="robots" content="noindex">
-            "page_x_robots_noindex",         # #3 HTTP X-Robots-Tag: noindex
-            "canonical_mismatch",            # #4 canonical pointing to home
-            "missing_title",                 # #5 missing <title>
-            "duplicate_title",               # #6a duplicate <title>
-            "duplicate_description",         # #6b duplicate <meta name="description">
-            "broken_internal_link",          # #7 broken internal link (404)
-            "sitemap_broken_url",            # #8 404 URL in sitemap.xml
-            "invalid_json_ld",               # #9 invalid JSON-LD
-            "missing_alt",                   # #10 missing alt attribute on <img>
-            "missing_h1",                    # #11 missing <h1>
-            "missing_viewport",              # #12 missing <meta name="viewport">
-            "redirect_chain",                # #13 two-hop redirect on nav menu
-            "orphan_sitemap_page",           # #14 orphan page in sitemap
-            "hreflang_broken_target",        # #15 hreflang pointing to 404
-        }
-        missing = expected_codes - codes
-        self.assertEqual(missing, set(), f"Missed benchmark findings: {missing}")
+        # N1: Assert the EXACT complete finding set and affected URLs (zero missing, zero extra false findings)
+        expected_findings = [
+            ("robots_disallowed_paths", (base + "/blog", base + "/blog/post-1")),
+            ("robots_disallowed_in_sitemap", (base + "/blog/post-1",)),
+            ("page_noindex", (base + "/meta-noindex",)),
+            ("page_x_robots_noindex", (base + "/header-noindex",)),
+            ("canonical_mismatch", (base + "/wrong-canonical",)),
+            ("missing_title", (base + "/missing-tags",)),
+            ("duplicate_title", (base + "/dup-a", base + "/dup-b")),
+            ("duplicate_description", (base + "/dup-a", base + "/dup-b")),
+            ("broken_internal_link", (base + "/broken-link-404",)),
+            ("page_fetch_failed", (base + "/broken-link-404",)),
+            ("sitemap_broken_url", (base + "/sitemap-gone-404",)),
+            ("invalid_json_ld", (base + "/wrong-canonical",)),
+            ("missing_alt", (base + "/missing-tags",)),
+            ("missing_h1", (base + "/missing-tags",)),
+            ("missing_viewport", (base + "/missing-tags",)),
+            ("redirect_chain", (base + "/old-menu",)),
+            ("orphan_sitemap_page", (base + "/blog/post-1", base + "/orphan-guide", base + "/sitemap-gone-404")),
+            ("hreflang_broken_target", (base + "/es-missing-404",)),
+            ("sitemap_uniform_lastmod", (base + "/sitemap.xml",)),
+        ]
+        actual_findings = [
+            (
+                f["code"],
+                tuple(sorted(f["urls"])) if "urls" in f else ((f["url"],) if f.get("url") else ()),
+            )
+            for f in report["findings"]
+        ]
+        self.assertEqual(sorted(actual_findings), sorted(expected_findings))
 
         # Zero-false-claim verification:
         # 1. audit_complete must be False because /blog was disallowed by robots.txt
         self.assertFalse(report["audit_complete"])
-        self.assertIn(base + "/blog", report["not_audited_robots_disallowed"])
+        self.assertEqual(
+            report["not_audited_robots_disallowed"],
+            [base + "/blog", base + "/blog/post-1"],
+        )
 
         # 2. Duplicate title/description MUST ONLY list /dup-a and /dup-b — NEVER /catalog or /old-menu!
         dup_titles = [f for f in report["findings"] if f["code"] == "duplicate_title"]
@@ -347,9 +356,11 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
         self.assertEqual(hl[0]["url"], base + "/es-missing-404")
         self.assertEqual(hl[0]["hreflang"], "es")
 
-        # 6. Orphan page MUST be /orphan-guide (and NOT /catalog)
-        self.assertIn(base + "/orphan-guide", report["orphan_sitemap_urls"])
-        self.assertNotIn(base + "/catalog", report["orphan_sitemap_urls"])
+        # 6. Orphan page MUST include /orphan-guide (and NOT /catalog)
+        self.assertEqual(
+            report["orphan_sitemap_urls"],
+            [base + "/blog/post-1", base + "/orphan-guide", base + "/sitemap-gone-404"],
+        )
 
     def test_clean_site_reports_zero_findings_and_audit_complete(self):
         base = self._start_server(_make_clean_handler)

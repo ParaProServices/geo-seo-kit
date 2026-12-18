@@ -163,3 +163,89 @@ WebAPI WebApplication WebContent WebPage WebPageElement WebSite WholesaleStore W
 WorkBasedProgram WorkersUnion WriteAction XPathType Zoo
 """.split()
 )
+
+# Embedded property-domain mappings from the Schema.org vocabulary (same CC BY-SA 3.0 snapshot above).
+SCHEMA_PROPERTY_DOMAINS = {
+    "areaServed": frozenset(
+        """
+AccountingService AdultEntertainment AggregateOffer Airline AmusementPark AnimalShelter
+ArchiveOrganization ArtGallery Attorney AutoBodyShop AutoDealer AutoPartsStore AutoRental
+AutoRepair AutoWash AutomatedTeller AutomotiveBusiness Bakery BankAccount BankOrCreditUnion
+BarOrPub BeautySalon BedAndBreakfast BikeStore BookStore BowlingAlley Brewery BroadcastService
+BrokerageAccount CableOrSatelliteService CafeOrCoffeeShop Campground Casino ChildCare
+ClothingStore CollegeOrUniversity ComedyClub ComputerStore Consortium ContactPoint
+ConvenienceStore Cooperative Corporation CovidTestingFacility CreditCard
+CurrencyConversionService DanceGroup DaySpa DeliveryChargeSpecification Demand Dentist
+DepartmentStore DepositAccount DiagnosticLab Distillery DryCleaningOrLaundry
+EducationalOrganization Electrician ElectronicsStore ElementarySchool EmergencyService
+EmploymentAgency EntertainmentBusiness ExerciseGym FastFoodRestaurant FinancialIncentive
+FinancialProduct FinancialService FireStation Florist FoodEstablishment FoodService
+FundingAgency FundingScheme FurnitureStore GardenStore GasStation GeneralContractor GolfCourse
+GovernmentOffice GovernmentOrganization GovernmentService GroceryStore HVACBusiness HairSalon
+HardwareStore HealthAndBeautyBusiness HealthClub HighSchool HobbyShop
+HomeAndConstructionBusiness HomeGoodsStore Hospital Hostel Hotel HousePainter IceCreamShop
+IndividualPhysician InsuranceAgency InternetCafe InvestmentFund InvestmentOrDeposit
+JewelryStore LegalService Library LibrarySystem LiquorStore LoanOrCredit LocalBusiness
+Locksmith LodgingBusiness MedicalBusiness MedicalClinic MedicalOrganization MensClothingStore
+MiddleSchool MobilePhoneStore MortgageLoan Motel MotorcycleDealer MotorcycleRepair
+MovieRentalStore MovieTheater MovingCompany MusicGroup MusicStore NGO NailSalon
+NewsMediaOrganization NightClub Notary Offer OfferForLease OfferForPurchase
+OfficeEquipmentStore OnlineBusiness OnlineMarketplace OnlineStore Optician Organization
+OutletStore PawnShop PaymentCard PaymentService PerformingGroup PetStore Pharmacy Physician
+PhysiciansOffice Plumber PoliceStation PoliticalParty PostOffice PostalAddress Preschool
+ProfessionalService Project PublicSwimmingPool RadioBroadcastService RadioStation
+RealEstateAgent RecyclingCenter ResearchOrganization ResearchProject Resort Restaurant
+RoofingContractor School SearchRescueOrganization SelfStorage Service ShoeStore ShoppingCenter
+SkiResort SportingGoodsStore SportsActivityLocation SportsClub SportsOrganization SportsTeam
+StadiumOrArena Store TattooParlor Taxi TaxiService TelevisionStation TennisComplex TheaterGroup
+TireShop TouristInformationCenter ToyStore TravelAgency VacationRental VeterinaryCare WebAPI
+WholesaleStore Winery WorkersUnion
+""".split()
+    ),
+    "logo": frozenset(
+        """
+Accommodation AccountingService AdministrativeArea AdultEntertainment Airline Airport
+AmusementPark AnimalShelter Apartment ApartmentComplex Aquarium ArchiveOrganization ArtGallery
+Attorney AutoBodyShop AutoDealer AutoPartsStore AutoRental AutoRepair AutoWash AutomatedTeller
+AutomotiveBusiness Bakery BankAccount BankOrCreditUnion BarOrPub Beach BeautySalon
+BedAndBreakfast BikeStore BoatTerminal BodyOfWater BookStore BowlingAlley Brand Brewery Bridge
+BroadcastService BrokerageAccount BuddhistTemple BusOrCoach BusStation BusStop
+CableOrSatelliteService CafeOrCoffeeShop Campground CampingPitch Canal Car Casino
+CatholicChurch Cemetery Certification ChildCare Church City CityHall CivicStructure
+ClothingStore CollegeOrUniversity ComedyClub ComputerStore Consortium Continent
+ConvenienceStore Cooperative Corporation Country Courthouse CovidTestingFacility CreditCard
+Crematorium CurrencyConversionService DanceGroup DaySpa DeclarationOfConformity
+DefenceEstablishment DefinedRegion Dentist DepartmentStore DepositAccount DiagnosticLab
+DietarySupplement DigitalProductPassport Distillery Drug DryCleaningOrLaundry
+EducationalOrganization Electrician ElectronicsStore ElementarySchool Embassy EmergencyService
+EmploymentAgency EntertainmentBusiness EnvironmentalProductDeclaration EventVenue ExerciseGym
+FastFoodRestaurant FinancialProduct FinancialService FireStation Florist FoodEstablishment
+FoodService FundingAgency FundingScheme FurnitureStore GardenStore GasStation
+GatedResidenceCommunity GeneralContractor GolfCourse GovernmentBuilding GovernmentOffice
+GovernmentOrganization GovernmentService GroceryStore HVACBusiness HairSalon HardwareStore
+HealthAndBeautyBusiness HealthClub HighSchool HinduTemple HobbyShop HomeAndConstructionBusiness
+HomeGoodsStore Hospital Hostel Hotel HotelRoom House HousePainter IceCreamShop
+IndividualPhysician IndividualProduct InsuranceAgency InternetCafe InvestmentFund
+InvestmentOrDeposit JewelryStore LakeBodyOfWater Landform LandmarksOrHistoricalBuildings
+LegalService LegislativeBuilding Library LibrarySystem LiquorStore LoanOrCredit LocalBusiness
+Locksmith LodgingBusiness MedicalBusiness MedicalClinic MedicalOrganization MeetingRoom
+MensClothingStore MiddleSchool MobilePhoneStore MortgageLoan Mosque Motel Motorcycle
+MotorcycleDealer MotorcycleRepair MotorizedBicycle Mountain MovieRentalStore MovieTheater
+MovingCompany Museum MusicGroup MusicStore MusicVenue NGO NailSalon NewsMediaOrganization
+NightClub Notary OceanBodyOfWater OfficeEquipmentStore OnlineBusiness OnlineMarketplace
+OnlineStore Optician Organization OutletStore Park ParkingFacility PawnShop PaymentCard
+PaymentService PerformingArtsTheater PerformingGroup PetStore Pharmacy Physician
+PhysiciansOffice Place PlaceOfWorship Playground Plumber PoliceStation PoliticalParty Pond
+PostOffice Preschool Product ProductCollection ProductGroup ProductModel ProfessionalService
+Project PublicSwimmingPool PublicToilet RVPark RadioBroadcastService RadioStation
+RealEstateAgent RecyclingCenter ResearchOrganization ResearchProject Reservoir Residence Resort
+Restaurant RiverBodyOfWater RoofingContractor Room School SchoolDistrict SeaBodyOfWater
+SearchRescueOrganization SelfStorage Service ShoeStore ShoppingCenter SingleFamilyResidence
+SkiResort SomeProducts SportingGoodsStore SportsActivityLocation SportsClub SportsOrganization
+SportsTeam StadiumOrArena State Store SubwayStation Suite Synagogue TattooParlor Taxi
+TaxiService TaxiStand TelevisionStation TennisComplex TheaterGroup TireShop TouristAttraction
+TouristDestination TouristInformationCenter ToyStore TrainStation TravelAgency VacationRental
+Vehicle VeterinaryCare Volcano Waterfall WebAPI WholesaleStore Winery WorkersUnion Zoo
+""".split()
+    ),
+}

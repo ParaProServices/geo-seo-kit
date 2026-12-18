@@ -183,11 +183,18 @@ def _normalize_host(raw: str) -> str:
     s = raw.strip().lower()
     if not s:
         return ""
-    if "://" not in s and "/" not in s and " " not in s:
+    if "://" in s or "/" in s or " " in s or s.startswith("["):
+        try:
+            sp = urlsplit(s if "://" in s else f"https://{s}")
+            host = (sp.hostname or "").lower()
+        except ValueError:
+            return ""
+    elif s.count(":") > 1:
+        host = s
+    elif ":" in s:
         host = s.split(":", 1)[0]
     else:
-        sp = urlsplit(s if "://" in s else f"https://{s}")
-        host = (sp.hostname or "").lower()
+        host = s
     if host.startswith("www."):
         host = host[4:]
     return host.rstrip(".")
@@ -199,21 +206,26 @@ def _normalize_url(raw: Any) -> str:
     s = raw.strip()
     if not s:
         return ""
-    sp = urlsplit(s)
+    try:
+        sp = urlsplit(s)
+        sp_port = sp.port
+    except ValueError:
+        return ""
     if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
         return ""
     host = sp.hostname.lower()
+    host_fmt = f"[{host}]" if ":" in host else host
     port = (
-        f":{sp.port}"
-        if sp.port
-        and not ((sp.scheme.lower() == "https" and sp.port == 443) or (sp.scheme.lower() == "http" and sp.port == 80))
+        f":{sp_port}"
+        if sp_port
+        and not ((sp.scheme.lower() == "https" and sp_port == 443) or (sp.scheme.lower() == "http" and sp_port == 80))
         else ""
     )
     path = sp.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
     query = f"?{sp.query}" if sp.query else ""
-    return f"{sp.scheme.lower()}://{host}{port}{path}{query}"
+    return f"{sp.scheme.lower()}://{host_fmt}{port}{path}{query}"
 
 
 def _url_host(url: str) -> str:
@@ -295,12 +307,13 @@ def _extract_text_parts(value: Any) -> list[str]:
     return []
 
 
-def _dedupe_preserve(items: list[str]) -> list[str]:
+def _dedupe_preserve(items: list[str], *, case_insensitive: bool = False) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for item in items:
-        if item and item not in seen:
-            seen.add(item)
+        key = item.casefold() if case_insensitive else item
+        if item and key not in seen:
+            seen.add(key)
             out.append(item)
     return out
 
@@ -345,14 +358,28 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                 if action.get("url"):
                     pulled_urls.extend(_extract_url_list(action["url"]))
             elif itype == "message":
-                for block in item.get("content") or []:
+                raw_content = item.get("content")
+                if raw_content is None:
+                    content_blocks = []
+                elif isinstance(raw_content, list):
+                    content_blocks = raw_content
+                else:
+                    raise ValueError(f"Trace #{idx} output.message.content must be a list")
+                for block in content_blocks:
                     if not isinstance(block, dict):
                         continue
                     btype = str(block.get("type") or "")
                     if btype in ("output_text", "text"):
                         if isinstance(block.get("text"), str) and block["text"].strip():
                             answer_chunks.append(block["text"].strip())
-                        for ann in block.get("annotations") or []:
+                        raw_annotations = block.get("annotations")
+                        if raw_annotations is None:
+                            annotations = []
+                        elif isinstance(raw_annotations, list):
+                            annotations = raw_annotations
+                        else:
+                            raise ValueError(f"Trace #{idx} output.message.content.annotations must be a list")
+                        for ann in annotations:
                             if isinstance(ann, dict) and ann.get("type") == "url_citation":
                                 cited_urls.extend(_extract_url_list(ann))
     elif isinstance(raw.get("candidates"), list) or "groundingMetadata" in raw or "grounding_metadata" in raw:
@@ -394,7 +421,7 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                         indices = sup.get("grounding_chunk_indices")
                     if isinstance(indices, list):
                         for ci in indices:
-                            if isinstance(ci, int) and 0 <= ci < len(chunk_urls) and chunk_urls[ci]:
+                            if type(ci) is int and 0 <= ci < len(chunk_urls) and chunk_urls[ci]:
                                 cited_urls.append(chunk_urls[ci])
     elif isinstance(raw.get("content"), list) and any(
         isinstance(b, dict)
@@ -442,7 +469,10 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
             for msg in raw["messages"]:
                 if not isinstance(msg, dict):
                     continue
-                role = str(msg.get("role") or (msg.get("author") or {}).get("role") or "").lower()
+                raw_author = msg.get("author")
+                if raw_author is not None and not isinstance(raw_author, dict):
+                    raise ValueError(f"Trace #{idx} messages.author must be a JSON object")
+                role = str(msg.get("role") or (raw_author or {}).get("role") or "").lower()
                 if role == "user" and not prompt:
                     pt = " ".join(_extract_text_parts(msg.get("content")))
                     if pt:
@@ -462,7 +492,10 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                 if not isinstance(node, dict) or not isinstance(node.get("message"), dict):
                     continue
                 msg = node["message"]
-                role = str((msg.get("author") or {}).get("role") or "").lower()
+                raw_author = msg.get("author")
+                if raw_author is not None and not isinstance(raw_author, dict):
+                    raise ValueError(f"Trace #{idx} mapping.message.author must be a JSON object")
+                role = str((raw_author or {}).get("role") or "").lower()
                 if role == "user" and not prompt:
                     pt = " ".join(_extract_text_parts(msg.get("content")))
                     if pt:
@@ -496,7 +529,7 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "format": fmt,
         "engine": engine or "unknown",
         "prompt": prompt,
-        "queries": _dedupe_preserve(queries),
+        "queries": _dedupe_preserve(queries, case_insensitive=True),
         "raw_queries": queries,
         "pulled_urls": _dedupe_preserve(pulled_urls),
         "cited_urls": _dedupe_preserve(cited_urls),
@@ -667,8 +700,7 @@ def _check_cited_not_top_ranked(
 def _conversion_rate(pulled_set: set[str], cited_set: set[str]) -> float | None:
     if not pulled_set:
         return None
-    denom = len(pulled_set | cited_set)
-    return round(100.0 * len(cited_set) / denom, 1)
+    return round(100.0 * len(pulled_set & cited_set) / len(pulled_set), 1)
 
 
 def _classify_bucket(
@@ -828,19 +860,19 @@ def analyze_fanout(
 
     all_domains = sorted(
         set(domain_pulled_urls) | set(domain_cited_urls),
-        key=lambda d: (-len(domain_cited_urls[d]), -len(domain_pulled_urls[d]), d),
+        key=lambda d: (-len(domain_cited_urls.get(d, ())), -len(domain_pulled_urls.get(d, ())), d),
     )
     pulled_domains_report: list[dict[str, Any]] = []
     cited_domains_report: list[dict[str, Any]] = []
     for dom in all_domains:
-        p_urls = domain_pulled_urls[dom]
-        c_urls = domain_cited_urls[dom]
+        p_urls = domain_pulled_urls.get(dom, set())
+        c_urls = domain_cited_urls.get(dom, set())
         row = {
             "domain": dom,
             "pulled_urls": len(p_urls),
             "cited_urls": len(c_urls),
-            "pulled_hits": domain_pulled_hits[dom],
-            "cited_hits": domain_cited_hits[dom],
+            "pulled_hits": domain_pulled_hits.get(dom, 0),
+            "cited_hits": domain_cited_hits.get(dom, 0),
             "pulled_to_cited_rate_pct": _conversion_rate(p_urls, c_urls),
             "is_brand": _is_brand_host(dom, brand_hosts),
         }
@@ -985,9 +1017,9 @@ def analyze_fanout(
             "unique_queries": len(unique_queries_report),
             "recurring_queries": len(recurring_queries),
             "total_pulled_urls": len(unique_pulled_set),
-            "total_pulled_domains": len(domain_pulled_urls),
+            "total_pulled_domains": len(pulled_domains_report),
             "total_cited_urls": len(unique_cited_set),
-            "total_cited_domains": len(domain_cited_urls),
+            "total_cited_domains": len(cited_domains_report),
             "pulled_to_cited_rate_pct": overall_rate,
             "brand_bucket": overall_bucket,
             "brand_fanout_queries": len(brand_queries_seen),

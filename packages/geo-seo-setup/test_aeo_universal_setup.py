@@ -670,30 +670,38 @@ class Diagnostics(InstallerCase):
                 for stale in stale_cli:
                     self.assertNotIn(stale, combined, f"{argv} help still contains stale name {stale!r}")
 
-    def test_doctor_accepts_shipped_parapro_aeo_mcp_alias(self):
-        # Plain doctor accepts shipped parapro-aeo-mcp alias (bare and absolute path)
-        for label, make_cmd in (
-            ("bare", lambda _r: "parapro-aeo-mcp"),
-            ("abs", lambda r: str(r / "bin" / "parapro-aeo-mcp")),
-            ("abs-exe", lambda r: str(r / "Scripts" / "parapro-aeo-mcp.exe")),
-        ):
-            with self.subTest(kind=label), tempfile.TemporaryDirectory() as tmp:
+    def test_doctor_accepts_all_shipped_mcp_aliases_and_recommends_geo_seo_kit_mcp(self):
+        # Plain doctor accepts all three shipped aliases (bare and absolute path)
+        for alias in ("geo-seo-mcp", "geo-seo-kit-mcp", "parapro-aeo-mcp"):
+            for label, make_cmd in (
+                ("bare", lambda _r, a=alias: a),
+                ("abs", lambda r, a=alias: str(r / "bin" / a)),
+                ("abs-exe", lambda r, a=alias: str(r / "Scripts" / f"{a}.exe")),
+            ):
+                with self.subTest(alias=alias, kind=label), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    cmd = make_cmd(root)
+                    (root / ".mcp.json").write_text(
+                        json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": cmd, "args": []}}}),
+                        encoding="utf-8",
+                    )
+                    with patch.object(setup.shutil, "which", return_value=None):
+                        out = StringIO()
+                        with redirect_stdout(out), redirect_stderr(out):
+                            rc = setup.doctor(root, None)
+                    self.assertEqual(rc, 0, out.getvalue())
+                    self.assertIn("python -m pip install geo-seo-kit-mcp==0.3.2", out.getvalue())
+                    self.assertNotIn("pip install geo-seo-mcp\"", out.getvalue())
+
+        # Explicit non-default --command must still reject the aliases
+        for alias in ("geo-seo-kit-mcp", "parapro-aeo-mcp"):
+            with self.subTest(rejected_alias=alias), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                cmd = make_cmd(root)
                 (root / ".mcp.json").write_text(
-                    json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": cmd, "args": []}}}),
+                    json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": alias, "args": []}}}),
                     encoding="utf-8",
                 )
-                self.assertEqual(setup.doctor(root, None), 0)
-
-        # Explicit non-default --command must still reject the alias
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / ".mcp.json").write_text(
-                json.dumps({"mcpServers": {setup.SERVER: {"type": "stdio", "command": "parapro-aeo-mcp", "args": []}}}),
-                encoding="utf-8",
-            )
-            self.assertEqual(setup.doctor(root, None, command="custom-mcp"), 1)
+                self.assertEqual(setup.doctor(root, None, command="custom-mcp"), 1)
 
         # Unrelated commands remain rejected
         with tempfile.TemporaryDirectory() as tmp:
@@ -704,15 +712,16 @@ class Diagnostics(InstallerCase):
             )
             self.assertEqual(setup.doctor(root, None), 1)
 
-    def test_install_preserves_parapro_aeo_mcp_alias_and_writes_canonical_for_new(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            mcp_path = root / ".mcp.json"
-            existing = {"mcpServers": {setup.SERVER: {"type": "stdio", "command": "parapro-aeo-mcp", "args": []}}}
-            mcp_path.write_text(json.dumps(existing), encoding="utf-8")
-            changes = list(setup.config_plan(root, ["claude"], False, setup.COMMAND))
-            self.assertEqual(len(changes), 1)
-            self.assertEqual(changes[0].after, changes[0].before)
+    def test_install_preserves_shipped_aliases_and_writes_canonical_for_new(self):
+        for alias in ("geo-seo-kit-mcp", "parapro-aeo-mcp"):
+            with self.subTest(alias=alias), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                mcp_path = root / ".mcp.json"
+                existing = {"mcpServers": {setup.SERVER: {"type": "stdio", "command": alias, "args": []}}}
+                mcp_path.write_text(json.dumps(existing), encoding="utf-8")
+                changes = list(setup.config_plan(root, ["claude"], False, setup.COMMAND))
+                self.assertEqual(len(changes), 1)
+                self.assertEqual(changes[0].after, changes[0].before)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

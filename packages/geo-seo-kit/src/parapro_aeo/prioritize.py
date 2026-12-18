@@ -81,9 +81,32 @@ def _extract_site_findings(site_payload: Any) -> list[dict[str, Any]]:
     if isinstance(site_payload, list):
         return [f for f in site_payload if isinstance(f, dict)]
     if isinstance(site_payload, dict):
+        out: list[dict[str, Any]] = []
         items = site_payload.get("findings")
         if isinstance(items, list):
-            return [f for f in items if isinstance(f, dict)]
+            out.extend(f for f in items if isinstance(f, dict))
+        for key in ("pages", "pairs"):
+            container = site_payload.get(key)
+            if not isinstance(container, list):
+                continue
+            for entry in container:
+                if not isinstance(entry, dict):
+                    continue
+                if key == "pairs":
+                    languages = site_payload.get("language_pair") or ["en", "es"]
+                    parent_url = " ".join(str(entry.get(lang, "")) for lang in languages).strip()
+                else:
+                    parent_url = str(
+                        entry.get("url") or entry.get("final_url") or entry.get("source") or ""
+                    ).strip()
+                for f in entry.get("findings") or []:
+                    if not isinstance(f, dict):
+                        continue
+                    if parent_url and not (f.get("url") or f.get("path") or f.get("target")):
+                        out.append({**f, "url": parent_url})
+                    else:
+                        out.append(f)
+        return out
     return []
 
 
@@ -98,8 +121,7 @@ def prioritize_findings(
     """Combine audit findings, link-graph orphans, GSC blindspots, and brand drift into a Top-N action queue."""
     require(isinstance(top_n, int) and 1 <= top_n <= 50, "top_n must be between 1 and 50")
 
-    candidates: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str]] = set()
+    candidates_by_key: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _add(
         *,
@@ -112,25 +134,31 @@ def prioritize_findings(
         recommended_action: str,
         evidence: dict[str, Any] | None = None,
     ) -> None:
-        key = (source, code, target)
-        if key in seen_keys:
-            return
-        seen_keys.add(key)
+        key = (code, target)
         clamped_impact = round(min(100.0, max(1.0, impact_score)), 1)
         priority_score = round(clamped_impact * _effort_mult(effort), 1)
-        candidates.append(
-            {
-                "source": source,
-                "code": code,
-                "target": target,
-                "impact_score": clamped_impact,
-                "effort": effort,
-                "priority_score": priority_score,
-                "why_it_matters": why_it_matters,
-                "recommended_action": recommended_action,
-                "evidence": evidence or {},
-            }
-        )
+        candidate = {
+            "source": source,
+            "code": code,
+            "target": target,
+            "impact_score": clamped_impact,
+            "effort": effort,
+            "priority_score": priority_score,
+            "why_it_matters": why_it_matters,
+            "recommended_action": recommended_action,
+            "evidence": evidence or {},
+        }
+        existing = candidates_by_key.get(key)
+        if existing is not None:
+            new_sev = SEVERITY_BASE.get(str(candidate["evidence"].get("severity") or ""), 0.0)
+            old_sev = SEVERITY_BASE.get(str(existing["evidence"].get("severity") or ""), 0.0)
+            if (priority_score, clamped_impact, new_sev) <= (
+                existing["priority_score"],
+                existing["impact_score"],
+                old_sev,
+            ):
+                return
+        candidates_by_key[key] = candidate
 
     # 1. Site verifier / crawl findings
     for f in _extract_site_findings(site_findings):
@@ -292,6 +320,7 @@ def prioritize_findings(
                     evidence={"engine": engine, "mention_rate_pct": mention_pct, "link_rate_pct": link_pct},
                 )
 
+    candidates = list(candidates_by_key.values())
     candidates.sort(
         key=lambda c: (-c["priority_score"], -c["impact_score"], c["source"], c["code"], c["target"])
     )

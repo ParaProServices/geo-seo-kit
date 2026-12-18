@@ -33,9 +33,11 @@ def lint_url(url):
     if response.media not in {"text/html", "application/xhtml+xml"}:
         raise ValueError("Expected HTML")
     report = lint_html(response.text(), response.url, response.headers)
+    if robots.get("status") in ("unavailable", "unrecognized"):
+        report["issues"].append("robots_txt_unavailable")
     if any(status == "disallowed" for status in robots.get("ai_crawlers", {}).values()):
         report["issues"].append("ai_crawler_blocked")
-        report["ok"] = not report["issues"]
+    report["ok"] = not report["issues"]
     return {**report, "url": response.url, "robots_txt": robots}
 
 
@@ -281,19 +283,39 @@ TOOLS = {
             {
                 "referrals": {
                     **array(
-                        obj(
-                            {
-                                "engine": string(100),
-                                "visits": {"type": "integer", "minimum": 0},
-                                "leads": {"type": "integer", "minimum": 0},
-                                "conversions": {"type": "integer", "minimum": 0},
-                                "revenue_usd": {"type": "number"},
-                                "referrer": string(2048),
-                                "landing_url": string(2048),
-                                "googsrc": string(64),
-                            },
-                            "engine",
-                        ),
+                        {
+                            **obj(
+                                {
+                                    "engine": string(100),
+                                    "ai_referrer_engine": string(100),
+                                    "source": string(200),
+                                    "utm_source": string(200),
+                                    "visits": {"type": "integer", "minimum": 0},
+                                    "sessions": {"type": "integer", "minimum": 0},
+                                    "leads": {"type": "integer", "minimum": 0},
+                                    "signups": {"type": "integer", "minimum": 0},
+                                    "conversions": {"type": "integer", "minimum": 0},
+                                    "purchases": {"type": "integer", "minimum": 0},
+                                    "revenue_usd": {"type": "number"},
+                                    "revenue": {"type": "number"},
+                                    "amount_usd": {"type": "number"},
+                                    "referrer": string(2048),
+                                    "$referrer": string(2048),
+                                    "landing_url": string(2048),
+                                    "landing_path": string(2048),
+                                    "landing_page": string(2048),
+                                    "ai_referrer_landing_path": string(2048),
+                                    "page_url": string(2048),
+                                    "url": string(2048),
+                                    "path": string(2048),
+                                    "query": string(2048),
+                                    "googsrc": string(64),
+                                    "event": string(100),
+                                    "event_name": string(100),
+                                }
+                            ),
+                            "minProperties": 1,
+                        },
                         max_items=500,
                     ),
                     "minItems": 1,
@@ -326,10 +348,28 @@ TOOLS = {
                             {
                                 "engine": string(100),
                                 "self_reported_source": string(200),
+                                "discovery_source": string(200),
+                                "source": string(200),
                                 "signups": {"type": "integer", "minimum": 0},
                                 "conversions": {"type": "integer", "minimum": 0},
+                                "purchases": {"type": "integer", "minimum": 0},
+                                "count": {"type": "integer", "minimum": 0},
                                 "revenue_usd": {"type": "number", "minimum": 0},
+                                "revenue": {"type": "number", "minimum": 0},
+                                "amount_usd": {"type": "number", "minimum": 0},
                                 "technical_source": string(100),
+                                "last_touch_source": string(100),
+                                "ga_source": string(100),
+                                "utm_source": string(100),
+                                "googsrc": string(64),
+                                "landing_url": string(2048),
+                                "landing_path": string(2048),
+                                "landing_page": string(2048),
+                                "page_url": string(2048),
+                                "url": string(2048),
+                                "path": string(2048),
+                                "query": string(2048),
+                                "referrer": string(2048),
                             }
                         ),
                         "minProperties": 1,
@@ -463,8 +503,8 @@ TOOLS = {
                     "html_headers": {"type": "object"},
                     "md_headers": {"type": "object"},
                     "cookie_probe_headers": {"type": "object"},
-                    "max_word_drift_pct": {"type": "number", "minimum": 0},
-                    "token_tolerance_pct": {"type": "number", "minimum": 0},
+                    "max_word_drift_pct": {"type": "number", "exclusiveMinimum": 0},
+                    "token_tolerance_pct": {"type": "number", "exclusiveMinimum": 0},
                 },
                 "html",
                 "markdown",

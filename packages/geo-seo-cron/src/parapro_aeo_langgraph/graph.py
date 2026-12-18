@@ -5,7 +5,7 @@ import json
 from collections import defaultdict
 from typing import Any, Protocol, TypedDict, cast
 
-from .state import AeoAuditState, Share, Status, share
+from .state import STAGE_COUNT, AeoAuditState, Share, Status, share
 
 try:
     from langgraph.checkpoint.memory import InMemorySaver
@@ -122,6 +122,8 @@ def metered(check: Check) -> Check:
 STAGES = [
     (fn.__name__, metered(fn)) for fn in (freshness, lint, conflicts, accuracy, voice)
 ]
+if len(STAGES) != STAGE_COUNT:
+    raise RuntimeError(f"STAGE_COUNT mismatch: expected {STAGE_COUNT}, got {len(STAGES)}")
 
 
 def _regressions(state: AeoAuditState) -> list[str]:

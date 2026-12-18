@@ -15,8 +15,60 @@ from .common import (
     require,
     restricted,
 )
+from .lint import schema_name
 from .network import fetch
 from .profile import load_profile
+
+
+_PLAIN_STRUCTURAL_LINE = re.compile(
+    r"^\s*(?:#{1,6}\s|[-*•]\s|\d+[.)]\s|>\s|canonical\s+url\s*:)",
+    re.I,
+)
+_LEADING_GLOBAL_FLAGS = re.compile(r"^(\(\?[aiLmsux]+\))(.*)$", re.S)
+
+
+def _compile_claim_pattern(raw_pattern):
+    wrapped = r"(?:(?=\w)\b|(?!\w))(?:" + raw_pattern + r")(?:(?<=\w)\b|(?<!\w))"
+    try:
+        return re.compile(wrapped, re.I)
+    except re.error:
+        m = _LEADING_GLOBAL_FLAGS.match(raw_pattern)
+        if m:
+            flags_prefix, body = m.group(1), m.group(2)
+            return re.compile(
+                flags_prefix + r"(?:(?=\w)\b|(?!\w))(?:" + body + r")(?:(?<=\w)\b|(?<!\w))",
+                re.I,
+            )
+        raise
+
+
+def _join_plain_text_lines(text):
+    parts = []
+    buf = []
+    start_line = 0
+
+    def flush():
+        if buf:
+            parts.append((f"line {start_line}", clean(" ".join(buf))))
+            buf.clear()
+
+    for i, raw_line in enumerate(text.splitlines(), 1):
+        stripped = raw_line.strip()
+        if not stripped:
+            flush()
+            continue
+        is_structural = bool(_PLAIN_STRUCTURAL_LINE.match(stripped))
+        if is_structural:
+            flush()
+            parts.append((f"line {i}", clean(stripped)))
+            continue
+        if not buf:
+            start_line = i
+            buf.append(stripped)
+        else:
+            buf.append(stripped)
+    flush()
+    return parts
 
 
 def clean(text):
@@ -143,11 +195,7 @@ def parse(text, kind=""):
             raise ValueError("Unclosed JSON-LD script")
         parts, blocks = p.parts, p.blocks
     else:
-        parts = [
-            (f"line {i}", clean(line))
-            for i, line in enumerate(text.splitlines(), 1)
-            if line.strip()
-        ]
+        parts = _join_plain_text_lines(text)
         blocks = []
     if not any(t for prop, t in parts if prop != "link") and not any(blocks):
         raise ValueError("Empty claim surface")
@@ -212,6 +260,7 @@ def check(text, brand, data, kind=""):
         patterns.append(("launch", LAUNCH))
     if status == "preview":
         patterns.append(("launch", UPLOAD))
+    compiled_patterns = [(code, _compile_claim_pattern(raw_pat)) for code, raw_pat in patterns]
 
     def flag(code, location, evidence):
         row = dict(code=code, location=location, evidence=str(evidence))
@@ -287,21 +336,25 @@ def check(text, brand, data, kind=""):
             t,
             flags=re.I,
         ):
-            for code, pattern in patterns:
-                for m in re.finditer(
-                    r"(?:(?=\w)\b|(?!\w))(?:" + pattern + r")(?:(?<=\w)\b|(?<!\w))",
-                    clause,
-                    re.I,
-                ):
+            for code, compiled_pat in compiled_patterns:
+                for m in compiled_pat.finditer(clause):
                     before, after = clause[: m.start()], clause[m.end() :]
                     if re.search(r"\b(?:no|not|never|without)\b", m[0], re.I):
                         continue
-                    # A coordinated negative list can span several commas.
+                    # A coordinated negative list can span several commas, but a coordinated
+                    # positive transition (subject, finite verb, adverb, or "no <NP> and") starts
+                    # a fresh positive predicate.
                     context = re.split(
-                        r"\band (?:we |it |is |offers?|provides?|gives?|accepts?|guarantees?)",
+                        r"\band\s+(?:(?:we|it|they|this|that)\s+)?"
+                        r"(?:(?:always|also|still|now|even|already|often|usually|\w+ly)\s+)*"
+                        r"(?:is|are|has|have|does|do|offers?|provides?|gives?|accepts?|guarantees?)\b"
+                        r"|\band\s+(?:(?:we|it|they|this|that)\s+)?"
+                        r"(?:always|also|still|now|even|already|often|usually|\w+ly)\s+$",
                         before,
                         flags=re.I,
                     )[-1]
+                    if re.search(r"\bno\s+[^,.;:]+?\band\s+$", context, re.I):
+                        context = ""
                     if re.search(
                         r"\b(?:not|no|never|without)\b[^.;:]*,", context, re.I
                     ):
@@ -332,9 +385,12 @@ def check(text, brand, data, kind=""):
             uri = item.get("@id") if isinstance(item, dict) else None
             return host(uri) if isinstance(uri, str) else ""
 
+        def norm_types(node):
+            return {schema_name(t) for t in many(node.get("@type", [])) if isinstance(t, str)}
+
         selected = any(
             origin(n) == domain
-            and {t for t in many(n.get("@type", [])) if isinstance(t, str)}
+            and norm_types(n)
             & {"WebSite", "Brand", "SoftwareApplication", "WebApplication"}
             for n in items
             if isinstance(n, dict)
@@ -342,7 +398,7 @@ def check(text, brand, data, kind=""):
         for i, item in enumerate(items):
             other = origin(item)
             if selected and other in data["brands"] and other != domain:
-                if "Organization" not in many(item.get("@type")):
+                if not isinstance(item, dict) or "Organization" not in norm_types(item):
                     continue
             walk(item, f"{path}[{i}]")
 
@@ -353,7 +409,7 @@ def check(text, brand, data, kind=""):
             return
         if not isinstance(node, dict):
             return
-        types = {t for t in many(node.get("@type", [])) if isinstance(t, str)}
+        types = {schema_name(t) for t in many(node.get("@type", [])) if isinstance(t, str)}
         org = "Organization" in types or operator_role
         product = types.intersection(
             {"Brand", "WebSite", "WebApplication", "SoftwareApplication", "Product"}

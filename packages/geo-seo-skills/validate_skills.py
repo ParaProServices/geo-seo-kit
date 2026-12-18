@@ -75,15 +75,25 @@ def is_linked(path):
     return False
 
 
-def _non_empty_str(value):
-    return isinstance(value, str) and bool(value.strip())
+MAX_TEXT_LEN = 1_000_000
+MAX_TERM_LEN = 200
+MAX_URL_LEN = 4096
+MAX_ARRAY_ITEMS = 64
 
 
-def _str_list(value, pattern=None):
+def _non_empty_str(value, max_len=MAX_TEXT_LEN):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
+
+
+def _str_list(value, pattern=None, *, max_len=MAX_TERM_LEN, max_items=MAX_ARRAY_ITEMS):
     return (
         isinstance(value, list)
-        and all(_non_empty_str(item) and (pattern is None or bool(pattern.fullmatch(item)))
-                for item in value)
+        and len(value) <= max_items
+        and all(
+            _non_empty_str(item, max_len=max_len)
+            and (pattern is None or bool(pattern.fullmatch(item)))
+            for item in value
+        )
     )
 
 
@@ -159,25 +169,31 @@ def check_example(tool, section):
             facts = args["facts"]
             content = args["content"]
             content_ok = (
-                _non_empty_str(content)
+                _non_empty_str(content, max_len=MAX_TEXT_LEN)
                 or (isinstance(content, dict) and bool(content))
-                or (isinstance(content, list) and bool(content) and all(isinstance(x, dict) for x in content))
+                or (
+                    isinstance(content, list)
+                    and 1 <= len(content) <= MAX_ARRAY_ITEMS
+                    and all(isinstance(x, dict) for x in content)
+                )
             )
             if (
                 not content_ok
                 or not isinstance(facts, dict)
                 or not set(facts).issubset(FACT_KEYS)
-                or not _non_empty_str(facts.get("canonical_name"))
+                or not _non_empty_str(facts.get("canonical_name"), max_len=MAX_TERM_LEN)
                 or facts.get("launch_status") not in {"live", "prelaunch"}
             ):
                 return False
-            if "forbidden_mischaracterizations" in facts and not _str_list(facts["forbidden_mischaracterizations"]):
+            if "forbidden_mischaracterizations" in facts and not _str_list(
+                facts["forbidden_mischaracterizations"], max_len=MAX_TERM_LEN, max_items=MAX_ARRAY_ITEMS
+            ):
                 return False
             return True
         if "rules" in args:
             rules = args["rules"]
             if (
-                not _non_empty_str(args["answer"])
+                not _non_empty_str(args["answer"], max_len=MAX_TEXT_LEN)
                 or not isinstance(rules, dict)
                 or not rules
                 or not set(rules).issubset(RULE_KEYS)
@@ -188,10 +204,13 @@ def check_example(tool, section):
             for key in RULE_LIST_KEYS:
                 if key in rules:
                     pattern = HTTPS_URL if key == "sources" else None
-                    if not _str_list(rules[key], pattern=pattern):
+                    item_max_len = MAX_URL_LEN if key == "sources" else MAX_TERM_LEN
+                    if not _str_list(
+                        rules[key], pattern=pattern, max_len=item_max_len, max_items=MAX_ARRAY_ITEMS
+                    ):
                         return False
             return True
-        return _non_empty_str(args["html"])
+        return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
 

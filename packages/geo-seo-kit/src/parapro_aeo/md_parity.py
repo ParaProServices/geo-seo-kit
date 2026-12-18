@@ -257,19 +257,40 @@ def _has_x_robots_noindex(headers: dict[str, list[str]]) -> bool:
     return any(has_noindex(val) for val in headers.get("x-robots-tag", []))
 
 
-def _norm_compare_url(url: str) -> str:
-    if not url:
-        return ""
+def _format_host_port(sp) -> str:
+    host = (sp.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     try:
-        u = normalized(url)
+        port = sp.port
     except ValueError:
-        u = url.strip()
+        port = None
+    scheme = sp.scheme.lower()
+    if port is not None and not (
+        (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    ):
+        return f"{host}:{port}"
+    return host
+
+
+def _norm_compare_url(url: str, base_url: str = "") -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if base_url and not urlsplit(raw).scheme:
+        raw = urljoin(base_url, raw)
+    try:
+        u = normalized(raw)
+    except ValueError:
+        u = raw
     sp = urlsplit(u)
     path = sp.path or "/"
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
     query = f"?{sp.query}" if sp.query else ""
-    return f"{sp.scheme.lower()}://{(sp.hostname or '').lower()}{path}{query}"
+    if sp.scheme.lower() not in ("http", "https") or not sp.hostname:
+        return f"{path}{query}"
+    return f"{sp.scheme.lower()}://{_format_host_port(sp)}{path}{query}"
 
 
 def _headings_match(h_norm: str, candidates: list[str]) -> bool:
@@ -355,6 +376,14 @@ def audit_md_parity(
             "Render the full primary article/body content into the Markdown mirror.",
             md_target_url,
         )
+    elif html_words == 0 and md_words > 0:
+        add_finding(
+            "md_empty_html_body",
+            "high",
+            f"HTML main content has 0 words while Markdown mirror has {md_words} words.",
+            "Ensure the SSR HTML renders primary content (avoid empty client-only shells) matching the Markdown mirror.",
+            target_url,
+        )
     elif html_words >= 30:
         if word_ratio is not None and (word_ratio < 0.35 or word_ratio > 2.5):
             add_finding(
@@ -405,8 +434,10 @@ def audit_md_parity(
     matched_html = [h["text"] for h in html_headings if _headings_match(h["norm"], md_norms)]
     html_only_headings = [h["text"] for h in html_headings if not _headings_match(h["norm"], md_norms)]
     md_only_headings = [h["text"] for h in md_headings if not _headings_match(h["norm"], html_norms)]
-    heading_coverage_pct = (
-        round(100.0 * len(matched_html) / len(html_headings), 1) if html_headings else 100.0
+    heading_coverage_pct: float | None = (
+        round(100.0 * len(matched_html) / len(html_headings), 1)
+        if html_headings
+        else (None if (html_words == 0 and (md_words > 0 or md_headings)) else 100.0)
     )
     if html_headings and heading_coverage_pct < 40.0:
         add_finding(
@@ -519,7 +550,9 @@ def audit_md_parity(
             )
         elif url:
             expected_norm = _norm_compare_url(url)
-            canonical_matches_url = any(_norm_compare_url(c) == expected_norm for c in md_canonical_links)
+            canonical_matches_url = any(
+                _norm_compare_url(c, base_url=md_url or url) == expected_norm for c in md_canonical_links
+            )
             if not canonical_matches_url:
                 add_finding(
                     "md_canonical_link_mismatch",
@@ -615,12 +648,16 @@ def audit_md_parity(
                     "Verify whether blocking search/ai-input on a public Markdown mirror is intentional.",
                     md_target_url,
                 )
-            elif effective_usage.get("search") == "n" or effective_usage.get("ai-input") == "n":
+            elif (
+                effective_usage.get("search") == "n"
+                or effective_usage.get("ai-use") == "n"
+                or effective_usage.get("ai-input") == "n"
+            ):
                 add_finding(
                     "md_content_signal_restrictive",
                     "medium",
-                    f"`Content-Usage` restricts search/ai-input ({effective_usage}).",
-                    "Verify whether blocking search/ai-input on a public Markdown mirror is intentional.",
+                    f"`Content-Usage` restricts search/ai-use ({effective_usage}).",
+                    "Verify whether blocking search/ai-use on a public Markdown mirror is intentional.",
                     md_target_url,
                 )
 
@@ -886,7 +923,7 @@ def _render_md(report: Report) -> str:
         f"- Markdown URL: {md(report.get('md_url') or 'negotiated / offline')}",
         f"- Findings: high={s.get('high', 0)}, medium={s.get('medium', 0)}, low={s.get('low', 0)}, info={s.get('info', 0)}",
         f"- Words: HTML={s.get('html_words', 0)}, Markdown={s.get('md_words', 0)} (drift={s.get('word_drift_pct', 0)}%)",
-        f"- Headings: HTML={s.get('html_headings', 0)}, Markdown={s.get('md_headings', 0)} (coverage={s.get('heading_coverage_pct', 0)}%)",
+        f"- Headings: HTML={s.get('html_headings', 0)}, Markdown={s.get('md_headings', 0)} (coverage={'n/a' if s.get('heading_coverage_pct') is None else str(s.get('heading_coverage_pct')) + '%'})",
         f"- Tokens: estimated={s.get('estimated_tokens', 0)}, reported={s.get('reported_tokens')}",
         f"- Negotiation: served_markdown={s.get('served_markdown')}, vary_accept={s.get('vary_accept')}, x_robots_noindex={s.get('x_robots_noindex')}",
         f"- Cookie bypass: checked={s.get('cookie_bypass_checked')}, ok={s.get('cookie_bypass_ok')}",

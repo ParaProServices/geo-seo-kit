@@ -33,9 +33,18 @@ NEGATIVE = re.compile(
     r"doesn't|isn't|aren't|can't|won't|don't|hasn't|shouldn't|wouldn't|didn't|"
     r"alternative to|instead of|rather than|unlike)\b"
 )
+_ADV = r"(?:(?:always|also|still|now|even|already|often|usually|sometimes|\w+ly)\s+)*"
 CLAUSE = re.compile(
     r"[;,]|\b(?:but|however|whereas|instead(?! of))\b|"
-    r"\band (?=(?:it )?(?:is|does|provides|predicts|offers|guarantees|reports|shows|says|lists|gives)\b)"
+    r"\band (?=(?:(?:it|we|they|this|that) )?"
+    + _ADV
+    + r"(?:is|are|has|have|does|do|can|will|provides?|predicts?|offers?|guarantees?|"
+    r"reports?|shows?|says?|lists?|gives?|accepts?|supports?|enables?|allows?|"
+    r"includes?|ships?|delivers?|promises?|ensures?|files?|submits?|acts?)\b)"
+)
+_STRUCTURAL_LINE = re.compile(
+    r"^\s*(?:#{1,6}\s|[-*•]\s|\d+[.)]\s|(?:sources?|citations?)\s*:|https?://)",
+    re.I,
 )
 FUTURE = re.compile(
     r"\b(?:will (?:soon )?be|may (?:be|become)|once|when|if|expects to be)\b"
@@ -71,10 +80,32 @@ def has_retired_label(text, digest):
     )
 
 
+def _unwrap_soft_lines(text):
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    merged = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            merged.append("")
+            continue
+        if (
+            merged
+            and merged[-1]
+            and not re.search(r"[.!?:;]\s*$", merged[-1])
+            and not _STRUCTURAL_LINE.match(merged[-1])
+            and not _STRUCTURAL_LINE.match(stripped)
+        ):
+            merged[-1] = f"{merged[-1]} {stripped}"
+        else:
+            merged.append(stripped)
+    return "\n".join(merged)
+
+
 def sentences(text):
     """Keep a trailing source-only line with the preceding claim. Preserve URL case."""
     pending = None
-    for sentence in re.split(r"(?i)(?<=[.!?])(?=\s|$)|\n+", text):
+    unwrapped = _unwrap_soft_lines(text)
+    for sentence in re.split(r"(?i)(?<=[.!?])(?=\s|$)|\n+", unwrapped):
         links = [m.group().rstrip(".,;:!?") for m in LINK.finditer(sentence)]
         plain = LINK.sub(" ", sentence).lower().replace("’", "'")
         plain = re.sub(r"[*_\x60]|\[\d+\]|(?<=\d),(?=\d)", "", plain)

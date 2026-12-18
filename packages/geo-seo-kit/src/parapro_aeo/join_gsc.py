@@ -32,8 +32,15 @@ def _similarity(query: str, prompt: str) -> float:
         return 0.0
     if q_norm == p_norm:
         return 1.0
-    if q_norm in p_norm or p_norm in q_norm:
-        return 0.85
+    q_tokens = _WORD_RE.findall(q_norm)
+    p_tokens = _WORD_RE.findall(p_norm)
+    if q_tokens and p_tokens:
+        if q_tokens == p_tokens:
+            return 1.0
+        q_phrase = " ".join(q_tokens)
+        p_phrase = " ".join(p_tokens)
+        if f" {q_phrase} " in f" {p_phrase} " or f" {p_phrase} " in f" {q_phrase} ":
+            return 0.85
     qk = _keywords(q_norm)
     pk = _keywords(p_norm)
     if not qk or not pk:
@@ -168,7 +175,8 @@ def join_gsc_and_ai(
         if str(p.get("prompt") or "") not in matched_prompts
     ]
 
-    sort_key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+    def sort_key(r):
+        return (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
     aligned.sort(key=sort_key)
     ai_blindspots.sort(key=sort_key)
 

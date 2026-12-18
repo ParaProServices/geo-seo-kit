@@ -18,16 +18,23 @@ from . import __version__
 
 AGENT = "ParaproAEO"
 AI_CRAWLERS = (
+    "Googlebot",
     "GPTBot",
     "OAI-SearchBot",
     "ChatGPT-User",
     "PerplexityBot",
+    "Perplexity-User",
     "ClaudeBot",
+    "Claude-SearchBot",
+    "Claude-User",
     "Google-Extended",
     "Bingbot",
     "xAI-Bot",
     "GrokAgent",
     "Twitterbot",
+)
+_ROBOTS_KNOWN_DIRECTIVES = frozenset(
+    {"user-agent", "allow", "disallow", "sitemap", "crawl-delay", "content-signal", "host"}
 )
 MAX_BYTES = 2 * 1024 * 1024
 MAX_HEADER_VALUE = 8192
@@ -448,7 +455,30 @@ def allowed(policy, path, agent=AGENT):
     return max(((len(p), ok) for p, ok in rules if p and matches(p, target)), default=(0, True))[1]
 
 
-def ai_crawler_status(policy, path):
+def classify_robots_policy(policy, media=""):
+    body = (policy or "").removeprefix("\ufeff")
+    if media in ("text/html", "application/xhtml+xml") or re.match(r"\s*<", body):
+        return "unavailable"
+    if not body.strip():
+        return "checked"
+    has_known = False
+    has_non_comment = False
+    for line in body.splitlines():
+        stripped = line.partition("#")[0].strip()
+        if not stripped:
+            continue
+        has_non_comment = True
+        key, sep, _ = stripped.partition(":")
+        if sep and key.strip().lower() in _ROBOTS_KNOWN_DIRECTIVES:
+            has_known = True
+    if has_non_comment and not has_known:
+        return "unrecognized"
+    return "checked"
+
+
+def ai_crawler_status(policy, path, status="checked"):
+    if status in ("unavailable", "unrecognized"):
+        return {bot: "unknown" for bot in AI_CRAWLERS}
     return {
         bot: ("allowed" if allowed(policy, path, bot) else "disallowed")
         for bot in AI_CRAWLERS
@@ -465,11 +495,14 @@ def follow(url, policies=None):
                 if robot.status in (404, 410):
                     policies[origin] = ("absent", "")
                 elif robot.status == 200:
-                    policies[origin] = ("checked", robot.text())
+                    policy_text = robot.text()
+                    policy_state = classify_robots_policy(policy_text, robot.media)
+                    policies[origin] = (policy_state, policy_text)
                 else:
                     raise ValueError("Could not confirm robots.txt permission")
             path = parts.path + ("?" + parts.query if parts.query else "")
-            if not allowed(policies[origin][1], path):
+            policy_status, policy_text = policies[origin]
+            if policy_status in ("checked", "absent") and not allowed(policy_text, path):
                 raise ValueError("Disallowed by robots.txt")
         result = request(parts, MAX_BYTES if policies is not None else 512000)
         if result.status not in (301, 302, 303, 307, 308):
@@ -494,9 +527,9 @@ def fetch(url):
         policy_status, policy_text = policies[final_parts.netloc]
         return result, {
             "agent": AGENT,
-            "allowed": True,
+            "allowed": True if policy_status in ("checked", "absent") else None,
             "status": policy_status,
-            "ai_crawlers": ai_crawler_status(policy_text, final_path),
+            "ai_crawlers": ai_crawler_status(policy_text, final_path, status=policy_status),
         }
     except (OSError, http.client.HTTPException, UnicodeError) as exc:
         raise ValueError("DNS, HTTPS or response decoding failed") from exc

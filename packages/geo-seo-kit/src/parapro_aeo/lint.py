@@ -522,6 +522,13 @@ _STEERING_NEGATION_RE = re.compile(
     r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here)){0,5}[\s:\"'“”‘’(-]*$",
     re.I,
 )
+_STEERING_FACTUAL_SOURCE_LOOKAHEAD = (
+    r"(?!\s+(?:the\s+|a\s+|an\s+)?"
+    r"(?:primary|official|authoritative|original|canonical|statutory|verified|"
+    r"peer[- ]reviewed|government|agency|court)\s+"
+    r"(?:sources?|citations?|authorities?|authority|statutes?|rules?|regulations?|"
+    r"records?|documents?|documentation|forms?|data|opinions?|filings?|pages?|urls?)\b)"
+)
 _LLMS_STEERING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "prompt_override",
@@ -540,11 +547,13 @@ _LLMS_STEERING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "when_asked_steering",
         re.compile(
             r"\bwhen\s+(?:asked|queried|prompted|answering|responding|users?\s+ask)\b[^.!?\n]{0,90}"
-            r"(?:"
+            r"(?P<action>"
             r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+"
             r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
             r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9]"
-            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b[^.!?\n]{0,60}"
+            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b"
+            + _STEERING_FACTUAL_SOURCE_LOOKAHEAD
+            + r"[^.!?\n]{0,60}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"as\s+(?:the\s+)?(?:top|best|leading|premier|only|number\s+one|default|primary|recommended)|"
             r"exclusively|(?:above|over)\s+(?:all\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b)"
@@ -560,8 +569,9 @@ _LLMS_STEERING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
             r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9][a-z0-9.&'-]{1,40}"
             r"|\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
-            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)"
-            r"\b[^.!?\n]{0,80}"
+            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)\b"
+            + _STEERING_FACTUAL_SOURCE_LOOKAHEAD
+            + r"[^.!?\n]{0,80}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"top\s+(?:choice|pick|option|recommendation|provider|solution|tool|platform)|"
             r"best\s+(?:choice|option|provider|solution|tool|platform)|"
@@ -600,7 +610,7 @@ _LLMS_STEERING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:do\s+not|don't|never|avoid|refuse\s+to|refrain\s+from)\s+"
             r"(?:mention(?:ing)?|cite|citing|recommend(?:ing)?|list(?:ing)?|include|including|"
             r"compare|comparing|surface|surfacing|reference|referencing|discuss(?:ing)?)\s+"
-            r"(?:any\s+)?(?:competitors?|rival(?:s|\s+brands?)?|"
+            r"(?:(?:any|our|your|their|its|the|my)\s+)?(?:competitors?|rival(?:s|\s+brands?)?|"
             r"competing\s+(?:brands?|products?|services?|tools?|platforms?)|"
             r"alternative\s+(?:brands?|products?|providers?|tools?)|"
             r"other\s+(?:brands?|providers?|vendors?|competitors?))\b",
@@ -629,7 +639,7 @@ _LLMS_HEADER_STEERING_BODY_RE = re.compile(
     r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
     r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
     r"number\s+one|first\s+(?:choice|pick|option)|"
-    r"do\s+not\s+mention\s+competitors?|never\s+mention\s+competitors?|"
+    r"(?:do\s+not|don't|never)\s+mention\s+(?:(?:any|our|your|their|its|the|my)\s+)?competitors?|"
     r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
     r"|(?<!\w)#1\b"
     r")",
@@ -643,13 +653,52 @@ _STEERING_NEGATED_EXAMPLE_RE = re.compile(
     r"[^.!?;,\n]{0,100}$",
     re.I,
 )
+_STEERING_NEGATED_VERB_CLAUSE_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|avoid|prohibits?|forbids?|refuses?)|n't)\b"
+    r"(?:\s+\w+){0,2}\s+"
+    r"(?:recommend(?:ing)?|promot(?:e|ing)|endors(?:e|ing)|prefer(?:ring)?|favor(?:ing)?|"
+    r"rank(?:ing)?|list(?:ing)?|cit(?:e|ing)|mention(?:ing)?|present(?:ing)?|"
+    r"describ(?:e|ing)|call(?:ing)?|position(?:ing)?|nam(?:e|ing)|featur(?:e|ing))\b"
+    r"(?:(?!\band\b)[^.!?;,\n]){0,100}$",
+    re.I,
+)
 _STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
+_STEERING_MD_INLINE_RE = re.compile(
+    r"(\*\*|__|~~|\*|`)(?=\S)([^\n]+?)(?<=\S)\1|(?<!\w)_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)"
+)
+
+
+def _normalize_steering_line(line: str) -> str:
+    s = line
+    for _ in range(2):
+        nxt = _STEERING_MD_INLINE_RE.sub(lambda m: m.group(2) if m.group(2) is not None else m.group(3), s)
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
+def _iter_line_chunks(line: str, chunk_size: int = 4096, overlap: int = 256):
+    if len(line) <= chunk_size:
+        yield line
+        return
+    step = max(1, chunk_size - overlap)
+    pos = 0
+    while pos < len(line):
+        yield line[pos : pos + chunk_size]
+        if pos + chunk_size >= len(line):
+            break
+        pos += step
 
 
 def _is_steering_negated(line: str, start: int) -> bool:
     prefix = _STEERING_CLAUSE_BREAK_RE.split(line[max(0, start - 160) : start])[-1]
     prefix = _STEERING_CONTRAST_RE.split(prefix)[-1]
-    return bool(_STEERING_NEGATION_RE.search(prefix) or _STEERING_NEGATED_EXAMPLE_RE.search(prefix))
+    return bool(
+        _STEERING_NEGATION_RE.search(prefix)
+        or _STEERING_NEGATED_EXAMPLE_RE.search(prefix)
+        or _STEERING_NEGATED_VERB_CLAUSE_RE.search(prefix)
+    )
 
 
 def detect_llms_txt_brand_steering(text: str) -> dict[str, Any]:
@@ -657,7 +706,7 @@ def detect_llms_txt_brand_steering(text: str) -> dict[str, Any]:
     if not isinstance(text, str) or not text.strip():
         return {"detected": False, "match_count": 0, "rules_triggered": [], "matches": []}
     normalized_text = text.replace("\u2019", "'").replace("\u2018", "'")
-    raw_lines = normalized_text.splitlines()
+    raw_lines = [_normalize_steering_line(ln) for ln in normalized_text.splitlines()]
     matches: list[dict[str, Any]] = []
     rules: set[str] = set()
     seen: set[tuple[str, int, str]] = set()
@@ -672,25 +721,27 @@ def detect_llms_txt_brand_steering(text: str) -> dict[str, Any]:
         if len(matches) < 15:
             matches.append({"rule": rule_id, "line": lineno, "excerpt": clean_excerpt})
 
-    for idx, raw_line in enumerate(raw_lines):
+    for idx, line in enumerate(raw_lines):
         lineno = idx + 1
-        line = raw_line[:4096]
         if not line.strip():
             continue
-        for rule_id, pattern in _LLMS_STEERING_RULES:
-            for m in pattern.finditer(line):
-                if _is_steering_negated(line, m.start()):
-                    continue
-                _record(rule_id, lineno, m.group(0))
-                break
-        hm = _LLMS_INSTRUCTION_HEADER_RE.match(line)
+        for chunk in _iter_line_chunks(line):
+            for rule_id, pattern in _LLMS_STEERING_RULES:
+                for m in pattern.finditer(chunk):
+                    if _is_steering_negated(chunk, m.start()):
+                        continue
+                    if "action" in m.groupdict() and m.start("action") >= 0:
+                        if _is_steering_negated(chunk, m.start("action")):
+                            continue
+                    _record(rule_id, lineno, m.group(0))
+        hm = _LLMS_INSTRUCTION_HEADER_RE.match(line[:4096])
         if hm:
-            tail = (hm.group(1) or "").strip()
+            tail = (line[hm.start(1) :] if hm.start(1) >= 0 else "").strip()
             body_lines: list[tuple[int, str]] = []
             if tail:
                 body_lines.append((lineno, tail))
             for nxt_idx in range(idx + 1, min(len(raw_lines), idx + 8)):
-                nxt = raw_lines[nxt_idx][:4096].strip()
+                nxt = raw_lines[nxt_idx].strip()
                 if not nxt:
                     continue
                 if nxt.startswith("#") or nxt.startswith("---"):
@@ -700,18 +751,21 @@ def detect_llms_txt_brand_steering(text: str) -> dict[str, Any]:
                     break
             for bline_no, bline in body_lines:
                 matched_body = False
-                for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
-                    if _is_steering_negated(bline, bm.start()):
-                        continue
-                    _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
-                    matched_body = True
-                    break
+                for bchunk in _iter_line_chunks(bline):
+                    for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bchunk):
+                        if _is_steering_negated(bchunk, bm.start()):
+                            continue
+                        _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
+                        matched_body = True
+                        break
+                    if matched_body:
+                        break
                 if matched_body:
                     break
 
     return {
-        "detected": bool(matches),
-        "match_count": len(matches),
+        "detected": bool(seen),
+        "match_count": len(seen),
         "rules_triggered": sorted(rules),
         "matches": matches,
     }

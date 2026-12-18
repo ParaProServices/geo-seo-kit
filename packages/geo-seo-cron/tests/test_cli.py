@@ -276,7 +276,12 @@ class CliTests(unittest.TestCase):
                 {
                     "prompts": [{"id": "p1", "brand": "demo"}],
                     "weekly_runs": [
-                        {"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": True}
+                        {
+                            "prompt_id": "p1",
+                            "engine": "chatgpt",
+                            "run_date_utc": "2026-12-08",
+                            "brand_mentioned": True,
+                        }
                     ],
                 }
             ),
@@ -442,8 +447,6 @@ class CliTests(unittest.TestCase):
     def test_atomic_pair_publish_rolls_back_md_if_json_fails(self):
         from unittest.mock import patch
 
-        from parapro_aeo_langgraph import cli as cli_mod
-
         self.invoke(0)
         orig_md = (self.out / "2026-W50.md").read_bytes()
         orig_json = (self.out / "2026-W50.json").read_bytes()
@@ -475,16 +478,28 @@ class CliTests(unittest.TestCase):
 
         # Missing prompt id must not match missing run prompt_id as None in brand_prompts
         bad_trackers = [
-            {"prompts": [{"brand": "demo"}], "weekly_runs": [{"run_date_utc": "2026-12-08", "brand_mentioned": True}]},
+            {"prompts": [{"brand": "demo"}], "weekly_runs": [{"engine": "chatgpt", "run_date_utc": "2026-12-08", "brand_mentioned": True}]},
             {"prompts": [{"id": ["bad"], "brand": "demo"}], "weekly_runs": []},
             {"prompts": [{"id": "p1", "brand": "other"}], "weekly_runs": []},
+            {"prompts": [{"id": "p1", "brand": "demo"}]},
             {
                 "prompts": [{"id": "p1", "brand": "demo"}],
-                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08T00:00:00Z", "brand_mentioned": True}],
+                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": True}],
             },
             {
                 "prompts": [{"id": "p1", "brand": "demo"}],
-                "weekly_runs": [{"prompt_id": "p1", "run_date_utc": "2026-12-08", "brand_mentioned": "true"}],
+                "weekly_runs": [{"prompt_id": "p1", "engine": "chatgpt", "run_date_utc": "2026-12-08T00:00:00Z", "brand_mentioned": True}],
+            },
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [{"prompt_id": "p1", "engine": "chatgpt", "run_date_utc": "2026-12-08", "brand_mentioned": "true"}],
+            },
+            {
+                "prompts": [{"id": "p1", "brand": "demo"}],
+                "weekly_runs": [
+                    {"prompt_id": "p1", "engine": "chatgpt", "run_date_utc": "2026-12-08", "brand_mentioned": True},
+                    {"prompt_id": "p1", "engine": "chatgpt", "run_date_utc": "2026-12-09", "brand_mentioned": True},
+                ],
             },
         ]
         for idx, bad_tracker in enumerate(bad_trackers):
@@ -596,3 +611,66 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("exceeds maximum size", cerr.getvalue())
         self.assertFalse(out_p.exists())
+
+    def test_b3_corrupt_baseline_missing_fingerprint_fails_closed_exit_2(self):
+        other = dict(self.original["pages"][0], url=self.original["pages"][0]["url"] + "second")
+        self.invoke(0, pages=[self.original["pages"][0], other])
+        # Corrupt the W50 digest by dropping one fingerprint while retaining both target_urls
+        w50_path = self.out / "2026-W50.json"
+        w50 = json.loads(w50_path.read_text(encoding="utf-8"))
+        w50["fingerprints"].pop(other["url"])
+        w50_path.write_text(json.dumps(w50), encoding="utf-8")
+        _, err = self.invoke(2, week="2026-W51", run_id="w51", pages=[self.original["pages"][0]])
+        self.assertIn("fingerprints keys do not match target_urls", err)
+        self.assertFalse((self.out / "2026-W51.json").exists())
+
+    def test_m6_dry_run_enforces_max_bytes_same_as_publish(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        self.invoke(0)
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+        small_cap = len(orig_json) - 10
+        fresh_out = self.path.parent / "dry_run_cap"
+        with (
+            patch.object(cli_mod, "MAX_BYTES", small_cap),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as err_buf,
+        ):
+            rc_dry = main(["--config", str(self.path), "--out-dir", str(fresh_out), "--dry-run"])
+        self.assertEqual(rc_dry, 2)
+        self.assertIn("serialized snapshot exceeds maximum size", err_buf.getvalue())
+        self.assertFalse(fresh_out.exists())
+
+    def test_m8_rollback_restore_failure_preserves_md_backup_and_reports_both_errors(self):
+        from unittest.mock import patch
+
+        self.invoke(0)
+        orig_md = (self.out / "2026-W50.md").read_bytes()
+        orig_json = (self.out / "2026-W50.json").read_bytes()
+
+        real_replace = Path.replace
+        calls = 0
+
+        def _fail_json_and_restore(self_path, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated json publish failure")
+            if calls == 3:
+                raise OSError("simulated markdown restore failure")
+            return real_replace(self_path, target)
+
+        with patch.object(Path, "replace", _fail_json_and_restore):
+            _, err = self.invoke(1, run_id="changed-run")
+        self.assertIn("simulated json publish failure", err)
+        self.assertIn("simulated markdown restore failure", err)
+        self.assertIn("prior Markdown backup preserved at", err)
+        self.assertEqual((self.out / "2026-W50.json").read_bytes(), orig_json)
+        leftover_backups = [
+            p for p in self.out.iterdir() if p.name not in {"2026-W50.json", "2026-W50.md"}
+        ]
+        self.assertEqual(len(leftover_backups), 1)
+        self.assertEqual(leftover_backups[0].read_bytes(), orig_md)
+        self.assertIn(str(leftover_backups[0]), err)

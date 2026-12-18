@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from typing import Any
 
 
@@ -23,7 +23,10 @@ def _count(value: Any, name: str) -> int:
 
 def _micros(usd: float, rounding: str) -> int:
     # Caps round down and charges round up, so rounding can never add headroom.
-    return int((Decimal(str(usd)) * 1_000_000).to_integral_value(rounding=rounding))
+    # Evaluate inside a private high-precision context so ambient Decimal precision cannot skew caps.
+    with localcontext() as ctx:
+        ctx.prec = 28
+        return int((Decimal(str(usd)) * 1_000_000).to_integral_value(rounding=rounding))
 
 
 class BudgetExceededError(RuntimeError):

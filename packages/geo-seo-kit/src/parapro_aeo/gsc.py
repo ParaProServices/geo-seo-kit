@@ -2,11 +2,25 @@
 
 import csv
 import io
+import math
 import re
 from datetime import date
 from pathlib import Path
 
-from .common import emit, md, pretty, publish, read_json, read_text, report_options, require, string
+from .common import (
+    MAX_BYTES,
+    decode_json,
+    emit,
+    md,
+    pretty,
+    publish,
+    read_bytes,
+    read_json,
+    read_text,
+    report_options,
+    require,
+    string,
+)
 
 # Verified GSC regexes for long AI-style conversational searches and buyer questions.
 LONG_CONVERSATIONAL_REGEX = r"^(\S+\s+){6,}\S+$"
@@ -29,8 +43,20 @@ def _ctr_text(value, clicks, impressions):
 
 
 def _parse_float(val):
-    cleaned = re.sub(r"[^0-9.-]", "", str(val or "0"))
-    return float(cleaned) if cleaned else 0.0
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid numeric value: {val!r}")
+    if val is None:
+        return 0.0
+    if isinstance(val, (int, float)):
+        num = float(val)
+        require(math.isfinite(num), f"Non-finite numeric value: {val!r}")
+        return num
+    cleaned = str(val).strip().replace(",", "").rstrip("%").strip()
+    if not cleaned:
+        return 0.0
+    num = float(cleaned)
+    require(math.isfinite(num), f"Non-finite numeric value: {val!r}")
+    return num
 
 
 def _query_row(query, clicks, impressions=0, ctr=None, position=0.0):
@@ -160,7 +186,8 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50, min_impressions=0):
             if existing is None or impressions > existing["impressions"]:
                 combined[key] = entry
 
-    rank_key = lambda r: (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
+    def rank_key(r):
+        return (-r["impressions"], -r["clicks"], r["position"], r["query"].casefold())
     long_queries.sort(key=rank_key)
     question_queries.sort(key=rank_key)
     top_candidates = sorted(combined.values(), key=rank_key)[:top_n]
@@ -190,14 +217,25 @@ def mine_gsc_queries(rows, *, custom_regex=None, top_n=50, min_impressions=0):
     }
 
 
-def archive_gsc_snapshot(archive_path: Path, rows, *, snapshot_date: str, site: str):
+def archive_gsc_snapshot(
+    archive_path: Path,
+    rows,
+    *,
+    snapshot_date: str,
+    site: str,
+    max_bytes: int = MAX_BYTES,
+):
     """Merge a GSC snapshot into an append-only local archive (prevents 16-month data loss)."""
     site_clean = string(site, "site").strip()
     require(bool(_ISO_DATE_RE.match(snapshot_date)), "snapshot_date must be YYYY-MM-DD")
     date.fromisoformat(snapshot_date)
+    require(isinstance(max_bytes, int) and max_bytes > 0, "max_bytes must be a positive integer")
 
     if archive_path.exists():
-        archive = read_json(archive_path)
+        archive = decode_json(
+            read_bytes(archive_path, limit=max_bytes).decode("utf-8-sig"),
+            archive_path,
+        )
         require(isinstance(archive, dict) and isinstance(archive.get("records"), list), "Invalid archive file")
         require(archive.get("site") == site_clean, "Archive belongs to a different site")
     else:
@@ -234,8 +272,15 @@ def archive_gsc_snapshot(archive_path: Path, rows, *, snapshot_date: str, site: 
         "total_records": len(records),
         "records": records,
     }
+    serialized = pretty(new_archive)
+    serialized_size = len(serialized.encode("utf-8"))
+    require(
+        serialized_size <= max_bytes,
+        f"Serialized archive ({serialized_size} bytes) exceeds size limit ({max_bytes} bytes); "
+        "partition snapshots into separate archive files.",
+    )
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    publish({archive_path: pretty(new_archive)})
+    publish({archive_path: serialized})
     return {
         "archive": str(archive_path),
         "site": site_clean,

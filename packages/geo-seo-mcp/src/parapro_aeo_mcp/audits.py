@@ -1369,7 +1369,7 @@ _ENGINE_ALIASES = (
     ("chatgpt", ("chatgpt", "chat gpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
     ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
     ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user", "claude-code")),
-    ("google_ai_uk", ("googsrc=ai-uk", "google_ai_uk", "google-ai-uk", "google ai uk", "google uk ai")),
+    ("google_ai_uk", ("google_ai_uk", "google-ai-uk", "google ai (uk)", "google ai uk", "google uk ai")),
     (
         "gemini",
         (
@@ -1391,7 +1391,30 @@ _ENGINE_ALIASES = (
     ("deepseek", ("deepseek", "deepseekbot")),
 )
 
-_BOUNDED_ENGINE_ALIASES = frozenset({"bing", "bard", "sonar", "xai", "x.ai", "grok"})
+_BOUNDED_ENGINE_ALIASES = frozenset(
+    {
+        "bing",
+        "bard",
+        "sonar",
+        "xai",
+        "x.ai",
+        "grok",
+        "chat gpt",
+        "google_ai_uk",
+        "google-ai-uk",
+        "google ai (uk)",
+        "google ai uk",
+        "google uk ai",
+        "ai_overview",
+        "ai overview",
+        "ai mode",
+        "google_ai",
+        "google ai",
+        "meta_ai",
+        "meta-ai",
+        "meta ai",
+    }
+)
 _BOUNDED_ENGINE_PATTERNS = {
     alias: re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
     for alias in _BOUNDED_ENGINE_ALIASES
@@ -1401,6 +1424,7 @@ _GOOGSRC_ROW_KEYS = (
     "landing_url",
     "page_url",
     "landing_path",
+    "landing_page",
     "ai_referrer_landing_path",
     "path",
     "query",
@@ -1411,6 +1435,41 @@ _GOOGSRC_ROW_KEYS = (
     "source",
     "utm_source",
 )
+_REFERRAL_SOURCE_KEYS = (
+    "engine",
+    "ai_referrer_engine",
+    "source",
+    "utm_source",
+    "referrer",
+    "$referrer",
+    "googsrc",
+    "landing_url",
+    "landing_path",
+    "landing_page",
+    "ai_referrer_landing_path",
+    "page_url",
+    "url",
+    "path",
+    "query",
+)
+_COMPLETED_CONVERSION_EVENTS = frozenset(
+    {
+        "purchase",
+        "purchased",
+        "checkout_completed",
+        "checkout_complete",
+        "order_completed",
+        "paid",
+        "conversion",
+        "convert",
+        "converted",
+        "signup",
+        "signed_up",
+        "sign_up",
+        "subscription_started",
+    }
+)
+_LEAD_EVENTS = frozenset({"lead", "intake", "submit", "form_submit", "lead_captured"})
 
 
 def _engine_alias_matches(alias, text):
@@ -1421,25 +1480,23 @@ def _engine_alias_matches(alias, text):
 
 
 def _has_googsrc_ai_uk(raw):
-    text = (raw or "").strip().casefold()
-    if not text or "googsrc" not in text:
+    text = (raw or "").strip()
+    if not text or "googsrc" not in text.casefold():
         return False
-    queries = []
-    try:
-        q = urlsplit(text).query
-        if q:
-            queries.append(q)
-    except ValueError:
-        pass
-    if "?" in text:
-        queries.append(text.split("?", 1)[1].split("#", 1)[0])
-    elif "=" in text:
-        queries.append(text.lstrip("?").split("#", 1)[0])
-    for query in queries:
-        vals = parse_qs(query, keep_blank_values=False).get("googsrc", [])
-        if any(v.strip().casefold() == "ai-uk" for v in vals):
-            return True
-    return False
+    query = ""
+    if "://" in text or "?" in text or text.startswith("/"):
+        try:
+            query = urlsplit(text).query
+        except ValueError:
+            return False
+    elif "=" in text and not any(ch.isspace() for ch in text):
+        before_frag = text.split("#", 1)[0]
+        if "=" in before_frag:
+            query = before_frag
+    if not query:
+        return False
+    vals = parse_qs(query, keep_blank_values=False).get("googsrc", [])
+    return any(v.strip().casefold() == "ai-uk" for v in vals)
 
 
 def _row_has_googsrc_ai_uk(row):
@@ -1454,10 +1511,7 @@ def _norm_engine(raw):
         return "other"
     if _has_googsrc_ai_uk(text):
         return "google_ai_uk"
-    for canonical, aliases in _ENGINE_ALIASES:
-        if any(_engine_alias_matches(a, text) for a in aliases):
-            return canonical
-    if "://" in text:
+    if text.startswith(("http://", "https://")) and not any(ch.isspace() for ch in text):
         try:
             host = (urlparse(text).hostname or "").casefold()
         except ValueError:
@@ -1466,7 +1520,38 @@ def _norm_engine(raw):
             for canonical, aliases in _ENGINE_ALIASES:
                 if any(_engine_alias_matches(a, host) for a in aliases):
                     return canonical
+        return "other"
+    for canonical, aliases in _ENGINE_ALIASES:
+        if any(_engine_alias_matches(a, text) for a in aliases):
+            return canonical
     return "other"
+
+
+def _first_present_int(row, keys, label):
+    for key in keys:
+        if key in row and row[key] is not None:
+            raw_v = row[key]
+            if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 0:
+                raise ValueError(f"{label}.{key} must be a non-negative integer")
+            return raw_v, True
+    return 0, False
+
+
+def _first_present_float(row, keys, label, *, non_negative=False):
+    for key in keys:
+        if key in row and row[key] is not None:
+            raw_v = row[key]
+            if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                raise ValueError(f"{label}.{key} must be a finite number")
+            try:
+                fv = float(raw_v)
+            except OverflowError as exc:
+                raise ValueError(f"{label}.{key} out of range") from exc
+            if not math.isfinite(fv) or (non_negative and fv < 0.0):
+                kind = "non-negative number" if non_negative else "number"
+                raise ValueError(f"{label}.{key} must be a finite {kind}")
+            return fv, True
+    return 0.0, False
 
 
 def _norm_technical_source(raw):
@@ -1495,35 +1580,23 @@ def _reconcile_self_reported(by_engine, self_reported):
             or entry.get("source")
             or ""
         )
-        if not str(raw_src).strip() and not _row_has_googsrc_ai_uk(entry):
+        raw_src_str = str(raw_src).strip()
+        if raw_src_str:
+            eng = _norm_engine(raw_src_str)
+        elif _row_has_googsrc_ai_uk(entry):
+            eng = "google_ai_uk"
+        else:
             raise ValueError(f"self_reported[{idx}] requires engine or self_reported_source")
-        eng = "google_ai_uk" if _row_has_googsrc_ai_uk(entry) else _norm_engine(str(raw_src))
 
-        count_val = None
-        for key in ("conversions", "signups", "purchases", "count"):
-            if key in entry and entry[key] is not None:
-                raw_c = entry[key]
-                if isinstance(raw_c, bool) or not isinstance(raw_c, int) or raw_c < 0:
-                    raise ValueError(f"self_reported[{idx}].{key} must be a non-negative integer")
-                count_val = raw_c
-                break
-        if count_val is None:
+        count_val, has_count = _first_present_int(
+            entry, ("conversions", "signups", "purchases", "count"), f"self_reported[{idx}]"
+        )
+        if not has_count:
             count_val = 1
 
-        rev_val = 0.0
-        for key in ("revenue_usd", "revenue", "amount_usd"):
-            if key in entry and entry[key] is not None:
-                raw_r = entry[key]
-                if isinstance(raw_r, bool) or not isinstance(raw_r, (int, float)):
-                    raise ValueError(f"self_reported[{idx}].{key} must be a finite number")
-                try:
-                    rv = float(raw_r)
-                except OverflowError as exc:
-                    raise ValueError(f"self_reported[{idx}].{key} out of range") from exc
-                if not math.isfinite(rv) or rv < 0.0:
-                    raise ValueError(f"self_reported[{idx}].{key} must be a finite non-negative number")
-                rev_val = rv
-                break
+        rev_val, _ = _first_present_float(
+            entry, ("revenue_usd", "revenue", "amount_usd"), f"self_reported[{idx}]", non_negative=True
+        )
 
         if eng == "other":
             non_ai_conversions += count_val
@@ -1531,6 +1604,8 @@ def _reconcile_self_reported(by_engine, self_reported):
 
         sr_by_engine[eng]["conversions"] += count_val
         sr_by_engine[eng]["revenue_usd"] += rev_val
+        if not math.isfinite(sr_by_engine[eng]["revenue_usd"]):
+            raise ValueError("Aggregate self_reported revenue_usd overflowed to non-finite value")
 
         raw_tech = (
             entry.get("technical_source")
@@ -1544,6 +1619,8 @@ def _reconcile_self_reported(by_engine, self_reported):
             if tech:
                 misattributed_counts[tech] += count_val
                 misattributed_revenue[tech] += rev_val
+                if not math.isfinite(misattributed_revenue[tech]):
+                    raise ValueError("Aggregate misattributed revenue_usd overflowed to non-finite value")
 
     candidate_engines = {
         e
@@ -1585,7 +1662,8 @@ def _reconcile_self_reported(by_engine, self_reported):
 
     sr_total_conv = sum(r["self_reported_conversions"] for r in reconciled_by_engine)
     lt_total_conv = sum(r["last_touch_conversions"] for r in reconciled_by_engine)
-    hidden_total_conv = max(0, sr_total_conv - lt_total_conv)
+    hidden_total_conv = sum(r["hidden_assisted_conversions"] for r in reconciled_by_engine)
+    net_hidden_total_conv = max(0, sr_total_conv - lt_total_conv)
     if sr_total_conv > 0:
         try:
             hidden_share_pct = round((100 * hidden_total_conv) / sr_total_conv, 1)
@@ -1594,9 +1672,19 @@ def _reconcile_self_reported(by_engine, self_reported):
     else:
         hidden_share_pct = 0.0
 
-    sr_total_rev = round(sum(r["self_reported_revenue_usd"] for r in reconciled_by_engine), 2)
-    lt_total_rev = round(sum(r["last_touch_revenue_usd"] for r in reconciled_by_engine), 2)
-    hidden_total_rev = round(max(0.0, sr_total_rev - lt_total_rev), 2)
+    sr_total_rev_raw = sum(r["self_reported_revenue_usd"] for r in reconciled_by_engine)
+    lt_total_rev_raw = sum(r["last_touch_revenue_usd"] for r in reconciled_by_engine)
+    hidden_total_rev_raw = sum(r["hidden_assisted_revenue_usd"] for r in reconciled_by_engine)
+    if not (
+        math.isfinite(sr_total_rev_raw)
+        and math.isfinite(lt_total_rev_raw)
+        and math.isfinite(hidden_total_rev_raw)
+    ):
+        raise ValueError("Aggregate reconciliation revenue_usd overflowed to non-finite value")
+    sr_total_rev = round(sr_total_rev_raw, 2)
+    lt_total_rev = round(lt_total_rev_raw, 2)
+    hidden_total_rev = round(hidden_total_rev_raw, 2)
+    net_hidden_total_rev = round(max(0.0, sr_total_rev - lt_total_rev), 2)
 
     misattributed_sorted = dict(sorted(misattributed_counts.items(), key=lambda kv: (-kv[1], kv[0])))
     misattributed_rev_sorted = {k: round(misattributed_revenue[k], 2) for k in misattributed_sorted}
@@ -1605,10 +1693,12 @@ def _reconcile_self_reported(by_engine, self_reported):
         "self_reported_ai_conversions": sr_total_conv,
         "last_touch_ai_conversions": lt_total_conv,
         "hidden_ai_assisted_conversions": hidden_total_conv,
+        "net_hidden_ai_conversions": net_hidden_total_conv,
         "hidden_ai_share_pct": hidden_share_pct,
         "self_reported_ai_revenue_usd": sr_total_rev,
         "last_touch_ai_revenue_usd": lt_total_rev,
         "hidden_ai_assisted_revenue_usd": hidden_total_rev,
+        "net_hidden_ai_revenue_usd": net_hidden_total_rev,
         "dark_traffic_engines": [r["engine"] for r in reconciled_by_engine if r["dark_traffic_only"]],
         "by_engine": reconciled_by_engine,
         "misattributed_technical_sources": misattributed_sorted,
@@ -1647,16 +1737,47 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None, self_r
             if isinstance(lv, bool) or not isinstance(lv, (int, float)) or not math.isfinite(float(lv)):
                 raise ValueError("citation_rates.link_rate_pct must be a finite number")
             by_engine[eng]["link_rate_pct"] = float(lv)
-    for r in referrals:
+    for idx, r in enumerate(referrals):
+        if not isinstance(r, dict):
+            raise ValueError(f"referrals[{idx}] must be an object")
+        if not any(str(r.get(k) or "").strip() for k in _REFERRAL_SOURCE_KEYS):
+            raise ValueError(f"referrals[{idx}] requires engine, referrer, googsrc, or landing URL/path")
         if _row_has_googsrc_ai_uk(r):
             eng = "google_ai_uk"
         else:
-            eng = _norm_engine(r.get("engine") or r.get("ai_referrer_engine") or r.get("referrer") or "")
+            raw_eng = (
+                r.get("ai_referrer_engine")
+                or r.get("engine")
+                or r.get("source")
+                or r.get("utm_source")
+                or r.get("referrer")
+                or r.get("$referrer")
+                or ""
+            )
+            eng = _norm_engine(str(raw_eng))
+        visits, has_visits = _first_present_int(r, ("visits", "sessions"), f"referrals[{idx}]")
+        leads, has_leads = _first_present_int(r, ("leads",), f"referrals[{idx}]")
+        conversions, has_conv = _first_present_int(
+            r, ("conversions", "purchases", "signups"), f"referrals[{idx}]"
+        )
+        revenue, has_rev = _first_present_float(
+            r, ("revenue_usd", "revenue", "amount_usd"), f"referrals[{idx}]"
+        )
+        if not (has_visits or has_leads or has_conv):
+            event_name = str(r.get("event") or r.get("event_name") or "").strip().casefold()
+            if event_name in _COMPLETED_CONVERSION_EVENTS:
+                conversions = 1
+            elif event_name in _LEAD_EVENTS:
+                leads = 1
+            elif event_name or not has_rev or revenue == 0.0:
+                visits = 1
         b = by_engine[eng]
-        b["visits"] += int(r.get("visits", 0))
-        b["leads"] += int(r.get("leads", 0))
-        b["conversions"] += int(r.get("conversions", 0))
-        b["revenue_usd"] += float(r.get("revenue_usd", 0.0))
+        b["visits"] += visits
+        b["leads"] += leads
+        b["conversions"] += conversions
+        b["revenue_usd"] += revenue
+        if not math.isfinite(b["revenue_usd"]):
+            raise ValueError("Aggregate referral revenue_usd overflowed to non-finite value")
 
     engines = []
     tot_v = tot_l = tot_c = tot_h = 0
@@ -1668,6 +1789,8 @@ def attribute_ai_traffic(referrals, bot_counts=None, citation_rates=None, self_r
         tot_c += b["conversions"]
         tot_h += b["crawler_hits"]
         tot_r += b["revenue_usd"]
+        if not math.isfinite(tot_r):
+            raise ValueError("Aggregate total revenue_usd overflowed to non-finite value")
         if b["visits"]:
             try:
                 lead_rate_pct = round((100 * b["leads"]) / b["visits"], 2)

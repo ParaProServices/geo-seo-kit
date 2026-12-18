@@ -2,9 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 import json
-import math
 import os
 import re
 import sys
@@ -13,10 +12,18 @@ from tempfile import NamedTemporaryFile
 from typing import Any, Iterator
 
 from .graph import run_audit
-from .state import AeoAuditState, initial_state, parse_week, prior_week, read_baseline
+from .state import (
+    AeoAuditState,
+    initial_state,
+    parse_week,
+    prior_week,
+    read_baseline,
+    usd_to_micros_floor,
+)
 
 WEEK_FILE_RE = re.compile(r"^([0-9]{4}-W[0-9]{2})(\.partial)?\.json$")
 MAX_BYTES = 8 * 1024 * 1024
+_usd_to_micros_floor = usd_to_micros_floor
 
 
 def _reject_network_path(path: Path) -> None:
@@ -25,15 +32,6 @@ def _reject_network_path(path: Path) -> None:
     resolved = path.resolve()
     if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
         raise ValueError("use local paths for configuration and output")
-
-
-def _usd_to_micros_floor(max_budget_usd: float) -> int:
-    if isinstance(max_budget_usd, bool) or not math.isfinite(max_budget_usd) or max_budget_usd < 0:
-        raise ValueError("--max-budget-usd must be a finite number >= 0")
-    scaled = (Decimal(str(max_budget_usd)) * Decimal(1_000_000)).to_integral_value(
-        rounding=ROUND_FLOOR
-    )
-    return int(scaled)
 
 
 def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -186,6 +184,29 @@ def _stage(directory: Path, contents: str) -> Path:
     return staging
 
 
+def _serialize_digest(
+    state: AeoAuditState,
+    *,
+    baseline_week: str | None = None,
+    baseline_gap: bool = False,
+    json_name: str,
+) -> str:
+    json_text = (
+        json.dumps(
+            digest(state, baseline_week=baseline_week, baseline_gap=baseline_gap),
+            sort_keys=True,
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n"
+    )
+    if len(json_text.encode("utf-8")) > MAX_BYTES:
+        raise ValueError(
+            f"{json_name}: serialized snapshot exceeds maximum size ({MAX_BYTES} bytes)"
+        )
+    return json_text
+
+
 def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_contents: str) -> None:
     if len(json_contents.encode("utf-8")) > MAX_BYTES:
         raise ValueError(
@@ -198,6 +219,7 @@ def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_content
     json_stage: Path | None = None
     md_backup: Path | None = None
     md_replaced = False
+    preserve_md_backup = False
     try:
         json_stage = _stage(json_path.parent, json_contents)
         if md_path.exists():
@@ -205,21 +227,30 @@ def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_content
         md_stage.replace(md_path)
         md_replaced = True
         json_stage.replace(json_path)
-    except BaseException:
+    except BaseException as exc:
         if md_replaced:
             try:
                 if md_backup is not None and md_backup.exists():
                     md_backup.replace(md_path)
                 else:
                     md_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as rb_exc:
+                if md_backup is not None and md_backup.exists():
+                    preserve_md_backup = True
+                    raise OSError(
+                        f"Failed to publish {json_path.name} ({exc}) and failed to restore "
+                        f"{md_path.name} ({rb_exc}); prior Markdown backup preserved at {md_backup}"
+                    ) from exc
+                raise OSError(
+                    f"Failed to publish {json_path.name} ({exc}) and failed to remove "
+                    f"newly written {md_path.name} ({rb_exc}); manual recovery required"
+                ) from exc
         raise
     finally:
         md_stage.unlink(missing_ok=True)
         if json_stage is not None:
             json_stage.unlink(missing_ok=True)
-        if md_backup is not None:
+        if md_backup is not None and not preserve_md_backup:
             md_backup.unlink(missing_ok=True)
 
 
@@ -294,14 +325,14 @@ def execute(
     config: Path,
     out_dir: Path,
     *,
-    max_budget_usd: float | None = None,
+    max_budget_usd: Decimal | str | int | float | None = None,
     dry_run: bool = False,
 ) -> int:
     for path in (config, out_dir):
         _reject_network_path(path)
     state = initial_state(_read(config))
     if max_budget_usd is not None:
-        cap_micros = _usd_to_micros_floor(max_budget_usd)
+        cap_micros = usd_to_micros_floor(max_budget_usd)
         state["max_cost_micros"] = min(state["max_cost_micros"], cap_micros)
     week = state["week"]
     week_key = parse_week(week)
@@ -318,6 +349,14 @@ def execute(
     if dry_run:
         baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
         result = run_audit(state)
+        suffix = ".partial" if result["budget_exhausted"] else ""
+        json_name = f"{week}{suffix}.json"
+        _serialize_digest(
+            result,
+            baseline_week=baseline_week,
+            baseline_gap=baseline_gap,
+            json_name=json_name,
+        )
         print(
             f"[dry-run] {week} {result['status']} regressions={len(result['regressions'])} "
             f"cost_micros={result['cost_micros_used']}/{result['max_cost_micros']}"
@@ -347,14 +386,11 @@ def execute(
             baseline_gap=baseline_gap,
             completed_exists=completed_exists,
         )
-        json_text = (
-            json.dumps(
-                digest(result, baseline_week=baseline_week, baseline_gap=baseline_gap),
-                sort_keys=True,
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n"
+        json_text = _serialize_digest(
+            result,
+            baseline_week=baseline_week,
+            baseline_gap=baseline_gap,
+            json_name=json_path.name,
         )
         _publish_pair(md_path, md_text, json_path, json_text)
         if not result["budget_exhausted"]:
@@ -379,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--max-budget-usd",
-        type=float,
+        type=Decimal,
         default=None,
         help="optional invocation-time USD spend cap (fail-closed ceiling)",
     )

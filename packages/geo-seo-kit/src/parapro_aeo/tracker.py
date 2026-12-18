@@ -8,7 +8,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import date, datetime, timezone
 from pathlib import Path
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit
 
 from .common import (
     decode_json,
@@ -624,17 +624,28 @@ def capture_run(
     domain, spec = domain_and_spec[0]
     cleaned = " ".join(answer_text.split())
     require(cleaned, "Answer text is empty")
-    mentioned = bool(
+    url_re = re.compile(r"""(?i)\bhttps?://[^\s<>"\])]+""")
+    prose_only = url_re.sub(" ", cleaned)
+    url_hosts = [
+        (urlsplit(m.group().rstrip(".,;:!?")).hostname or "").lower()
+        for m in url_re.finditer(cleaned)
+    ]
+    domain_lc = domain.lower()
+    mentioned_in_prose = bool(
         re.search(
             r"(?<!\w)(?:"
             + re.escape(spec["canonical_name"])
             + r"|"
             + re.escape(domain)
             + r")(?!\w)",
-            cleaned,
+            prose_only,
             re.I,
         )
     )
+    mentioned_by_url_host = any(
+        h == domain_lc or h.endswith("." + domain_lc) for h in url_hosts if h
+    )
+    mentioned = mentioned_in_prose or mentioned_by_url_host
     require(
         not recommended or mentioned,
         "Cannot mark --recommended when the brand is not mentioned in the answer",

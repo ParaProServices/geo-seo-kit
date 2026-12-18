@@ -1,6 +1,7 @@
 """Strict inputs and atomic publication shared by the six commands."""
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -58,13 +59,24 @@ def invalid_constant(value):
     raise ValueError("Nonstandard JSON number")
 
 
+def finite_float(value):
+    num = float(value)
+    require(math.isfinite(num), "Nonstandard JSON number")
+    return num
+
+
 def decode_json(text, source="input"):
     def unique(pairs):
         obj = dict(pairs)
         require(len(obj) == len(pairs), f"{source} has repeated JSON key")
         return obj
 
-    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_constant)
+    return json.loads(
+        text,
+        object_pairs_hook=unique,
+        parse_constant=invalid_constant,
+        parse_float=finite_float,
+    )
 
 
 def read_json(path):

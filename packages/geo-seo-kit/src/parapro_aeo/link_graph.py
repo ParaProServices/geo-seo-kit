@@ -79,8 +79,13 @@ def analyze_link_graph(
         raw_links = p.get("outbound_links") or p.get("links") or []
         for raw_t in raw_links:
             target = str(raw_t or "").strip()
-            if u.startswith(("http://", "https://")):
+            if not target:
+                continue
+            if page_url.startswith(("http://", "https://")):
                 target = urljoin(page_url, target)
+            elif not target.startswith(("http://", "https://")):
+                base_path = page_url if page_url.startswith("/") else "/" + page_url
+                target = urlsplit(urljoin("https://local.invalid" + base_path, target)).path
             t = _norm_url(target)
             if not t or t == u:
                 continue

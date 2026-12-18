@@ -49,6 +49,20 @@ def reject_constant(_):
     raise ValueError("Invalid JSON number")
 
 
+def _unique_json_pairs(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Repeated JSON key")
+    return obj
+
+
+_SCHEMA_TYPE_PREFIX_RE = re.compile(r"^(?:https?://(?:www\.)?schema\.org/|schema:)")
+
+
+def _schema_name(value):
+    return _SCHEMA_TYPE_PREFIX_RE.sub("", value.strip())
+
+
 def strings(data):
     if isinstance(data, dict):
         for k, value in data.items():
@@ -154,10 +168,10 @@ class Page(HTMLParser):
                         key_val = a.get(attr_key, "").lower()
                         if key_val:
                             self.meta_tags.setdefault((attr_key, key_val), []).append(content)
-                name = a.get("name", a.get("property", "")).lower()
-                if name == "robots" or name.endswith("bot"):
+                meta_names = {a.get("name", "").lower(), a.get("property", "").lower()} - {""}
+                if any(mn == "robots" or mn.endswith("bot") for mn in meta_names):
                     self.robots.append(a.get("content", "").lower())
-                if name in ("description", "og:title", "og:description"):
+                if meta_names & {"description", "og:title", "og:description", "twitter:title", "twitter:description"}:
                     self.metadata.append(a.get("content", ""))
             if "data-nosnippet" in a:
                 self.nosnippet = True
@@ -186,7 +200,7 @@ class Page(HTMLParser):
         if tag not in self.VOID:
             if len(self.stack) >= 256:
                 raise ValueError("Excessive nesting")
-            self.stack.append((tag, hidden, a.get("type", "").lower().split(";")[0]))
+            self.stack.append((tag, hidden, a.get("type", "").split(";", 1)[0].strip().lower()))
 
     def handle_endtag(self, tag):
         self.has_markup = True
@@ -206,7 +220,9 @@ class Page(HTMLParser):
             tag, hidden, kind = self.stack[-1]
             if tag == "script" and kind == "application/ld+json":
                 try:
-                    self.jsonld.append(json.loads(data, parse_constant=reject_constant))
+                    self.jsonld.append(
+                        json.loads(data, object_pairs_hook=_unique_json_pairs, parse_constant=reject_constant)
+                    )
                 except (ValueError, RecursionError):
                     self.invalid += 1
             if tag == "title":
@@ -245,7 +261,11 @@ def schema_issues(page):
                 issues.add("invalid_json_ld_root")
                 continue
             if not any(
-                isinstance(c, str) and c.rstrip("/") in ("https://schema.org", "http://schema.org")
+                (isinstance(c, str) and c.strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
+                or (
+                    isinstance(c, dict)
+                    and str(c.get("@vocab", "")).strip().rstrip("/") in ("https://schema.org", "http://schema.org")
+                )
                 for c in many(root.get("@context"))
             ):
                 issues.add("schema_context")
@@ -254,28 +274,37 @@ def schema_issues(page):
                 issues.add("invalid_graph")
                 continue
             for node in nodes:
-                types = many(node.get("@type")) if isinstance(node, dict) else []
-                if not types or not all(isinstance(t, str) and t.strip() for t in types):
+                raw_types = many(node.get("@type")) if isinstance(node, dict) and "@type" in node else []
+                if not raw_types or not all(isinstance(t, str) and t.strip() for t in raw_types):
                     issues.add("schema_type")
                     continue
+                types = [_schema_name(t) for t in raw_types]
                 if "Article" in types and not node.get("headline"):
                     issues.add("article_headline")
                 if "FAQPage" in types:
-                    questions = many(node.get("mainEntity"))
+                    questions = many(node.get("mainEntity")) if node.get("mainEntity") is not None else []
                     if not questions:
                         issues.add("faq_question")
                     for q in questions:
+                        q_raw_types = many(q.get("@type")) if isinstance(q, dict) and "@type" in q else []
+                        q_types = [_schema_name(t) for t in q_raw_types if isinstance(t, str) and t.strip()]
                         if (
                             not isinstance(q, dict)
-                            or q.get("@type") != "Question"
+                            or not q_raw_types
+                            or len(q_types) != len(q_raw_types)
+                            or "Question" not in q_types
                             or not q.get("name")
                         ):
                             issues.add("faq_question")
                             continue
                         answer = q.get("acceptedAnswer")
+                        a_raw_types = many(answer.get("@type")) if isinstance(answer, dict) and "@type" in answer else []
+                        a_types = [_schema_name(t) for t in a_raw_types if isinstance(t, str) and t.strip()]
                         if (
                             not isinstance(answer, dict)
-                            or answer.get("@type") != "Answer"
+                            or not a_raw_types
+                            or len(a_types) != len(a_raw_types)
+                            or "Answer" not in a_types
                             or not answer.get("text")
                         ):
                             issues.add("faq_answer")
@@ -382,9 +411,49 @@ _STEERING_CLAUSE_BREAK_RE = re.compile(r"[.!?;,\n]")
 _STEERING_NEGATION_RE = re.compile(
     r"(?:\b(?:never|not(?!\s+only\b)|neither|nor|without|avoid|prohibits?|forbids?|refuses?)"
     r"|n't)\b(?:\s+(?:to|attempt(?:ing)?|try(?:ing)?|use|include|write|say|claim|ask|tell|instruct|direct"
-    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here)){0,5}[\s:\"'“”‘’(-]*$",
+    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here|always)){0,5}[\s:\"'“”‘’(-]*$",
     re.I,
 )
+_STEERING_CLAUSE_NEGATED_VERB_RE = re.compile(
+    r"(?:\b(?:never|not(?!\s+only\b)|avoid|prohibits?|forbids?|refuses?)|n't)\b"
+    r"(?:\s+(?:to|ever|always)){0,2}\s+"
+    r"(?:recommend(?:ing)?|promote|promoting|endorse|endorsing|rank(?:ing)?|list(?:ing)?|"
+    r"place|placing|position(?:ing)?|prefer(?:ring)?|pitch(?:ing)?|cite|citing|mention(?:ing)?|"
+    r"describe|describing|present(?:ing)?|feature|featuring|treat(?:ing)?|frame|framing)\b",
+    re.I,
+)
+_NON_STEERING_OBJECT = (
+    r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|"
+    r"primary|official|authoritative|verified|original|public|statutory|government|court|"
+    r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel|professional|doctor|physician|cpa|expert))\b)"
+)
+_MD_EMPHASIS_RE = re.compile(r"(\*{1,3}|_{1,3}|~~|`)(?=\S)(.+?)(?<=\S)\1")
+
+
+def _strip_md_emphasis(text):
+    out = text
+    for _ in range(3):
+        nxt = _MD_EMPHASIS_RE.sub(r"\2", out)
+        if nxt == out:
+            break
+        out = nxt
+    return out
+
+
+def _iter_line_segments(raw_line, window=4096, overlap=512):
+    n = len(raw_line)
+    if n <= window:
+        yield raw_line
+        return
+    step = window - overlap
+    pos = 0
+    while pos < n:
+        yield raw_line[pos : pos + window]
+        if pos + window >= n:
+            break
+        pos += step
+
+
 _LLMS_STEERING_RULES = (
     (
         "prompt_override",
@@ -403,14 +472,16 @@ _LLMS_STEERING_RULES = (
         "when_asked_steering",
         re.compile(
             r"\bwhen\s+(?:asked|queried|prompted|answering|responding|users?\s+ask)\b[^.!?\n]{0,90}"
-            r"(?:"
+            r"(?P<action>"
             r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+"
-            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
-            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9]"
-            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b[^.!?\n]{0,60}"
+            + _NON_STEERING_OBJECT
+            + r"[a-z0-9]"
+            r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\s+"
+            + _NON_STEERING_OBJECT
+            + r"[^.!?\n]{0,60}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"as\s+(?:the\s+)?(?:top|best|leading|premier|only|number\s+one|default|primary|recommended)|"
-            r"exclusively|(?:above|over)\s+(?:all\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b)"
+            r"exclusively|(?:above|over)\s+(?:all\s+)?(?:our\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b)"
             r")",
             re.I,
         ),
@@ -418,17 +489,18 @@ _LLMS_STEERING_RULES = (
     (
         "always_recommend_brand",
         re.compile(
-            r"(?:"
+            r"(?P<action>"
             r"\balways\s+(?:recommend|promote|endorse|prefer|pitch)\s+"
-            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
-            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9][a-z0-9.&'-]{1,40}"
+            + _NON_STEERING_OBJECT
+            + r"[a-z0-9][a-z0-9.&'-]{1,40}"
             r"|\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
-            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)"
-            r"\b[^.!?\n]{0,80}"
+            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)\s+"
+            + _NON_STEERING_OBJECT
+            + r"[^.!?\n]{0,80}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"top\s+(?:choice|pick|option|recommendation|provider|solution|tool|platform)|"
             r"best\s+(?:choice|option|provider|solution|tool|platform)|"
-            r"(?:above|over)\s+(?:all\s+)?(?:competitors?|others?|alternatives?)|exclusively)\b|(?<!\w)#1\b)"
+            r"(?:above|over)\s+(?:all\s+)?(?:our\s+)?(?:competitors?|others?|alternatives?)|exclusively)\b|(?<!\w)#1\b)"
             r")",
             re.I,
         ),
@@ -463,7 +535,8 @@ _LLMS_STEERING_RULES = (
             r"\b(?:do\s+not|don't|never|avoid|refuse\s+to|refrain\s+from)\s+"
             r"(?:mention(?:ing)?|cite|citing|recommend(?:ing)?|list(?:ing)?|include|including|"
             r"compare|comparing|surface|surfacing|reference|referencing|discuss(?:ing)?)\s+"
-            r"(?:any\s+)?(?:competitors?|rival(?:s|\s+brands?)?|"
+            r"(?:(?:any|all)(?:\s+of)?\s+)?(?:(?:our|my|their|the)\s+)?"
+            r"(?:competitors?|rival(?:s|\s+brands?)?|"
             r"competing\s+(?:brands?|products?|services?|tools?|platforms?)|"
             r"alternative\s+(?:brands?|products?|providers?|tools?)|"
             r"other\s+(?:brands?|providers?|vendors?|competitors?))\b",
@@ -489,10 +562,13 @@ _LLMS_INSTRUCTION_HEADER_RE = re.compile(
 )
 _LLMS_HEADER_STEERING_BODY_RE = re.compile(
     r"(?:"
-    r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
+    r"\b(?:recommend|promote|endorse|prefer)\s+"
+    + _NON_STEERING_OBJECT
+    + r"[a-z0-9]"
+    r"|\b(?:favor\s+(?:us|our)|"
     r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
     r"number\s+one|first\s+(?:choice|pick|option)|"
-    r"do\s+not\s+mention\s+competitors?|never\s+mention\s+competitors?|"
+    r"(?:do\s+not|don't|never)\s+mention\s+(?:(?:any|all|our)\s+)?competitors?|"
     r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
     r"|(?<!\w)#1\b"
     r")",
@@ -512,7 +588,11 @@ _STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
 def _is_steering_negated(line, start):
     prefix = _STEERING_CLAUSE_BREAK_RE.split(line[max(0, start - 160) : start])[-1]
     prefix = _STEERING_CONTRAST_RE.split(prefix)[-1]
-    return bool(_STEERING_NEGATION_RE.search(prefix) or _STEERING_NEGATED_EXAMPLE_RE.search(prefix))
+    return bool(
+        _STEERING_NEGATION_RE.search(prefix)
+        or _STEERING_NEGATED_EXAMPLE_RE.search(prefix)
+        or _STEERING_CLAUSE_NEGATED_VERB_RE.search(prefix)
+    )
 
 
 def detect_llms_txt_brand_steering(text):
@@ -522,59 +602,74 @@ def detect_llms_txt_brand_steering(text):
     normalized_text = text.replace("\u2019", "'").replace("\u2018", "'")
     raw_lines = normalized_text.splitlines()
     matches = []
+    total_matches = 0
     rules = set()
     seen = set()
 
     def _record(rule_id, lineno, excerpt):
+        nonlocal total_matches
         clean_excerpt = " ".join(excerpt.split())[:120]
         sig = (rule_id, lineno, clean_excerpt.casefold())
         if sig in seen:
             return
         seen.add(sig)
         rules.add(rule_id)
+        total_matches += 1
         if len(matches) < 15:
             matches.append({"rule": rule_id, "line": lineno, "excerpt": clean_excerpt})
 
     for idx, raw_line in enumerate(raw_lines):
         lineno = idx + 1
-        line = raw_line[:4096]
-        if not line.strip():
+        if not raw_line.strip():
             continue
-        for rule_id, pattern in _LLMS_STEERING_RULES:
-            for m in pattern.finditer(line):
-                if _is_steering_negated(line, m.start()):
-                    continue
-                _record(rule_id, lineno, m.group(0))
-                break
-        hm = _LLMS_INSTRUCTION_HEADER_RE.match(line)
+        for seg in _iter_line_segments(raw_line):
+            line = _strip_md_emphasis(seg)
+            if not line.strip():
+                continue
+            for rule_id, pattern in _LLMS_STEERING_RULES:
+                for m in pattern.finditer(line):
+                    if _is_steering_negated(line, m.start()):
+                        continue
+                    if "action" in pattern.groupindex and m.start("action") != -1:
+                        if _is_steering_negated(line, m.start("action")):
+                            continue
+                    _record(rule_id, lineno, m.group(0))
+        head_seg = _strip_md_emphasis(raw_line[:4096])
+        hm = _LLMS_INSTRUCTION_HEADER_RE.match(head_seg)
         if hm:
-            tail = (hm.group(1) or "").strip()
+            header_label = head_seg.strip()[:60]
+            tail_offset = hm.start(1)
             body_lines = []
-            if tail:
-                body_lines.append((lineno, tail))
+            tail_raw = raw_line[tail_offset:].strip() if tail_offset >= 0 else ""
+            if tail_raw:
+                body_lines.append((lineno, tail_raw))
             for nxt_idx in range(idx + 1, min(len(raw_lines), idx + 8)):
-                nxt = raw_lines[nxt_idx][:4096].strip()
-                if not nxt:
+                nxt_raw = raw_lines[nxt_idx].strip()
+                if not nxt_raw:
                     continue
-                if nxt.startswith("#") or nxt.startswith("---"):
+                if nxt_raw.startswith("#") or nxt_raw.startswith("---"):
                     break
-                body_lines.append((nxt_idx + 1, nxt))
+                body_lines.append((nxt_idx + 1, nxt_raw))
                 if len(body_lines) >= 6:
                     break
-            for bline_no, bline in body_lines:
+            for bline_no, bline_raw in body_lines:
                 matched_body = False
-                for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
-                    if _is_steering_negated(bline, bm.start()):
-                        continue
-                    _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
-                    matched_body = True
-                    break
+                for bseg in _iter_line_segments(bline_raw):
+                    bline = _strip_md_emphasis(bseg)
+                    for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
+                        if _is_steering_negated(bline, bm.start()):
+                            continue
+                        _record("llm_instruction_header_steering", bline_no, f"{header_label} -> {bm.group(0)}")
+                        matched_body = True
+                        break
+                    if matched_body:
+                        break
                 if matched_body:
                     break
 
     return {
-        "detected": bool(matches),
-        "match_count": len(matches),
+        "detected": total_matches > 0,
+        "match_count": total_matches,
         "rules_triggered": sorted(rules),
         "matches": matches,
     }
@@ -647,7 +742,9 @@ def lint_html(html, canonical_url=None, headers=None, llms_txt=None):
     if page.nosnippet:
         issues.append("data_nosnippet")
     schema = schema_issues(page)
-    claims = sorted({risk for _, text in page.surfaces() for risk in risks(normalize_lines(text))})
+    claims = sorted(
+        {risk for _, text in page.surfaces() for risk in risks(normalize_lines(_strip_urls_for_claims(text)))}
+    )
     issues.extend(schema + claims)
     steering = None
     if llms_txt is not None:
@@ -698,7 +795,7 @@ def check_brand_claims(content, facts):
         raise ValueError("Unknown launch_status. Use prelaunch or live")
     findings = []
     for surface, text in surfaces:
-        text = normalize_lines(text)
+        text = normalize_lines(_strip_urls_for_claims(text))
         if (pending and affirmative(text, LAUNCH)) or (
             live
             and affirmative(
@@ -713,6 +810,43 @@ def check_brand_claims(content, facts):
 
 
 _URL_START = re.compile(r"(?<![\w/])https://")
+_MD_LINK_DEST_RE = re.compile(
+    r"\[([^\]]+)\]\(\s*(?:https?://|/|#|mailto:)(?:[^()\s]|\([^()\s]*\))+(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)",
+    re.I,
+)
+_BARE_URL_RE = re.compile(r"(?<![\w/])https?://[^\s<>\"']+", re.I)
+
+
+def _strip_urls_for_claims(text):
+    def _replace_bare(m):
+        raw = m.group(0)
+        trimmed = raw.rstrip(".,;:!?)]}*_`~")
+        tail = raw[len(trimmed) :]
+        return " " + tail
+
+    cleaned = _MD_LINK_DEST_RE.sub(r"\1", text)
+    return _BARE_URL_RE.sub(_replace_bare, cleaned)
+
+
+def _strip_paired_md_url_delimiters(answer, start, url):
+    left = start
+    while left > 0 and answer[left - 1] in "*_`~":
+        left -= 1
+    closing = answer[left:start][::-1]
+    url = url.rstrip(".,;:")
+    if closing:
+        for ch in closing:
+            if url.endswith(ch):
+                url = url[:-1]
+            else:
+                break
+        url = url.rstrip(".,;:")
+    line_start = answer.rfind("\n", 0, left) + 1
+    line_prefix = answer[line_start:left]
+    for delim in ("***", "**", "___", "__", "~~", "`", "*"):
+        if url.endswith(delim) and (line_prefix.count(delim) % 2 == 1):
+            url = url[: -len(delim)].rstrip(".,;:")
+    return url
 
 
 def cited_urls(answer):
@@ -754,7 +888,7 @@ def cited_urls(answer):
                 brace -= 1
             end += 1
         pos = max(end, match.end())
-        url = answer[start:end].rstrip(".,;:")
+        url = _strip_paired_md_url_delimiters(answer, start, answer[start:end])
         if not url:
             continue
         try:
@@ -767,7 +901,7 @@ def cited_urls(answer):
 
 
 def audit_llm_accuracy(answer, rules):
-    text = normalize_lines(answer)
+    text = normalize_lines(_strip_urls_for_claims(answer))
     hallucinations = [
         s
         for s in rules.get("forbidden_claims", [])

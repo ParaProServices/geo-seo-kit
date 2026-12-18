@@ -11,7 +11,7 @@ from decimal import Decimal
 import json
 import math
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 
 
 # Local starting budgets. HTML means decoded main-document bytes, excluding frames.
@@ -61,7 +61,7 @@ def mobile(report):
         or not urlsplit(url).hostname
     ):
         raise ValueError("missing document URL")
-    return url, report["audits"]
+    return urldefrag(url)[0], report["audits"]
 
 
 def audit(audits, key):
@@ -78,7 +78,8 @@ def measure(report, interaction=None):
         for r in audit(audits, "network-requests")["details"]["items"]
         if isinstance(r, dict)
         and r.get("resourceType") == "Document"
-        and r.get("url") == url
+        and isinstance(r.get("url"), str)
+        and urldefrag(r["url"])[0] == url
         and r.get("experimentalFromMainFrame", True) is True
     ]
     if len(documents) != 1:

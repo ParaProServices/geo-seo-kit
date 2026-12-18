@@ -1,5 +1,6 @@
 """Compare public sources with a versioned, last-good ledger."""
 
+import csv
 import hashlib
 import http.client
 import io
@@ -28,7 +29,7 @@ from .common import (
 from .network import bounded_body, get, normalized, parse_url
 
 LIMIT = 12 * 1024 * 1024
-VERSION = 1  # Increment if digest semantics change.
+VERSION = 2  # Increment if digest semantics change.
 
 MIME = {"main": "text/html", "pdf": "application/pdf", "zip_csv": "application/zip"}
 ACCEPTED_MIMES = {
@@ -168,7 +169,16 @@ def selected_table(source, body):
     )
     rows = [line for line in selected if pattern.fullmatch(line)]
     require(len(rows) == 1, "Expected exactly one selected CSV row")
-    for label in re.findall(rb"/([a-z])(?=,|$)", rows[0]):
+    row_text = rows[0].decode("utf-8", errors="replace")
+    parsed_fields = next(csv.reader([row_text]), [])
+    labels = []
+    for cell in parsed_fields:
+        m = re.search(r"/([a-z])\s*$", cell)
+        if m:
+            lbl = m.group(1).encode("ascii")
+            if lbl not in labels:
+                labels.append(lbl)
+    for label in labels:
         notes = [line for line in lines if line.lstrip(b'"').startswith(label + b"/")]
         require(len(notes) == 1, "Missing or ambiguous footnote")
         selected.extend(notes)

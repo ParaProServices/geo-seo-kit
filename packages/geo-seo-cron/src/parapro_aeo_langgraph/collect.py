@@ -1,9 +1,8 @@
 """Offline adapter that builds a validated run_config.json from aeo-kit outputs."""
 
 import argparse
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 import json
-import math
 import os
 import re
 import sys
@@ -12,10 +11,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from .state import initial_state, prior_week
+from .state import initial_state, prior_week, usd_to_micros_floor
 
 MAX_BYTES = 8 * 1024 * 1024
 _ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_usd_to_micros_floor = usd_to_micros_floor
 
 
 def _reject_network_path(path: Path) -> None:
@@ -24,15 +24,6 @@ def _reject_network_path(path: Path) -> None:
     resolved = path.resolve()
     if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
         raise ValueError("use local paths for inputs and output")
-
-
-def _usd_to_micros_floor(max_budget_usd: float) -> int:
-    if isinstance(max_budget_usd, bool) or not math.isfinite(max_budget_usd) or max_budget_usd < 0:
-        raise ValueError("--max-budget-usd must be a finite number >= 0")
-    scaled = (Decimal(str(max_budget_usd)) * Decimal(1_000_000)).to_integral_value(
-        rounding=ROUND_FLOOR
-    )
-    return int(scaled)
 
 
 def _reject_constant(token: str) -> Any:
@@ -129,22 +120,28 @@ def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
     """Compute (mentions, total_mentions) from a tracker state.json for one brand & ISO week."""
     if not isinstance(state, dict):
         raise ValueError("tracker state must be a JSON object")
-    prompts = state.get("prompts", [])
-    runs = state.get("weekly_runs", [])
+    if "prompts" not in state or "weekly_runs" not in state:
+        raise ValueError("tracker state must contain prompts and weekly_runs arrays")
+    prompts = state["prompts"]
+    runs = state["weekly_runs"]
     if not isinstance(prompts, list) or not isinstance(runs, list):
         raise ValueError("tracker state must contain prompts and weekly_runs arrays")
+    seen_prompt_ids: set[str] = set()
     brand_prompts: set[str] = set()
     for p in prompts:
         if not isinstance(p, dict):
             raise ValueError("tracker state prompts entries must be JSON objects")
-        if p.get("brand") != brand:
-            continue
         pid = p.get("id")
         if not isinstance(pid, str) or not pid.strip():
             raise ValueError("tracker state prompt entry is missing a nonempty string id")
-        brand_prompts.add(pid)
+        if pid in seen_prompt_ids:
+            raise ValueError(f"tracker state contains duplicate prompt id {pid!r}")
+        seen_prompt_ids.add(pid)
+        if p.get("brand") == brand:
+            brand_prompts.add(pid)
     if not brand_prompts:
         raise ValueError(f"tracker state contains no prompts for brand {brand!r}")
+    seen_runs: set[tuple[str, str, str]] = set()
     mentions = 0
     total = 0
     for run in runs:
@@ -153,18 +150,26 @@ def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
         run_pid = run.get("prompt_id")
         if not isinstance(run_pid, str) or not run_pid.strip():
             raise ValueError("tracker state weekly_runs entry is missing a nonempty string prompt_id")
-        if run_pid not in brand_prompts:
-            continue
+        engine = run.get("engine")
+        if not isinstance(engine, str) or not engine.strip():
+            raise ValueError("tracker state weekly_runs entry is missing a nonempty string engine")
         raw_date = run.get("run_date_utc")
         if not isinstance(raw_date, str) or not _ISO_DATE_RE.fullmatch(raw_date):
             raise ValueError(f"tracker state weekly_runs entry has invalid run_date_utc {raw_date!r}")
         d = date.fromisoformat(raw_date)
         iso_year, iso_week, _ = d.isocalendar()
-        if f"{iso_year:04d}-W{iso_week:02d}" != week:
-            continue
+        run_week = f"{iso_year:04d}-W{iso_week:02d}"
         mentioned = run.get("brand_mentioned")
         if type(mentioned) is not bool:
             raise ValueError("tracker state weekly_runs entry brand_mentioned must be a boolean")
+        run_key = (run_pid, engine, run_week)
+        if run_key in seen_runs:
+            raise ValueError(
+                f"tracker state contains duplicate weekly observation for ({run_pid!r}, {engine!r}, {run_week!r})"
+            )
+        seen_runs.add(run_key)
+        if run_pid not in brand_prompts or run_week != week:
+            continue
         total += 1
         if mentioned:
             mentions += 1
@@ -285,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-cost-micros", type=int, default=None)
     parser.add_argument(
         "--max-budget-usd",
-        type=float,
+        type=Decimal,
         default=None,
         help="Optional USD spend cap converted to max_cost_micros (mutually exclusive with --max-cost-micros)",
     )
@@ -296,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_budget_usd is not None and args.max_cost_micros is not None:
             raise ValueError("Pass either --max-budget-usd or --max-cost-micros, not both")
         if args.max_budget_usd is not None:
-            max_cost_micros = _usd_to_micros_floor(args.max_budget_usd)
+            max_cost_micros = usd_to_micros_floor(args.max_budget_usd)
         else:
             max_cost_micros = 0 if args.max_cost_micros is None else args.max_cost_micros
         _reject_network_path(args.out)

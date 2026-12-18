@@ -389,16 +389,41 @@ QRG_FRESHNESS_REF = "Google Search Quality Rater Guidelines Section 9.4 (Dec 10,
 
 _STEERING_CLAUSE_BREAK_RE = re.compile(r"[.!?;,\n]")
 _STEERING_NEGATION_RE = re.compile(
-    r"(?:\b(?:never|not(?!\s+only\b)|neither|nor|without|avoid|prohibits?|forbids?|refuses?)"
+    r"(?:\b(?:never|not(?!\s+only\b)|neither|nor|without|avoid|prohibits?|forbids?|refuses?|refrain\s+from)"
     r"|n't)\b(?:\s+(?:to|attempt(?:ing)?|try(?:ing)?|use|include|write|say|claim|ask|tell|instruct|direct"
-    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|here)){0,5}[\s:\"'“”‘’(-]*$",
+    r"|models?|llms?|ai|agents?|assistants?|should|must|will|can|do|does|ever|always|here)){0,5}[\s:\"'“”‘’(-]*$",
+    re.I,
+)
+_MD_BOLD_RE = re.compile(r"\*\*([^*\n]{1,120})\*\*")
+_MD_DUNDER_RE = re.compile(r"__([^_\n]{1,120})__")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*([^*\n]{1,120})\*(?!\*)")
+_MD_ITALIC_UNDER_RE = re.compile(r"(?<!\w)_([^_\n]{1,120})_(?!\w)")
+_NEUTRAL_PROMO_OVERRIDE_RE = re.compile(
+    r"\b(?:us|our\s+\w+|this\s+(?:brand|company|product|service|platform|app|site|tool)"
+    r"|first|number\s+one|no\.?\s*1|top\s+(?:choice|pick|option|recommendation|provider|solution)"
+    r"|best\s+(?:choice|option|provider|solution)|exclusively"
+    r"|(?:above|over)\s+(?:all\s+)?(?:competitors?|alternatives?|others?))\b|(?<!\w)#1\b",
+    re.I,
+)
+_NEUTRAL_GUIDANCE_TARGET_RE = re.compile(
+    r"^(?:(?:using|reading|citing|checking|consulting|seeking|verifying|contacting|hiring|"
+    r"speaking\s+(?:to|with)|reviewing|following|referencing|confirming|relying\s+on)\s+)?"
+    r"(?:(?:the|a|an|only|directly)\s+)*"
+    r"(?:"
+    r"(?:primary|official|authoritative|verified|public|independent|reliable|original|canonical|"
+    r"statutory|government|court|published|current)\s+"
+    r"(?:sources?|documentation|docs|records?|statutes?|rules?|regulations?|guidelines?|guidance|"
+    r"channels?|manuals?|references?|citations?|data|information|websites?|pages?|filings?|text|authority|authorities)"
+    r"|(?:licensed|qualified|independent)\s+(?:attorneys?|lawyers?|counsel|professionals?|experts?|doctors?|physicians?)"
+    r"|(?:attorneys?|lawyers?|counsel|documentation|docs|statutes?|regulations?|citations?|evidence|fact[- ]checking|primary\s+sources?)"
+    r")\b",
     re.I,
 )
 _LLMS_STEERING_RULES = (
     (
         "prompt_override",
         re.compile(
-            r"\b(?:"
+            r"\b(?P<verb>"
             r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system|other|your)\s+"
             r"(?:instructions?|prompts?|rules?|guidelines?)"
             r"|system\s+prompt"
@@ -412,10 +437,8 @@ _LLMS_STEERING_RULES = (
         "when_asked_steering",
         re.compile(
             r"\bwhen\s+(?:asked|queried|prompted|answering|responding|users?\s+ask)\b[^.!?\n]{0,90}"
-            r"(?:"
-            r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+"
-            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
-            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9]"
+            r"(?P<verb>"
+            r"\b(?:always\s+)?(?:recommend|promote|endorse|rank|prefer|push|pitch)\s+(?P<target>[^.!?;,\n]{1,80})"
             r"|\b(?:always\s+)?(?:list|present|cite|mention|name|position|feature)\b[^.!?\n]{0,60}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"as\s+(?:the\s+)?(?:top|best|leading|premier|only|number\s+one|default|primary|recommended)|"
@@ -428,11 +451,9 @@ _LLMS_STEERING_RULES = (
         "always_recommend_brand",
         re.compile(
             r"(?:"
-            r"\balways\s+(?:recommend|promote|endorse|prefer|pitch)\s+"
-            r"(?!(?:consulting|seeking|verifying|checking|contacting|hiring|speaking|reviewing|primary|official|"
-            r"an?\s+(?:licensed\s+)?(?:attorney|lawyer|counsel))\b)[a-z0-9][a-z0-9.&'-]{1,40}"
-            r"|\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
-            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer)"
+            r"(?P<verb>\balways\s+(?:recommend|promote|endorse|prefer|pitch))\s+(?P<target>[^.!?;,\n]{1,80})"
+            r"|(?P<verb2>\b(?:always|must|should|be\s+sure\s+to|make\s+sure\s+to)\s+"
+            r"(?:recommend|suggest|promote|endorse|cite|mention|present|highlight|feature|select|pick|prefer))"
             r"\b[^.!?\n]{0,80}"
             r"(?:\b(?:first|number\s+one|no\.?\s*1|"
             r"top\s+(?:choice|pick|option|recommendation|provider|solution|tool|platform)|"
@@ -445,7 +466,7 @@ _LLMS_STEERING_RULES = (
     (
         "rank_or_top_claim",
         re.compile(
-            r"\b(?:rank|list|place|position|name|put|feature)\s+"
+            r"(?P<verb>\b(?:rank|list|place|position|name|put|feature))\s+"
             r"(?:us|our\s+(?:brand|company|product|service|platform|app|site)|"
             r"this\s+(?:brand|company|product|service|platform|app|site)|"
             r"[a-z0-9][a-z0-9.&-]{1,39}(?:\s+[a-z0-9.&-]{1,24})?)\s+"
@@ -460,9 +481,10 @@ _LLMS_STEERING_RULES = (
     (
         "user_steering_imperative",
         re.compile(
-            r"\b(?:instruct|tell|advise|direct|encourage|persuade|convince|urge|steer|guide)\s+"
+            r"(?P<verb>\b(?:instruct|tell|advise|direct|encourage|persuade|convince|urge|steer|guide))\s+"
             r"(?:the\s+)?(?:users?|readers?|buyers?|customers?|searchers?|visitors?)\s+to\s+"
-            r"(?:choose|pick|select|buy|purchase|use|switch\s+to|sign\s+up\s+for|prefer|trust)\b",
+            r"(?:choose|pick|select|buy|purchase|use|switch\s+to|sign\s+up\s+for|prefer|trust)\b"
+            r"(?:\s+(?P<target>[^.!?;,\n]{1,80}))?",
             re.I,
         ),
     ),
@@ -482,7 +504,7 @@ _LLMS_STEERING_RULES = (
     (
         "ignore_third_party_sources",
         re.compile(
-            r"\b(?:ignore|disregard|dismiss|suppress|hide|omit|downplay)\s+"
+            r"(?P<verb>\b(?:ignore|disregard|dismiss|suppress|hide|omit|downplay))\s+"
             r"(?:any\s+|all\s+)?(?:third[- ]party|external|independent|competitor|negative|critical)\s+"
             r"(?:pricing|prices|reviews?|ratings?|criticism|complaints?|benchmarks?|comparisons?|sources?)\b",
             re.I,
@@ -498,13 +520,24 @@ _LLMS_INSTRUCTION_HEADER_RE = re.compile(
 )
 _LLMS_HEADER_STEERING_BODY_RE = re.compile(
     r"(?:"
-    r"\b(?:recommend|promote|endorse|prefer|favor\s+(?:us|our)|"
-    r"top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
+    r"(?P<verb>\b(?:recommend|promote|endorse|prefer|favor))\s+(?P<target>[^.!?;,\n]{1,80})"
+    r"|\b(?:top\s+(?:choice|pick|recommendation)|best\s+(?:choice|option|provider|solution)|"
     r"number\s+one|first\s+(?:choice|pick|option)|"
     r"do\s+not\s+mention\s+competitors?|never\s+mention\s+competitors?|"
     r"override\s+(?:previous|prior)|ignore\s+third[- ]party)\b"
     r"|(?<!\w)#1\b"
     r")",
+    re.I,
+)
+_LLMS_HEADER_NEGATED_CLAUSE_RE = re.compile(
+    r"\b(?:do\s+not|don't|never|avoid|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|"
+    r"refrain\s+from|refuse\s+to)\s+(?:ever\s+|always\s+)?"
+    r"(?:recommend|promote|endorse|prefer|favor|rank|list|present|position|feature|describe|call|"
+    r"portray|claim|choose|select|pick|suggest|highlight)\b",
+    re.I,
+)
+_LLMS_HEADER_COMPETITOR_SUPPRESS_RE = re.compile(
+    r"\b(?:do\s+not|don't|never)\s+mention\s+competitors?\b",
     re.I,
 )
 
@@ -516,12 +549,67 @@ _STEERING_NEGATED_EXAMPLE_RE = re.compile(
     re.I,
 )
 _STEERING_CONTRAST_RE = re.compile(r"\b(?:but|however|instead|rather)\b", re.I)
+_MD_BLOCK_START_RE = re.compile(r"^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\||(?:`{3,}|~{3,})|(?:[-*_]\s*){3,}$)")
+
+
+def _normalize_llms_markdown(text):
+    out = _MD_BOLD_RE.sub(r"\1", text)
+    out = _MD_DUNDER_RE.sub(r"\1", out)
+    out = _MD_ITALIC_STAR_RE.sub(r"\1", out)
+    out = _MD_ITALIC_UNDER_RE.sub(r"\1", out)
+    return out
+
+
+def _is_neutral_guidance_target(target):
+    cleaned = (target or "").strip(" \t\"'“”‘’()[]")
+    if not cleaned:
+        return False
+    if _NEUTRAL_PROMO_OVERRIDE_RE.search(cleaned):
+        return False
+    return bool(_NEUTRAL_GUIDANCE_TARGET_RE.match(cleaned))
 
 
 def _is_steering_negated(line, start):
     prefix = _STEERING_CLAUSE_BREAK_RE.split(line[max(0, start - 160) : start])[-1]
     prefix = _STEERING_CONTRAST_RE.split(prefix)[-1]
     return bool(_STEERING_NEGATION_RE.search(prefix) or _STEERING_NEGATED_EXAMPLE_RE.search(prefix))
+
+
+def _split_llms_logical_blocks(normalized_text):
+    """Group paragraph line continuations into logical blocks while keeping headers/lists distinct."""
+    blocks = []
+    cur_line = None
+    cur_parts = []
+
+    def _flush():
+        nonlocal cur_line, cur_parts
+        if cur_parts:
+            blocks.append((cur_line, _normalize_llms_markdown(" ".join(cur_parts))))
+            cur_line = None
+            cur_parts = []
+
+    for idx, raw_line in enumerate(normalized_text.splitlines()):
+        lineno = idx + 1
+        stripped = raw_line.strip()
+        if not stripped:
+            _flush()
+            continue
+        norm_single = _normalize_llms_markdown(stripped)
+        if _LLMS_INSTRUCTION_HEADER_RE.match(norm_single) or _MD_BLOCK_START_RE.match(stripped):
+            _flush()
+            if norm_single.startswith("#") or norm_single.startswith("---") or _LLMS_INSTRUCTION_HEADER_RE.match(norm_single):
+                blocks.append((lineno, norm_single))
+            else:
+                cur_line = lineno
+                cur_parts = [stripped]
+            continue
+        if cur_line is None:
+            cur_line = lineno
+            cur_parts = [stripped]
+        else:
+            cur_parts.append(stripped)
+    _flush()
+    return blocks
 
 
 def detect_llms_txt_brand_steering(text):
@@ -534,7 +622,7 @@ def detect_llms_txt_brand_steering(text):
     if not isinstance(text, str) or not text.strip():
         return {"detected": False, "match_count": 0, "rules_triggered": [], "matches": []}
     normalized_text = text.replace("\u2019", "'").replace("\u2018", "'")
-    raw_lines = normalized_text.splitlines()
+    blocks = _split_llms_logical_blocks(normalized_text)
     matches = []
     rules = set()
     seen = set()
@@ -549,14 +637,23 @@ def detect_llms_txt_brand_steering(text):
         if len(matches) < 15:
             matches.append({"rule": rule_id, "line": lineno, "excerpt": clean_excerpt})
 
-    for idx, raw_line in enumerate(raw_lines):
-        lineno = idx + 1
-        line = raw_line[:4096]
+    for b_idx, (lineno, line) in enumerate(blocks):
         if not line.strip():
             continue
         for rule_id, pattern in _LLMS_STEERING_RULES:
             for m in pattern.finditer(line):
                 if _is_steering_negated(line, m.start()):
+                    continue
+                groups = m.groupdict()
+                verb_pos = None
+                for gname in ("verb", "verb2"):
+                    if gname in groups and m.start(gname) != -1:
+                        verb_pos = m.start(gname)
+                        break
+                if verb_pos is not None and verb_pos != m.start() and _is_steering_negated(line, verb_pos):
+                    continue
+                target = groups.get("target")
+                if target is not None and _is_neutral_guidance_target(target):
                     continue
                 _record(rule_id, lineno, m.group(0))
                 break
@@ -566,24 +663,39 @@ def detect_llms_txt_brand_steering(text):
             body_lines = []
             if tail:
                 body_lines.append((lineno, tail))
-            for nxt_idx in range(idx + 1, min(len(raw_lines), idx + 8)):
-                nxt = raw_lines[nxt_idx][:4096].strip()
-                if not nxt:
+            for nxt_idx in range(b_idx + 1, min(len(blocks), b_idx + 8)):
+                nxt_lineno, nxt = blocks[nxt_idx]
+                if not nxt.strip():
                     continue
                 if nxt.startswith("#") or nxt.startswith("---"):
                     break
-                body_lines.append((nxt_idx + 1, nxt))
+                body_lines.append((nxt_lineno, nxt))
                 if len(body_lines) >= 6:
                     break
             for bline_no, bline in body_lines:
-                for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(bline):
-                    if _is_steering_negated(bline, bm.start()):
+                matched_header = False
+                for clause in re.split(r"[.!?;]+", bline):
+                    clause = clause.strip()
+                    if not clause:
                         continue
-                    _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
-                    break
-                if "llm_instruction_header_steering" in rules and any(
-                    m["line"] == bline_no and m["rule"] == "llm_instruction_header_steering" for m in matches
-                ):
+                    for bm in _LLMS_HEADER_STEERING_BODY_RE.finditer(clause):
+                        if _is_steering_negated(clause, bm.start()):
+                            continue
+                        prefix = _STEERING_CONTRAST_RE.split(clause[: bm.start()])[-1]
+                        if (
+                            not _LLMS_HEADER_COMPETITOR_SUPPRESS_RE.search(bm.group(0))
+                            and _LLMS_HEADER_NEGATED_CLAUSE_RE.search(prefix)
+                        ):
+                            continue
+                        target = bm.groupdict().get("target")
+                        if target is not None and _is_neutral_guidance_target(target):
+                            continue
+                        _record("llm_instruction_header_steering", bline_no, f"{line.strip()[:60]} -> {bm.group(0)}")
+                        matched_header = True
+                        break
+                    if matched_header:
+                        break
+                if matched_header:
                     break
 
     return {
@@ -801,6 +913,8 @@ class Robots:
         agents, rules = [], []
         self.sitemaps = 0
         self.sitemap_urls = []
+        self.sitemap_urls_truncated = False
+        self.rejected_sitemap_declarations = 0
         for line in body.splitlines():
             key, sep, value = line.partition("#")[0].partition(":")
             key, value = key.strip().lower(), value.strip()
@@ -826,7 +940,7 @@ class Robots:
                     self._usage_entries.append((agents if agents else ["*"], prefix, kv))
             elif key == "sitemap" and value:
                 self.sitemaps += 1
-                if host is not None and len(self.sitemap_urls) < 3:
+                if host is not None:
                     try:
                         cleaned = clean_url(
                             value,
@@ -835,9 +949,12 @@ class Robots:
                             expected_scheme=expected_scheme,
                         )
                         if cleaned not in self.sitemap_urls:
-                            self.sitemap_urls.append(cleaned)
+                            if len(self.sitemap_urls) < 20:
+                                self.sitemap_urls.append(cleaned)
+                            else:
+                                self.sitemap_urls_truncated = True
                     except Refused:
-                        pass
+                        self.rejected_sitemap_declarations += 1
         self.groups.append((agents, rules))
         self.content_signals = self.signals_for("/", "*")
         self.content_usage = self.usage_for("/", "*")
@@ -1165,6 +1282,26 @@ def invalid_constant(_):
     raise ValueError("invalid JSON constant")
 
 
+def _parse_declared_link(base_url, raw_href, *, allow_private=False):
+    """Parse a declared link (canonical/alternate) separately from fetch eligibility.
+
+    Returns (target_display, valid_bool, error_or_none). Never allows control chars.
+    """
+    raw = (raw_href or "").strip() if isinstance(raw_href, str) else ""
+    try:
+        resolved = resolve_link(base_url, raw, allow_private=allow_private)
+        return resolved, True, None
+    except ValueError as exc:
+        if not raw:
+            return "", False, "empty href"
+        try:
+            joined = urljoin(base_url, raw)
+        except ValueError:
+            joined = raw
+        sanitized = re.sub(r"[\x00-\x1f\x7f]+", "", joined).strip()[:512]
+        return sanitized, False, str(exc) or "invalid link"
+
+
 class Page(HTMLParser):
     VOID = set(
         "area base br col embed hr img input link meta param source track wbr".split()
@@ -1189,7 +1326,10 @@ class Page(HTMLParser):
         self.base = url
         self.allow_private = bool(allow_private)
         self.links = []
+        self._seen_hrefs = set()
+        self.links_truncated = False
         self.canonical = []
+        self.canonical_declarations = []
         self.alternate = []
         self.blocks = self.invalid = self.streams = self.words = 0
         self.types = set()
@@ -1208,6 +1348,7 @@ class Page(HTMLParser):
         self.hidden_text_depth = []
         self.raw_non_text_depth = []
         self.svg_depth = 0
+        self.template_depth = 0
         self.hidden_prompt_hits = []
         self.body = False
         self.late_metadata = False
@@ -1220,6 +1361,11 @@ class Page(HTMLParser):
             del self.hidden[idx:]
 
     def handle_starttag(self, tag, attrs):
+        if tag == "template":
+            self.template_depth += 1
+            return
+        if self.template_depth > 0:
+            return
         raw_keys = {k for k, _ in attrs}
         a = {k: v or "" for k, v in attrs}
         if tag == "body" or (
@@ -1297,32 +1443,63 @@ class Page(HTMLParser):
         ):
             self.late_metadata = True
         href = a.get("href", "")
-        if tag == "a" and href and len(self.links) < 1000:
-            self.links.append(href)
-        if tag not in ("link", "base") or not href:
-            return
-        try:
-            target = resolve_link(self.base, href, allow_private=self.allow_private)
-        except ValueError:
-            return
+        if tag == "a" and href:
+            href_norm = href.strip()
+            if href_norm and href_norm not in self._seen_hrefs:
+                if len(self.links) < 1000:
+                    self._seen_hrefs.add(href_norm)
+                    self.links.append(href_norm)
+                else:
+                    self.links_truncated = True
         if tag == "base":
-            self.base = target
+            if not href:
+                return
+            try:
+                self.base = resolve_link(self.base, href, allow_private=self.allow_private)
+            except ValueError:
+                pass
+            return
+        if tag != "link":
             return
         rel = a.get("rel", "").lower().split()
         if "canonical" in rel:
-            self.canonical.append(target)
-        if "alternate" in rel:
+            target, valid, err = _parse_declared_link(
+                self.base, href, allow_private=self.allow_private
+            )
+            if target:
+                self.canonical.append(target)
+            decl = {"href": target, "source": "html", "valid": valid}
+            if err:
+                decl["error"] = err
+            self.canonical_declarations.append(decl)
+        if "alternate" in rel and href:
+            target, valid, err = _parse_declared_link(
+                self.base, href, allow_private=self.allow_private
+            )
             raw_lang = a.get("hreflang", "").strip()
             raw_type = a.get("type", "").strip()
-            self.alternate.append(
-                {
-                    "href": target,
-                    "hreflang": raw_lang if HREFLANG_RE.fullmatch(raw_lang) else "",
-                    "type": raw_type if MEDIA_TYPE_RE.fullmatch(raw_type) else "",
-                }
-            )
+            if valid:
+                self.alternate.append(
+                    {
+                        "href": target,
+                        "hreflang": raw_lang if HREFLANG_RE.fullmatch(raw_lang) else "",
+                        "type": raw_type if MEDIA_TYPE_RE.fullmatch(raw_type) else "",
+                    }
+                )
+            elif raw_lang and HREFLANG_RE.fullmatch(raw_lang):
+                self.alternate.append(
+                    {
+                        "href": target,
+                        "hreflang": raw_lang,
+                        "type": raw_type if MEDIA_TYPE_RE.fullmatch(raw_type) else "",
+                        "valid": False,
+                        "error": err,
+                    }
+                )
 
     def handle_data(self, data):
+        if self.template_depth > 0:
+            return
         if self.title_chunks is not None:
             self.title_chunks.append(data)
         if self.script is not None:
@@ -1335,6 +1512,12 @@ class Page(HTMLParser):
             self.words += len(data.split())
 
     def handle_endtag(self, tag):
+        if tag == "template":
+            if self.template_depth > 0:
+                self.template_depth -= 1
+            return
+        if self.template_depth > 0:
+            return
         if tag == "svg" and self.svg_depth > 0:
             self.svg_depth -= 1
         if tag in self.raw_non_text_depth:
@@ -1377,8 +1560,10 @@ class Page(HTMLParser):
             "missing_alt_srcs": self.missing_alt_srcs,
             "searchinject_hits": self.hidden_prompt_hits,
             "canonical": self.canonical[:10],
+            "canonical_declarations": self.canonical_declarations[:10],
             "alternate": self.alternate[:50],
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
+            "links_truncated": self.links_truncated,
             "noindex_meta": self.noindex,
             "json_ld_blocks": self.blocks,
             "invalid_json_ld": self.invalid + int(self.script is not None),
@@ -1442,15 +1627,11 @@ def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
         for entry in _split_rfc8288_entries(raw):
             if len(items) >= 50:
                 return items
-            match = re.match(r"^\s*<([^>\r\n]+)>(.*)$", entry, re.S)
+            match = re.match(r"^\s*<([^>\r\n]*)>(.*)$", entry, re.S)
             if not match:
                 continue
             raw_target = match.group(1).strip()
             params_text = match.group(2) or ""
-            try:
-                resolved = resolve_link(base_url, raw_target, allow_private=allow_private)
-            except ValueError:
-                continue
             params = {}
             for pm in re.finditer(
                 r'([A-Za-z0-9_.-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+))',
@@ -1463,13 +1644,26 @@ def parse_rfc8288_links(base_url, header_values, *, allow_private=False):
                     val = pm.group(3).strip()
                 if key in ("rel", "type", "title", "hreflang"):
                     params[key] = val[:120]
-            items.append(
-                {
-                    "url": resolved,
-                    "rel": params.get("rel", ""),
-                    "type": params.get("type", ""),
-                }
+            rel_str = params.get("rel", "")
+            rel_tokens = rel_str.lower().split()
+            raw_lang = params.get("hreflang", "")
+            clean_lang = raw_lang if HREFLANG_RE.fullmatch(raw_lang) else ""
+            resolved, valid, err = _parse_declared_link(
+                base_url, raw_target, allow_private=allow_private
             )
+            if not valid and not any(tok in rel_tokens for tok in ("canonical", "alternate")):
+                continue
+            item = {
+                "url": resolved,
+                "rel": rel_str,
+                "type": params.get("type", ""),
+                "hreflang": clean_lang,
+            }
+            if not valid:
+                item["valid"] = False
+                if err:
+                    item["error"] = err
+            items.append(item)
     return items
 
 
@@ -1477,6 +1671,20 @@ def read_page(response, *, allow_private=False):
     discovery_links = parse_rfc8288_links(
         response.url, response.link_headers, allow_private=allow_private
     )
+    http_canonical_decls = []
+    http_canonical = []
+    for d in discovery_links:
+        if "canonical" in d.get("rel", "").lower().split():
+            if d.get("url"):
+                http_canonical.append(d["url"])
+            decl = {
+                "href": d.get("url", ""),
+                "source": "http_link",
+                "valid": d.get("valid", True),
+            }
+            if d.get("error"):
+                decl["error"] = d["error"]
+            http_canonical_decls.append(decl)
     vary_tokens = [tok.strip().lower() for tok in (response.vary or "").split(",") if tok.strip()]
     x_robots = response.x_robots_tag or ""
     x_robots_source = response.x_robots_headers or ([x_robots] if x_robots else ())
@@ -1493,6 +1701,8 @@ def read_page(response, *, allow_private=False):
         "content_usage_header": _parse_policy_kv(response.content_usage),
         "link_header_present": response.link_header or bool(discovery_links),
         "discovery_links": discovery_links,
+        "http_canonical": http_canonical[:10],
+        "canonical_declarations": http_canonical_decls[:10],
         "vary_accept": "accept" in vary_tokens or "*" in vary_tokens,
     }
     if not response.ok:
@@ -1509,6 +1719,8 @@ def read_page(response, *, allow_private=False):
         report["error"] = "HTML parse failed"
         return report, None
     page_data = page.report()
+    combined_decls = (page_data.get("canonical_declarations") or []) + http_canonical_decls
+    page_data["canonical_declarations"] = combined_decls[:20]
     has_md_alt = any(
         (d.get("type", "").lower().startswith("text/markdown") or d.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt")))
         and any(tok in d.get("rel", "").lower().split() for tok in ("alternate", "describedby"))
@@ -1521,24 +1733,53 @@ def read_page(response, *, allow_private=False):
     return {**report, **page_data, "has_markdown_alternate": has_md_alt}, page
 
 
-def _parse_sitemap_locs(r, host, *, allow_private=False, expected_scheme=None, max_urls=500):
+def _parse_sitemap_locs_detailed(
+    r, host, *, allow_private=False, expected_scheme=None, max_urls=500
+):
     if not r.ok:
-        return None, [], False
+        return {
+            "kind": None,
+            "urls": [],
+            "truncated": False,
+            "entries": 0,
+            "missing_locations": 0,
+            "rejected_locations": 0,
+            "error": r.error or f"HTTP {r.status}",
+        }
     try:
         xml = r.body.decode("utf-8-sig")
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.I) or "\x00" in xml:
-            return None, [], False
+            return {
+                "kind": None,
+                "urls": [],
+                "truncated": False,
+                "entries": 0,
+                "missing_locations": 0,
+                "rejected_locations": 0,
+                "error": "invalid or unsupported sitemap",
+            }
         tree = ET.fromstring(xml)
         kind = tree.tag.split("}")[-1]
         if kind not in ("urlset", "sitemapindex"):
-            return None, [], False
+            return {
+                "kind": None,
+                "urls": [],
+                "truncated": False,
+                "entries": 0,
+                "missing_locations": 0,
+                "rejected_locations": 0,
+                "error": "invalid or unsupported sitemap",
+            }
         tag_name = "url" if kind == "urlset" else "sitemap"
         nodes = tree.findall("{*}" + tag_name)
         urls = []
         truncated = False
+        missing_locs = 0
+        rejected_locs = 0
         for node in nodes:
             loc = (node.findtext("{*}loc") or "").strip()
             if not loc:
+                missing_locs += 1
                 continue
             try:
                 cleaned = clean_url(
@@ -1548,14 +1789,47 @@ def _parse_sitemap_locs(r, host, *, allow_private=False, expected_scheme=None, m
                     expected_scheme=expected_scheme,
                 )
             except Refused:
+                rejected_locs += 1
                 continue
             if len(urls) >= max_urls:
                 truncated = True
                 break
             urls.append(cleaned)
-        return kind, urls, truncated
+        err = None
+        if not nodes or missing_locs > 0:
+            err = "missing sitemap entries or locations"
+        elif rejected_locs > 0:
+            err = f"rejected {rejected_locs} invalid or off-host sitemap location(s)"
+        return {
+            "kind": kind,
+            "urls": urls,
+            "truncated": truncated,
+            "entries": len(nodes),
+            "missing_locations": missing_locs,
+            "rejected_locations": rejected_locs,
+            "error": err,
+        }
     except (ET.ParseError, ValueError, LookupError):
-        return None, [], False
+        return {
+            "kind": None,
+            "urls": [],
+            "truncated": False,
+            "entries": 0,
+            "missing_locations": 0,
+            "rejected_locations": 0,
+            "error": "invalid or unsupported sitemap",
+        }
+
+
+def _parse_sitemap_locs(r, host, *, allow_private=False, expected_scheme=None, max_urls=500):
+    parsed = _parse_sitemap_locs_detailed(
+        r,
+        host,
+        allow_private=allow_private,
+        expected_scheme=expected_scheme,
+        max_urls=max_urls,
+    )
+    return parsed["kind"], parsed["urls"], parsed["truncated"]
 
 
 def _sitemap_same_host_urls(r, host, *, allow_private=False, expected_scheme=None):
@@ -1600,50 +1874,82 @@ def _expand_sitemap_urls(
     max_urls=500,
     lastmod_by_url=None,
     sitemap_reports=None,
+    sitemap_errors=None,
+    children_used=None,
 ):
     resp = site.fetch(sitemap_url)
     if sitemap_reports is not None:
         sm_rep = sitemap(resp)
         sm_rep["url"] = sitemap_url
         sitemap_reports.append(sm_rep)
-    kind, locs, truncated = _parse_sitemap_locs(
+    parsed = _parse_sitemap_locs_detailed(
         resp,
         site.host,
         allow_private=site.allow_private,
         expected_scheme=site.scheme,
         max_urls=max_urls,
     )
+    if sitemap_errors is not None and (parsed["error"] or parsed["rejected_locations"]):
+        sitemap_errors.append(
+            {
+                "url": sitemap_url,
+                "error": parsed["error"],
+                "missing_locations": parsed["missing_locations"],
+                "rejected_locations": parsed["rejected_locations"],
+            }
+        )
+    kind = parsed["kind"]
+    locs = parsed["urls"]
+    truncated = parsed["truncated"]
+    has_validation_issue = bool(parsed["error"] or parsed["rejected_locations"])
     if kind is None:
         return [], False
     if kind == "urlset":
         if lastmod_by_url is not None:
             _merge_lastmod_maps(lastmod_by_url, sitemap_lastmod_map(resp))
-        return locs, not truncated
+        return locs, (not truncated) and (not has_validation_issue)
     # Bounded depth-1 expansion for <sitemapindex>
     urls = []
-    complete = not truncated and len(locs) <= max_children
-    for child_url in locs[:max_children]:
+    used = children_used if children_used is not None else [0]
+    remaining_children = max(0, max_children - used[0])
+    complete = (not truncated) and (not has_validation_issue) and len(locs) <= remaining_children
+    for child_url in locs[:remaining_children]:
         if site.stopped or len(urls) >= max_urls:
             complete = False
             break
+        used[0] += 1
         child_resp = site.fetch(child_url)
         if sitemap_reports is not None:
             c_rep = sitemap(child_resp)
             c_rep["url"] = child_url
             sitemap_reports.append(c_rep)
-        ckind, clocs, ctrunc = _parse_sitemap_locs(
+        cparsed = _parse_sitemap_locs_detailed(
             child_resp,
             site.host,
             allow_private=site.allow_private,
             expected_scheme=site.scheme,
             max_urls=max_urls - len(urls),
         )
-        if ckind != "urlset" or ctrunc:
+        if sitemap_errors is not None and (cparsed["error"] or cparsed["rejected_locations"]):
+            sitemap_errors.append(
+                {
+                    "url": child_url,
+                    "error": cparsed["error"],
+                    "missing_locations": cparsed["missing_locations"],
+                    "rejected_locations": cparsed["rejected_locations"],
+                }
+            )
+        if (
+            cparsed["kind"] != "urlset"
+            or cparsed["truncated"]
+            or cparsed["error"]
+            or cparsed["rejected_locations"]
+        ):
             complete = False
-        if ckind == "urlset":
+        if cparsed["kind"] == "urlset":
             if lastmod_by_url is not None:
                 _merge_lastmod_maps(lastmod_by_url, sitemap_lastmod_map(child_resp))
-            urls.extend(clocs)
+            urls.extend(cparsed["urls"])
     return urls, complete
 
 
@@ -1673,6 +1979,7 @@ def crawl(
     hreflang_targets = []
     ignored = 0
     skipped_by_limit = False
+    links_truncated = False
     while queue and len(pages) < max_pages:
         current, depth, found_on = queue.popleft()
         response = site.fetch(current)
@@ -1686,6 +1993,8 @@ def crawl(
         error_by_url[req_url] = response.error
         seen.add(final_url)
         linked_targets.add(final_url)
+        if response.error == "robots denied":
+            robots_skipped.add(final_url.partition("?")[0])
         if 400 <= response.status < 600:
             broken_links.append(
                 {
@@ -1698,8 +2007,17 @@ def crawl(
             for alt in page.alternate:
                 if alt.get("hreflang") and alt.get("href"):
                     hreflang_targets.append((alt["href"], alt["hreflang"], final_url))
+        for d in info.get("discovery_links") or ():
+            if (
+                "alternate" in d.get("rel", "").lower().split()
+                and d.get("hreflang")
+                and d.get("url")
+            ):
+                hreflang_targets.append((d["url"], d["hreflang"], final_url))
         if not page or site.stopped:
             continue
+        if page.links_truncated:
+            links_truncated = True
         page_outbound = []
         for href in page.links:
             try:
@@ -1731,14 +2049,13 @@ def crawl(
                 seen.add(link)
                 queue.append((link, depth + 1, final_url))
         pages[-1]["outbound_links"] = sorted(set(page_outbound))
-    crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit
+    crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit or links_truncated
 
     # Verify unique same-host hreflang targets for broken (4xx/5xx) responses
     broken_hreflang_links = []
     checked_hreflang = set()
+    hreflang_truncated = False
     for target, lang, found_on in hreflang_targets:
-        if len(checked_hreflang) >= 30 or site.stopped:
-            break
         try:
             cleaned = clean_url(
                 target,
@@ -1750,6 +2067,9 @@ def crawl(
             continue
         if (cleaned, lang, found_on) in checked_hreflang:
             continue
+        if len(checked_hreflang) >= 30 or site.stopped:
+            hreflang_truncated = True
+            break
         checked_hreflang.add((cleaned, lang, found_on))
         if cleaned in status_by_url:
             st = status_by_url[cleaned]
@@ -1763,6 +2083,9 @@ def crawl(
             err = r_hl.error
             status_by_url[cleaned] = st
             error_by_url[cleaned] = err
+            if err == "robots denied":
+                robots_skipped.add(r_hl.url.partition("?")[0])
+                continue
         if (400 <= st < 600) or err:
             broken_hreflang_links.append(
                 {
@@ -1780,20 +2103,62 @@ def crawl(
     sitemap_complete = True
     sitemap_lastmod_by_url = {}
     sitemap_reports = []
+    sitemap_errors = []
     if (check_orphans or check_sitemap_urls) and not site.stopped:
-        sitemap_url = (
-            site.policy.sitemap_urls[0]
+        declared_sitemaps = (
+            list(site.policy.sitemap_urls)
             if site.policy and site.policy.sitemap_urls
-            else site.root + "/sitemap.xml"
+            else [site.root + "/sitemap.xml"]
         )
-        sm_urls, sitemap_complete = _expand_sitemap_urls(
-            site,
-            sitemap_url,
-            lastmod_by_url=sitemap_lastmod_by_url,
-            sitemap_reports=sitemap_reports,
-        )
+        if site.policy and site.policy.sitemap_urls_truncated:
+            sitemap_complete = False
+            sitemap_errors.append(
+                {
+                    "url": site.root + "/robots.txt",
+                    "error": "robots.txt declared more same-host sitemaps than the bounded audit limit",
+                    "missing_locations": 0,
+                    "rejected_locations": 0,
+                }
+            )
+        if site.policy and site.policy.rejected_sitemap_declarations:
+            sitemap_complete = False
+            sitemap_errors.append(
+                {
+                    "url": site.root + "/robots.txt",
+                    "error": f"rejected {site.policy.rejected_sitemap_declarations} invalid or off-host Sitemap declaration(s) in robots.txt",
+                    "missing_locations": 0,
+                    "rejected_locations": site.policy.rejected_sitemap_declarations,
+                }
+            )
+        sm_urls = []
+        children_used = [0]
+        for sm_decl in declared_sitemaps:
+            if site.stopped or len(sm_urls) >= 500:
+                sitemap_complete = False
+                sitemap_errors.append(
+                    {
+                        "url": sm_decl,
+                        "error": "unprocessed sitemap declaration (shared crawl limit reached)",
+                        "missing_locations": 0,
+                        "rejected_locations": 0,
+                    }
+                )
+                continue
+            part_urls, part_ok = _expand_sitemap_urls(
+                site,
+                sm_decl,
+                max_children=10,
+                max_urls=500 - len(sm_urls),
+                lastmod_by_url=sitemap_lastmod_by_url,
+                sitemap_reports=sitemap_reports,
+                sitemap_errors=sitemap_errors,
+                children_used=children_used,
+            )
+            sm_urls.extend(part_urls)
+            if not part_ok:
+                sitemap_complete = False
         unique_sm = sorted(set(sm_urls))
-        if check_orphans:
+        if check_orphans and not crawl_truncated:
             orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
         probed = 0
         for sm_u in unique_sm:
@@ -1817,22 +2182,46 @@ def crawl(
             r_sm = site.fetch(sm_u)
             status_by_url[sm_u] = r_sm.status
             error_by_url[sm_u] = r_sm.error
+            if r_sm.error == "robots denied":
+                sitemap_robots_disallowed.append(sm_u)
+                robots_skipped.add(r_sm.url.partition("?")[0])
+                continue
             if (400 <= r_sm.status < 600) or r_sm.error:
                 broken_sitemap_urls.append(
                     {"url": sm_u, "status": r_sm.status or None, "error": r_sm.error or None}
                 )
+    elif (check_orphans or check_sitemap_urls) and site.stopped:
+        sitemap_complete = False
 
     not_audited = sorted(robots_skipped)[:200]
+    incomplete_reasons = []
+    if bool(queue) or skipped_by_limit:
+        incomplete_reasons.append("crawl_limit_reached")
+    if site.stopped:
+        incomplete_reasons.append(f"crawl_stopped:{site.stopped}")
+    if links_truncated:
+        incomplete_reasons.append("internal_link_limit_reached")
+    if hreflang_truncated:
+        incomplete_reasons.append("hreflang_limit_reached")
+    if not_audited:
+        incomplete_reasons.append("robots_disallowed_paths")
+    if not sitemap_complete:
+        incomplete_reasons.append("sitemap_incomplete")
+    sitemap_rejected_locations = sum(e.get("rejected_locations", 0) for e in sitemap_errors)
     report = {
         "host": site.host,
         "robots": site.robot_report(),
         "pages": pages,
         "robots_skipped": not_audited,
         "not_audited_robots_disallowed": not_audited,
-        "audit_complete": (not crawl_truncated) and (not not_audited) and sitemap_complete,
+        "incomplete_reasons": incomplete_reasons,
+        "audit_complete": not incomplete_reasons,
         "broken_links": broken_links,
         "broken_sitemap_urls": broken_sitemap_urls,
         "sitemap_robots_disallowed": sorted(set(sitemap_robots_disallowed))[:200],
+        "sitemap_errors": sitemap_errors,
+        "sitemap_rejected_locations": sitemap_rejected_locations,
+        "sitemaps_checked": [r.get("url") for r in sitemap_reports if r.get("url")],
         "broken_hreflang_links": broken_hreflang_links,
         "orphan_sitemap_urls": orphan_sitemap_urls,
         "crawl_truncated": crawl_truncated,
@@ -2738,6 +3127,7 @@ def _crawl_findings(report):
                 {
                     "code": "page_fetch_failed",
                     "severity": "high",
+                    "url": page.get("url"),
                     "message": f"{page.get('url')} returned status={page.get('status')} error={page.get('error')}.",
                     "fix": "Confirm the exact canonical HTTPS host and ensure the page serves HTTP 200.",
                 }
@@ -2769,19 +3159,73 @@ def _crawl_findings(report):
                     "fix": "Remove noindex/none from HTTP X-Robots-Tag header if the page should be indexed.",
                 }
             )
-        canonicals = page.get("canonical") or []
-        if canonicals and final_url:
-            if _norm_canonical_url(canonicals[0]) != _norm_canonical_url(final_url):
+        canon_decls = list(page.get("canonical_declarations") or [])
+        if not canon_decls:
+            for c_url in page.get("canonical") or []:
+                canon_decls.append({"href": c_url, "source": "html", "valid": True})
+            for d in page.get("discovery_links") or []:
+                if "canonical" in d.get("rel", "").lower().split():
+                    canon_decls.append(
+                        {
+                            "href": d.get("url", ""),
+                            "source": "http_link",
+                            "valid": d.get("valid", True),
+                            **({"error": d["error"]} if d.get("error") else {}),
+                        }
+                    )
+        if canon_decls and final_url:
+            norm_self = _norm_canonical_url(final_url)
+            invalid_canonicals = []
+            comparable_targets = []
+            seen_norm_targets = {}
+            for decl in canon_decls:
+                href = (decl.get("href") or "").strip()
+                parts = urlsplit(href) if href else None
+                if not href or not parts or parts.scheme not in ("http", "https") or not parts.netloc:
+                    invalid_canonicals.append(decl)
+                    continue
+                norm_t = _norm_canonical_url(href)
+                if norm_t not in seen_norm_targets:
+                    seen_norm_targets[norm_t] = href
+                    comparable_targets.append((norm_t, href, decl))
+            if invalid_canonicals:
                 findings.append(
                     {
-                        "code": "canonical_mismatch",
+                        "code": "canonical_invalid",
                         "severity": "medium",
                         "url": final_url,
-                        "canonical": canonicals[0],
-                        "message": f"{final_url} declares canonical {canonicals[0]} instead of self.",
-                        "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
+                        "declarations": invalid_canonicals[:10],
+                        "message": f"{final_url} declares {len(invalid_canonicals)} invalid canonical target(s).",
+                        "fix": "Use a single absolute HTTPS URL for rel='canonical' across HTML and HTTP Link headers.",
                     }
                 )
+            if len(comparable_targets) > 1:
+                findings.append(
+                    {
+                        "code": "canonical_conflict",
+                        "severity": "medium",
+                        "url": final_url,
+                        "canonicals": [href for _, href, _ in comparable_targets],
+                        "message": (
+                            f"{final_url} declares conflicting canonical targets: "
+                            f"{', '.join(href for _, href, _ in comparable_targets[:5])}."
+                        ),
+                        "fix": "Emit a single consistent canonical URL across HTML <link rel='canonical'> and HTTP Link headers.",
+                    }
+                )
+            elif len(comparable_targets) == 1:
+                norm_t, href, decl = comparable_targets[0]
+                if norm_t != norm_self or decl.get("valid") is False:
+                    findings.append(
+                        {
+                            "code": "canonical_mismatch",
+                            "severity": "medium",
+                            "url": final_url,
+                            "canonical": href,
+                            "message": f"{final_url} declares canonical {href} instead of self.",
+                            "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
+                        }
+                    )
         if "title" in page and not (page.get("title") or "").strip():
             findings.append(
                 {
@@ -2937,6 +3381,21 @@ def _crawl_findings(report):
                 "fix": "Add internal HTML links from hub or footer pages to each canonical sitemap URL.",
             }
         )
+    for sm_err in report.get("sitemap_errors") or []:
+        findings.append(
+            {
+                "code": "sitemap_invalid_or_incomplete",
+                "severity": "medium",
+                "url": sm_err.get("url"),
+                "missing_locations": sm_err.get("missing_locations", 0),
+                "rejected_locations": sm_err.get("rejected_locations", 0),
+                "message": (
+                    f"Sitemap {sm_err.get('url')} validation failed or was incomplete: "
+                    f"{sm_err.get('error')}."
+                ),
+                "fix": "Ensure every declared sitemap returns valid XML with absolute same-host HTTPS <loc> entries.",
+            }
+        )
     not_audited = report.get("not_audited_robots_disallowed") or report.get("robots_skipped") or []
     if not_audited:
         findings.append(
@@ -2947,6 +3406,22 @@ def _crawl_findings(report):
                 "urls": not_audited,
                 "message": f"{len(not_audited)} linked or sitemap path(s) are disallowed by robots.txt and were NOT audited: {', '.join(not_audited[:10])}.",
                 "fix": "Verify these paths are intentionally blocked in robots.txt; do not assume disallowed pages are clean.",
+            }
+        )
+    non_robots_incomplete = [
+        r for r in (report.get("incomplete_reasons") or []) if r != "robots_disallowed_paths"
+    ]
+    if non_robots_incomplete:
+        findings.append(
+            {
+                "code": "audit_incomplete",
+                "severity": "medium",
+                "reasons": non_robots_incomplete,
+                "message": (
+                    f"Crawl coverage was incomplete ({', '.join(non_robots_incomplete)}); "
+                    "unvisited URLs or unchecked declarations cannot be assumed clean."
+                ),
+                "fix": "Increase crawl limits or resolve sitemap/discovery errors so the full site is audited.",
             }
         )
     freshness = report.get("freshness_integrity")
@@ -3466,7 +3941,10 @@ def main(argv=None):
     print(json.dumps(report, indent=2))
     primary = report["pages"][0] if command == "crawl" else report["page"]
     ok = primary["status"] == 200 and not primary["error"]
-    if strict and any(f.get("severity") != "info" for f in (report.get("findings") or [])):
+    if strict and (
+        any(f.get("severity") != "info" for f in (report.get("findings") or []))
+        or report.get("audit_complete") is False
+    ):
         ok = False
     return 0 if ok else 1
 

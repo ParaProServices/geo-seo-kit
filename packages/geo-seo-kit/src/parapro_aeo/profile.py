@@ -6,8 +6,17 @@ from .common import fields, read_json, require, string, strings
 from .network import hostname, parse_url
 
 
-def pattern(value):
-    compiled = re.compile(string(value, "pattern"), re.I)
+def pattern(value, *, wrapped=False):
+    raw = string(value, "pattern")
+    try:
+        compiled = re.compile(raw, re.I)
+        if wrapped:
+            re.compile(
+                r"(?:(?=\w)\b|(?!\w))(?:" + raw + r")(?:(?<=\w)\b|(?<!\w))",
+                re.I,
+            )
+    except re.error as exc:
+        raise ValueError(f"Invalid pattern: {exc}") from exc
     require(not compiled.search(""), "Patterns must not match the empty string")
     return compiled
 
@@ -98,7 +107,7 @@ def load_profile(path):
         for prop in lists:
             strings(spec.get(prop, []), prop)
         for regex in spec.get("forbidden_patterns", []):
-            pattern(regex)
+            pattern(regex, wrapped=True)
         for url in spec.get("operator_links_under_review", []):
             parse_url(url)
         for host in spec.get("excluded_hosts", []):

@@ -39,7 +39,7 @@ SKILLS = {
 }
 SERVER = "geo_seo"
 COMMAND = "geo-seo-mcp"
-COMMAND_ALIASES = (COMMAND, "parapro-aeo-mcp")
+COMMAND_ALIASES = (COMMAND, "geo-seo-kit-mcp", "parapro-aeo-mcp")
 _COMMAND_ALIAS_BASES = frozenset(name + ext for name in COMMAND_ALIASES for ext in ("", ".exe"))
 TOOL = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -628,7 +628,7 @@ def _command_path_warning(cmd=COMMAND):
         display_cmd = "<redacted command>" if secret(cmd) else cmd
         return (
             f"WARN {display_cmd} not found on PATH: run "
-            '"python -m pip install geo-seo-mcp" in the environment your client launches, '
+            '"python -m pip install geo-seo-kit-mcp==0.3.2" in the environment your client launches, '
             "or register an absolute path with --command."
         )
     return None

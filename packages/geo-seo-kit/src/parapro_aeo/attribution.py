@@ -18,7 +18,10 @@ ENGINE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("chatgpt", ("chatgpt", "chat gpt", "openai", "oai-searchbot", "chatgpt-user", "gptbot")),
     ("perplexity", ("perplexity", "perplexitybot", "perplexity-user", "sonar")),
     ("claude", ("claude", "anthropic", "claudebot", "claude-searchbot", "claude-user", "claude-code")),
-    ("google_ai_uk", ("googsrc=ai-uk", "google_ai_uk", "google-ai-uk", "google ai uk", "google uk ai")),
+    (
+        "google_ai_uk",
+        ("google_ai_uk", "google-ai-uk", "google ai (uk)", "google ai uk", "google uk ai"),
+    ),
     (
         "gemini",
         (
@@ -27,6 +30,7 @@ ENGINE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "google-extended",
             "googlebot",
             "ai_overview",
+            "ai overviews",
             "ai overview",
             "ai mode",
             "google_ai",
@@ -40,18 +44,40 @@ ENGINE_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("deepseek", ("deepseek", "deepseekbot")),
 )
 
-_BOUNDED_ALIASES = frozenset({"bing", "bard", "sonar", "xai", "x.ai", "grok"})
+_BOUNDED_ALIASES = frozenset(
+    {
+        "bing",
+        "bard",
+        "sonar",
+        "xai",
+        "x.ai",
+        "grok",
+        "chat gpt",
+        "ai mode",
+        "ai overview",
+        "ai overviews",
+        "google ai",
+        "google ai uk",
+        "google uk ai",
+        "google ai (uk)",
+        "meta ai",
+    }
+)
 _BOUNDED_PATTERNS = {
     alias: re.compile(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])")
     for alias in _BOUNDED_ALIASES
 }
-_GOOGSRC_ROW_KEYS = (
-    "url",
+_LANDING_FIELD_KEYS: tuple[str, ...] = (
+    "ai_referrer_landing_path",
+    "landing_path",
+    "landing_page",
     "landing_url",
     "page_url",
-    "landing_path",
-    "ai_referrer_landing_path",
+    "url",
     "path",
+)
+_GOOGSRC_ROW_KEYS: tuple[str, ...] = (
+    *_LANDING_FIELD_KEYS,
     "query",
     "referrer",
     "$referrer",
@@ -59,6 +85,50 @@ _GOOGSRC_ROW_KEYS = (
     "ai_referrer_engine",
     "source",
     "utm_source",
+)
+
+CONVERSION_COUNT_FIELDS: tuple[str, ...] = ("conversions", "purchases", "signups")
+SELF_REPORTED_COUNT_FIELDS: tuple[str, ...] = (*CONVERSION_COUNT_FIELDS, "count")
+VISIT_COUNT_FIELDS: tuple[str, ...] = ("visits", "sessions")
+REVENUE_FIELDS: tuple[str, ...] = ("revenue_usd", "revenue", "amount_usd")
+
+COMPLETED_CONVERSION_EVENTS: frozenset[str] = frozenset(
+    {
+        "purchase",
+        "purchase_completed",
+        "purchase_complete",
+        "order_completed",
+        "order_complete",
+        "checkout_completed",
+        "checkout_complete",
+        "payment_succeeded",
+        "payment_completed",
+        "paid",
+        "conversion",
+        "convert",
+        "converted",
+        "subscription_created",
+        "subscription_started",
+        "signup",
+        "sign_up",
+        "signup_completed",
+        "sign_up_completed",
+    }
+)
+LEAD_EVENTS: frozenset[str] = frozenset(
+    {
+        "lead",
+        "lead_submit",
+        "lead_submitted",
+        "generate_lead",
+        "intake",
+        "intake_submit",
+        "intake_submitted",
+        "form_submit",
+        "contact_submit",
+        "demo_request",
+        "submit",
+    }
 )
 
 
@@ -74,16 +144,19 @@ def _has_googsrc_ai_uk(raw: str) -> bool:
     if not text or "googsrc" not in text:
         return False
     queries: list[str] = []
-    try:
-        q = urlsplit(text).query
-        if q:
-            queries.append(q)
-    except ValueError:
-        pass
-    if "?" in text:
+    if "://" in text or text.startswith("/"):
+        try:
+            q = urlsplit(text).query
+            if q:
+                queries.append(q)
+        except ValueError:
+            return False
+    elif "?" in text:
         queries.append(text.split("?", 1)[1].split("#", 1)[0])
     elif "=" in text:
-        queries.append(text.lstrip("?").split("#", 1)[0])
+        before_frag = text.split("#", 1)[0]
+        if before_frag:
+            queries.append(before_frag.lstrip("?"))
     for query in queries:
         vals = parse_qs(query, keep_blank_values=False).get("googsrc", [])
         if any(v.strip().casefold() == "ai-uk" for v in vals):
@@ -97,21 +170,56 @@ def _row_has_googsrc_ai_uk(row: dict[str, Any]) -> bool:
     return any(_has_googsrc_ai_uk(str(row.get(k) or "")) for k in _GOOGSRC_ROW_KEYS)
 
 
+def _extract_landing_path(row: dict[str, Any]) -> str:
+    for key in _LANDING_FIELD_KEYS:
+        raw = str(row.get(key) or "").strip()
+        if not raw:
+            continue
+        if "://" in raw:
+            try:
+                path = urlsplit(raw).path
+            except ValueError:
+                path = ""
+            return path or "/"
+        path = urlsplit(raw).path
+        return path or "/"
+    return "/"
+
+
+def _first_present(row: dict[str, Any], keys: tuple[str, ...]) -> tuple[str | None, Any]:
+    for key in keys:
+        val = row.get(key)
+        if val is not None and val != "":
+            return key, val
+    return None, None
+
+
+def _norm_event_name(raw: Any) -> str:
+    text = str(raw or "").strip().casefold()
+    if not text:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+
+
 def normalize_engine(raw: str) -> str:
     text = (raw or "").strip().casefold()
     if not text:
         return "other"
     if _has_googsrc_ai_uk(text):
         return "google_ai_uk"
-    for canonical, aliases in ENGINE_ALIASES:
-        if any(_alias_matches(alias, text) for alias in aliases):
-            return canonical
-    # Check URL hostname if a full referrer URL was supplied
-    if "://" in text:
+    # If a full URL was supplied (as opposed to a User-Agent containing +https://...),
+    # classify strictly by hostname (never path/query substrings).
+    if text.startswith(("http://", "https://")) and not any(ch.isspace() for ch in text):
         host = (urlparse(text).hostname or "").casefold()
+        if not host:
+            return "other"
         for canonical, aliases in ENGINE_ALIASES:
             if any(_alias_matches(alias, host) for alias in aliases):
                 return canonical
+        return "other"
+    for canonical, aliases in ENGINE_ALIASES:
+        if any(_alias_matches(alias, text) for alias in aliases):
+            return canonical
     return "other"
 
 
@@ -182,6 +290,8 @@ def _norm_technical_source(raw: Any) -> str | None:
 def _reconcile_self_reported(
     by_engine: dict[str, dict[str, Any]],
     self_reported: list[dict[str, Any]],
+    *,
+    conversion_metric: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reconcile self-reported AI discovery surveys against last-touch technical referrals."""
     sr_by_engine: dict[str, dict[str, Any]] = defaultdict(lambda: {"conversions": 0, "revenue_usd": 0.0})
@@ -192,28 +302,28 @@ def _reconcile_self_reported(
     for entry in self_reported:
         if not isinstance(entry, dict):
             continue
+        # Explicit survey answers always take precedence over technical metadata/URL params.
         raw_src = (
-            entry.get("engine")
-            or entry.get("self_reported_source")
+            entry.get("self_reported_source")
             or entry.get("discovery_source")
+            or entry.get("engine")
             or entry.get("source")
             or ""
         )
-        eng = "google_ai_uk" if _row_has_googsrc_ai_uk(entry) else normalize_engine(str(raw_src))
+        raw_src_str = str(raw_src).strip()
+        if raw_src_str:
+            eng = normalize_engine(raw_src_str)
+        else:
+            eng = "google_ai_uk" if _row_has_googsrc_ai_uk(entry) else "other"
 
-        count_val = None
-        for key in ("conversions", "signups", "purchases", "count"):
-            if entry.get(key) not in (None, ""):
-                count_val = max(0, _as_int(entry.get(key)))
-                break
-        if count_val is None:
+        count_key, raw_count = _first_present(entry, SELF_REPORTED_COUNT_FIELDS)
+        if count_key is not None:
+            count_val = max(0, _as_int(raw_count))
+        else:
             count_val = 1
 
-        rev_val = 0.0
-        for key in ("revenue_usd", "revenue", "amount_usd"):
-            if entry.get(key) not in (None, ""):
-                rev_val = max(0.0, _as_float(entry.get(key)))
-                break
+        rev_key, raw_rev = _first_present(entry, REVENUE_FIELDS)
+        rev_val = max(0.0, _as_float(raw_rev)) if rev_key is not None else 0.0
 
         if eng == "other":
             non_ai_conversions += count_val
@@ -269,30 +379,41 @@ def _reconcile_self_reported(
 
     sr_total_conv = sum(r["self_reported_conversions"] for r in reconciled_by_engine)
     lt_total_conv = sum(r["last_touch_conversions"] for r in reconciled_by_engine)
-    hidden_total_conv = max(0, sr_total_conv - lt_total_conv)
+    # Sum of positive per-engine hidden gaps (agrees with per-engine rows)
+    hidden_total_conv = sum(r["hidden_assisted_conversions"] for r in reconciled_by_engine)
     hidden_share_pct = round(100.0 * hidden_total_conv / sr_total_conv, 1) if sr_total_conv > 0 else 0.0
+    # Aggregate net gap (SR - LT across all AI engines combined)
+    net_hidden_conv = max(0, sr_total_conv - lt_total_conv)
+    net_hidden_share_pct = round(100.0 * net_hidden_conv / sr_total_conv, 1) if sr_total_conv > 0 else 0.0
 
     sr_total_rev = round(sum(r["self_reported_revenue_usd"] for r in reconciled_by_engine), 2)
     lt_total_rev = round(sum(r["last_touch_revenue_usd"] for r in reconciled_by_engine), 2)
-    hidden_total_rev = round(max(0.0, sr_total_rev - lt_total_rev), 2)
+    hidden_total_rev = round(sum(r["hidden_assisted_revenue_usd"] for r in reconciled_by_engine), 2)
+    net_hidden_rev = round(max(0.0, sr_total_rev - lt_total_rev), 2)
 
     misattributed_sorted = dict(sorted(misattributed_counts.items(), key=lambda kv: (-kv[1], kv[0])))
     misattributed_rev_sorted = {k: round(misattributed_revenue[k], 2) for k in misattributed_sorted}
 
-    return {
+    out: dict[str, Any] = {
         "self_reported_ai_conversions": sr_total_conv,
         "last_touch_ai_conversions": lt_total_conv,
         "hidden_ai_assisted_conversions": hidden_total_conv,
         "hidden_ai_share_pct": hidden_share_pct,
+        "net_hidden_ai_conversions": net_hidden_conv,
+        "net_hidden_ai_share_pct": net_hidden_share_pct,
         "self_reported_ai_revenue_usd": sr_total_rev,
         "last_touch_ai_revenue_usd": lt_total_rev,
         "hidden_ai_assisted_revenue_usd": hidden_total_rev,
+        "net_hidden_ai_revenue_usd": net_hidden_rev,
         "dark_traffic_engines": [r["engine"] for r in reconciled_by_engine if r["dark_traffic_only"]],
         "by_engine": reconciled_by_engine,
         "misattributed_technical_sources": misattributed_sorted,
         "misattributed_revenue_usd_by_technical_source": misattributed_rev_sorted,
         "non_ai_self_reported_conversions": non_ai_conversions,
     }
+    if conversion_metric is not None:
+        out["conversion_metric"] = conversion_metric
+    return out
 
 
 def attribute_ai_traffic(
@@ -301,8 +422,19 @@ def attribute_ai_traffic(
     bot_log_report: dict[str, Any] | None = None,
     brand_audit_report: dict[str, Any] | None = None,
     self_reported: list[dict[str, Any]] | None = None,
+    conversion_events: set[str] | frozenset[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Join AI referral conversions with optional bot-logs, brand-audit, and self-reported survey reports."""
+    active_conversion_events = (
+        frozenset(_norm_event_name(e) for e in conversion_events if _norm_event_name(e))
+        if conversion_events is not None
+        else COMPLETED_CONVERSION_EVENTS
+    )
+    conversion_metric = {
+        "count_fields": list(CONVERSION_COUNT_FIELDS),
+        "completed_events": sorted(active_conversion_events),
+    }
+
     by_engine: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
             "crawler_hits": 0,
@@ -346,6 +478,7 @@ def attribute_ai_traffic(
     page_totals: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"visits": 0, "leads": 0, "conversions": 0, "revenue_usd": 0.0}
     )
+    all_count_keys = ("visits", "sessions", "leads", "signups", "conversions", "purchases")
     for row in referrals:
         if not isinstance(row, dict):
             continue
@@ -362,29 +495,35 @@ def attribute_ai_traffic(
                 or ""
             )
             eng = normalize_engine(str(raw_eng))
-        # Support both aggregated rows (visits/leads/revenue) and raw event rows
-        event_name = str(row.get("event") or row.get("event_name") or "").casefold()
-        visits = _as_int(row.get("visits") or row.get("sessions"))
-        leads = _as_int(row.get("leads") or row.get("signups"))
-        conversions = _as_int(row.get("conversions") or row.get("purchases"))
-        revenue = _as_float(row.get("revenue_usd") or row.get("revenue") or row.get("amount_usd"))
+        # Support both aggregated rows (visits/leads/conversions/revenue) and raw event rows.
+        # Use _first_present so explicit numeric 0 in JSON matches CSV "0".
+        event_name = _norm_event_name(row.get("event") or row.get("event_name") or "")
+        visit_key, raw_visits = _first_present(row, VISIT_COUNT_FIELDS)
+        visits = max(0, _as_int(raw_visits)) if visit_key is not None else 0
 
-        counts = ("visits", "sessions", "leads", "signups", "conversions", "purchases")
-        if not any(row.get(key) not in (None, "") for key in counts):
-            if any(k in event_name for k in ("purchase", "checkout", "paid", "convert")):
+        conv_key, raw_conv = _first_present(row, CONVERSION_COUNT_FIELDS)
+        conversions = max(0, _as_int(raw_conv)) if conv_key is not None else 0
+
+        lead_key, raw_leads = _first_present(row, ("leads",))
+        if lead_key is not None:
+            leads = max(0, _as_int(raw_leads))
+        elif conv_key != "signups" and row.get("signups") not in (None, ""):
+            leads = max(0, _as_int(row.get("signups")))
+        else:
+            leads = 0
+
+        rev_key, raw_rev = _first_present(row, REVENUE_FIELDS)
+        revenue = max(0.0, _as_float(raw_rev)) if rev_key is not None else 0.0
+
+        if not any(row.get(key) not in (None, "") for key in all_count_keys):
+            if event_name in active_conversion_events:
                 conversions = 1
-            elif any(k in event_name for k in ("lead", "signup", "intake", "submit")):
+            elif event_name in LEAD_EVENTS:
                 leads = 1
             elif event_name or not revenue:
                 visits = 1
 
-        landing = str(
-            row.get("ai_referrer_landing_path")
-            or row.get("landing_path")
-            or row.get("landing_page")
-            or row.get("path")
-            or "/"
-        ).strip() or "/"
+        landing = _extract_landing_path(row)
 
         bucket = by_engine[eng]
         bucket["visits"] += visits
@@ -404,6 +543,10 @@ def attribute_ai_traffic(
     engine_rows = []
     tot_visits = tot_leads = tot_conv = tot_crawls = 0
     tot_rev = 0.0
+    ai_visits = ai_leads = ai_conv = ai_crawls = 0
+    ai_rev = 0.0
+    other_visits = other_leads = other_conv = other_crawls = 0
+    other_rev = 0.0
     for eng in sorted(by_engine):
         b = by_engine[eng]
         visits = b["visits"]
@@ -415,6 +558,18 @@ def attribute_ai_traffic(
         tot_conv += conv
         tot_rev += rev
         tot_crawls += b["crawler_hits"]
+        if eng == "other":
+            other_visits += visits
+            other_leads += leads
+            other_conv += conv
+            other_rev += rev
+            other_crawls += b["crawler_hits"]
+        else:
+            ai_visits += visits
+            ai_leads += leads
+            ai_conv += conv
+            ai_rev += rev
+            ai_crawls += b["crawler_hits"]
         lead_rate = round(100.0 * leads / visits, 2) if visits > 0 else None
         conv_rate = round(100.0 * conv / visits, 2) if visits > 0 else None
         top_pages = [
@@ -455,6 +610,21 @@ def attribute_ai_traffic(
 
     result: dict[str, Any] = {
         "ok": True,
+        "conversion_metric": conversion_metric,
+        "ai_referred_totals": {
+            "crawler_hits": ai_crawls,
+            "visits": ai_visits,
+            "leads": ai_leads,
+            "conversions": ai_conv,
+            "revenue_usd": round(ai_rev, 2),
+        },
+        "other_traffic_totals": {
+            "crawler_hits": other_crawls,
+            "visits": other_visits,
+            "leads": other_leads,
+            "conversions": other_conv,
+            "revenue_usd": round(other_rev, 2),
+        },
         "totals": {
             "crawler_hits": tot_crawls,
             "visits": tot_visits,
@@ -466,20 +636,36 @@ def attribute_ai_traffic(
         "top_landing_pages": top_landing_pages,
     }
     if self_reported is not None:
-        result["self_reported_reconciliation"] = _reconcile_self_reported(by_engine, self_reported)
+        result["self_reported_reconciliation"] = _reconcile_self_reported(
+            by_engine,
+            self_reported,
+            conversion_metric=conversion_metric,
+        )
     return result
 
 
 def _render_md(report: dict[str, Any]) -> str:
+    ai = report.get("ai_referred_totals") or report["totals"]
+    other = report.get("other_traffic_totals") or {
+        "crawler_hits": 0,
+        "visits": 0,
+        "leads": 0,
+        "conversions": 0,
+        "revenue_usd": 0.0,
+    }
     t = report["totals"]
     lines = [
         "# AI Visibility -> Traffic -> Revenue Attribution",
         "",
-        f"- Total AI crawler hits: {t['crawler_hits']}",
-        f"- Total AI-referred visits: {t['visits']}",
-        f"- Total leads: {t['leads']}",
-        f"- Total conversions: {t['conversions']}",
-        f"- Total attributed revenue: ${t['revenue_usd']:.2f}",
+        f"- Total AI crawler hits: {ai['crawler_hits']}",
+        f"- Total AI-referred visits: {ai['visits']}",
+        f"- Total AI-referred leads: {ai['leads']}",
+        f"- Total AI-referred conversions: {ai['conversions']}",
+        f"- Total AI-referred revenue: ${ai['revenue_usd']:.2f}",
+        f"- Non-AI / other traffic: {other['visits']} visits, {other['leads']} leads, "
+        f"{other['conversions']} conversions, ${other['revenue_usd']:.2f} revenue",
+        f"- All traffic combined: {t['visits']} visits, {t['leads']} leads, "
+        f"{t['conversions']} conversions, ${t['revenue_usd']:.2f} revenue",
         "",
         "| Engine | Crawls | Blocked | Mention % | Link % | Visits | Leads | Conv | Revenue (USD) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -500,10 +686,14 @@ def _render_md(report: dict[str, Any]) -> str:
                 "",
                 f"- Self-reported AI conversions: {rec['self_reported_ai_conversions']}",
                 f"- Last-touch AI conversions: {rec['last_touch_ai_conversions']}",
-                f"- Hidden AI-assisted conversions: {rec['hidden_ai_assisted_conversions']} ({rec['hidden_ai_share_pct']}%)",
+                f"- Hidden AI-assisted conversions (sum of engine gaps): "
+                f"{rec['hidden_ai_assisted_conversions']} ({rec['hidden_ai_share_pct']}%)",
+                f"- Net hidden AI conversions (aggregate SR - LT): "
+                f"{rec['net_hidden_ai_conversions']} ({rec['net_hidden_ai_share_pct']}%)",
                 f"- Self-reported AI revenue: ${rec['self_reported_ai_revenue_usd']:.2f}",
                 f"- Last-touch AI revenue: ${rec['last_touch_ai_revenue_usd']:.2f}",
-                f"- Hidden AI-assisted revenue: ${rec['hidden_ai_assisted_revenue_usd']:.2f}",
+                f"- Hidden AI-assisted revenue (sum of engine gaps): ${rec['hidden_ai_assisted_revenue_usd']:.2f}",
+                f"- Net hidden AI revenue (aggregate SR - LT): ${rec['net_hidden_ai_revenue_usd']:.2f}",
                 "",
                 "| Engine | Last-Touch Conv | Self-Reported Conv | Hidden Assisted | Dark Traffic % |",
                 "| --- | ---: | ---: | ---: | ---: |",
