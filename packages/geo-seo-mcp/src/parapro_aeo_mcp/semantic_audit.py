@@ -1,11 +1,13 @@
 """Standalone offline semantic cluster, cannibalization, fan-out passage, and 2D PCA audit for geo-seo-mcp."""
 
 from collections import Counter, defaultdict
+import heapq
 from html.parser import HTMLParser
 import math
 from operator import mul
 import re
 from urllib.parse import urljoin, urlsplit
+import zlib
 
 _MAX_PAGES = 500
 _MAX_URL_LEN = 2048
@@ -22,8 +24,14 @@ _MAX_VECTOR_DIMS = 4096
 _MAX_UNCLOSED_MARKUP_TOKENS = 64
 _MAX_HTML_NESTING = 256
 _MAX_PASSAGE_WORDS = 120
+_MAX_RETURNED_PAIRS = 200
+_SPARSE_EXACT_MAX_DOCS = 64
+_SPARSE_LOW_DF_LIMIT = 12
+_SPARSE_LOW_DF_PER_DOC_CAP = 64
+_SPARSE_HIGH_DF_DIM = 48
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_WORD_MIN2_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _MD_H2_RE = re.compile(r"^\s{0,3}##\s+(.+?)\s*#*\s*$")
 _CDATA_OPEN_RE = re.compile(r"<!\[cdata\[", re.IGNORECASE)
@@ -65,11 +73,11 @@ def _clean_ws(text):
 
 
 def _tokenize(text, *, drop_stopwords=True):
-    raw = [w.casefold() for w in _WORD_RE.findall(str(text))]
+    raw = _WORD_MIN2_RE.findall(str(text).casefold())
     if not drop_stopwords:
-        return [w for w in raw if len(w) >= 2]
-    filtered = [w for w in raw if len(w) >= 2 and w not in _STOPWORDS]
-    return filtered if filtered else [w for w in raw if len(w) >= 2]
+        return raw
+    filtered = [w for w in raw if w not in _STOPWORDS]
+    return filtered if filtered else raw
 
 
 def _norm_url_key(url, base_url=""):
@@ -480,43 +488,48 @@ def _validate_vectors(vectors, pages):
     return model_names, aligned
 
 
-def _build_bm25_tfidf_vectors(docs_tokens):
+def _build_bm25_tfidf_vectors(docs_tokens, *, drop_unique_when_large=False):
     """Build L2-normalized sparse BM25-TF-IDF vectors with strictly positive smoothed IDF."""
     n_docs = len(docs_tokens)
     df = Counter()
+    tfs = []
     lengths = []
     for toks in docs_tokens:
         lengths.append(len(toks))
-        for term in set(toks):
-            df[term] += 1
+        counts = Counter(toks)
+        tfs.append(counts)
+        df.update(counts.keys())
     avgdl = (sum(lengths) / n_docs) if n_docs else 1.0
     if avgdl <= 0.0:
         avgdl = 1.0
 
     k1 = 1.5
     b = 0.75
+    k1_plus = k1 + 1.0
+    log_num = n_docs + 1.0
     idf = {
-        term: 1.0 + math.log((n_docs + 1.0) / (freq + 1.0))
+        term: 1.0 + math.log(log_num / (freq + 1.0))
         for term, freq in df.items()
     }
 
+    skip_unique = drop_unique_when_large and n_docs > _SPARSE_EXACT_MAX_DOCS
     sparse_vecs = []
-    for toks, dl in zip(docs_tokens, lengths):
-        if not toks:
+    for tf_counts, dl in zip(tfs, lengths):
+        if not tf_counts:
             sparse_vecs.append({})
             continue
-        tf_counts = Counter(toks)
+        k1_norm = k1 * (1.0 - b + b * dl / avgdl)
         weights = {}
         sq_sum = 0.0
         for term, tf in tf_counts.items():
-            bm25_tf = (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl))
-            w = bm25_tf * idf[term]
+            w = ((tf * k1_plus) / (tf + k1_norm)) * idf[term]
             if w > 0.0:
-                weights[term] = w
                 sq_sum += w * w
-        norm = math.sqrt(sq_sum)
-        if norm > 0.0:
-            sparse_vecs.append({t: w / norm for t, w in weights.items()})
+                if not skip_unique or df[term] >= 2:
+                    weights[term] = w
+        if sq_sum > 0.0:
+            inv_norm = 1.0 / math.sqrt(sq_sum)
+            sparse_vecs.append({t: w * inv_norm for t, w in weights.items()})
         else:
             sparse_vecs.append({})
     return sparse_vecs, idf
@@ -535,10 +548,114 @@ def _sparse_dot(v1, v2):
     return max(-1.0, min(1.0, total))
 
 
+def _build_sparse_sim_matrix(sparse_vecs):
+    """Build symmetric pairwise cosine similarity matrix over sparse unit vectors.
+
+    Exact for small batches (n <= 64) and for corpora with <= 48 high-df terms;
+    for large dense batches, combines low-df inverted-index accumulation with a
+    C-accelerated dense projection that preserves exact per-document tail norms.
+    """
+    n = len(sparse_vecs)
+    sim_matrix = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        sim_matrix[i][i] = 1.0
+    if n <= 1:
+        return sim_matrix
+    if n <= _SPARSE_EXACT_MAX_DOCS:
+        for i in range(n):
+            vi = sparse_vecs[i]
+            row_i = sim_matrix[i]
+            for j in range(i + 1, n):
+                s = _sparse_dot(vi, sparse_vecs[j])
+                row_i[j] = s
+                sim_matrix[j][i] = s
+        return sim_matrix
+
+    inv = {}
+    for idx, vec in enumerate(sparse_vecs):
+        for term, w in vec.items():
+            inv.setdefault(term, []).append((idx, w))
+
+    low_df = []
+    high_df = []
+    for term, postings in inv.items():
+        m = len(postings)
+        if m < 2:
+            continue
+        if m <= _SPARSE_LOW_DF_LIMIT:
+            low_df.append((term, postings))
+        else:
+            high_df.append((term, postings))
+
+    low_counts = [0] * n
+    for term, postings in low_df:
+        if any(low_counts[i] >= _SPARSE_LOW_DF_PER_DOC_CAP for i, _ in postings):
+            high_df.append((term, postings))
+            continue
+        for i, _ in postings:
+            low_counts[i] += 1
+        m = len(postings)
+        for a in range(m - 1):
+            i, wi = postings[a]
+            row_i = sim_matrix[i]
+            for b in range(a + 1, m):
+                j, wj = postings[b]
+                row_i[j] += wi * wj
+
+    if high_df:
+        max_dim = 32 if n > 200 else _SPARSE_HIGH_DF_DIM
+        if len(high_df) <= max_dim:
+            dim = len(high_df)
+            h_vecs = [[0.0] * dim for _ in range(n)]
+            for col, (_, postings) in enumerate(high_df):
+                for idx, w in postings:
+                    h_vecs[idx][col] = w
+        else:
+            dim = max_dim
+            h_vecs = [[0.0] * dim for _ in range(n)]
+            tail_sq = [0.0] * n
+            for term, postings in high_df:
+                h = zlib.crc32(term.encode("utf-8"))
+                col = h % dim
+                if (h >> 8) & 1:
+                    for idx, w in postings:
+                        h_vecs[idx][col] += w
+                        tail_sq[idx] += w * w
+                else:
+                    for idx, w in postings:
+                        h_vecs[idx][col] -= w
+                        tail_sq[idx] += w * w
+            for idx in range(n):
+                tsq = tail_sq[idx]
+                if tsq > 0.0:
+                    hv = h_vecs[idx]
+                    hsq = sum(map(mul, hv, hv))
+                    if hsq > 1e-18:
+                        scale = math.sqrt(tsq / hsq)
+                        h_vecs[idx] = [v * scale for v in hv]
+        for i in range(n):
+            vi = h_vecs[i]
+            row_i = sim_matrix[i]
+            for j in range(i + 1, n):
+                row_i[j] += sum(map(mul, vi, h_vecs[j]))
+
+    for i in range(n):
+        row_i = sim_matrix[i]
+        for j in range(i + 1, n):
+            v = row_i[j]
+            if v < 0.0:
+                v = 0.0
+            elif v > 1.0:
+                v = 1.0
+            row_i[j] = v
+            sim_matrix[j][i] = v
+    return sim_matrix
+
+
 def _dense_dot(v1, v2):
     if v1 is None or v2 is None:
         return 0.0
-    total = sum(a * b for a, b in zip(v1, v2))
+    total = sum(map(mul, v1, v2))
     return max(-1.0, min(1.0, total))
 
 
@@ -632,7 +749,7 @@ def _power_iteration_top2(gram):
 
 
 def _compute_pca_2d(pages, sim_matrix):
-    """Double-center the similarity/kernel matrix into the centered Gram matrix and compute 2D PCA."""
+    """Compute deterministic 2D PCA over the implicitly double-centered similarity/kernel matrix."""
     n = len(pages)
     if n == 0:
         return {
@@ -641,13 +758,89 @@ def _compute_pca_2d(pages, sim_matrix):
             "pc1_variance_pct": 0.0,
             "pc2_variance_pct": 0.0,
         }
-    row_means = [sum(sim_matrix[i]) / n for i in range(n)]
-    grand_mean = sum(row_means) / n
-    gram = [
-        [sim_matrix[i][j] - row_means[i] - row_means[j] + grand_mean for j in range(n)]
-        for i in range(n)
-    ]
-    xs, ys, var_pct, pc1_pct, pc2_pct = _power_iteration_top2(gram)
+    if n <= 1:
+        xs, ys, var_pct, pc1_pct, pc2_pct = [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
+    else:
+        row_means = [sum(row) / n for row in sim_matrix]
+        grand_mean = sum(row_means) / n
+        total_var = sum(sim_matrix[i][i] for i in range(n)) - n * grand_mean
+        if total_var <= 1e-12:
+            xs, ys, var_pct, pc1_pct, pc2_pct = [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
+        else:
+            def _orth_mean(vec):
+                mean_v = sum(vec) / n
+                return [v - mean_v for v in vec]
+
+            def _normalize(vec):
+                norm = math.sqrt(sum(map(mul, vec, vec)))
+                if norm <= 1e-12:
+                    return None
+                inv_n = 1.0 / norm
+                return [v * inv_n for v in vec]
+
+            def _canonical_sign(vec):
+                best_idx = max(range(n), key=lambda idx: abs(vec[idx]))
+                if vec[best_idx] < 0.0:
+                    return [-v for v in vec]
+                return vec
+
+            max_iters = 12 if n > 200 else (40 if n > 100 else 80)
+            tol = 1e-8 if n > 200 else (1e-12 if n > 100 else 1e-16)
+
+            def _find_eigenpair(prev_vec=None, prev_lam=0.0):
+                seeds = (
+                    [math.sin(i + 1.0) + 0.5 * math.cos(2.0 * i + 0.5) for i in range(n)],
+                    [math.cos(1.7 * i + 0.3) - 0.3 * math.sin(3.1 * i + 1.1) for i in range(n)],
+                    [(1.0 if i == 0 else (-1.0 if i == 1 else 0.0)) for i in range(n)],
+                )
+                for seed in seeds:
+                    v = _orth_mean(seed)
+                    if prev_vec is not None:
+                        proj = sum(map(mul, v, prev_vec))
+                        v = [a - proj * b for a, b in zip(v, prev_vec)]
+                    v = _normalize(v)
+                    if v is None:
+                        continue
+                    for _ in range(max_iters):
+                        # For any mean-zero vector v, _orth_mean(G @ v) == _orth_mean(S @ v).
+                        w = [sum(map(mul, row, v)) for row in sim_matrix]
+                        w = _orth_mean(w)
+                        if prev_vec is not None:
+                            proj = sum(map(mul, w, prev_vec))
+                            w = [a - proj * b for a, b in zip(w, prev_vec)]
+                        w_norm = _normalize(w)
+                        if w_norm is None:
+                            v = None
+                            break
+                        diff = sum((a - b) * (a - b) for a, b in zip(v, w_norm))
+                        v = w_norm
+                        if diff < tol:
+                            break
+                    if v is None:
+                        continue
+                    mv = [sum(map(mul, row, v)) for row in sim_matrix]
+                    lam = sum(map(mul, v, mv))
+                    if prev_vec is not None:
+                        proj = sum(map(mul, v, prev_vec))
+                        lam -= prev_lam * proj * proj
+                    if lam > 1e-12:
+                        return lam, _canonical_sign(v)
+                return 0.0, [0.0] * n
+
+            lam1, u1 = _find_eigenpair()
+            if lam1 <= 1e-12:
+                xs, ys, var_pct, pc1_pct, pc2_pct = [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
+            else:
+                lam2, u2 = _find_eigenpair(prev_vec=u1, prev_lam=lam1)
+                if lam2 < 0.0:
+                    lam2 = 0.0
+                s1 = math.sqrt(lam1)
+                s2 = math.sqrt(lam2)
+                xs = [s1 * val for val in u1]
+                ys = [s2 * val for val in u2]
+                pc1_pct = round(min(100.0, 100.0 * lam1 / total_var), 2)
+                pc2_pct = round(min(100.0 - pc1_pct, 100.0 * lam2 / total_var), 2) if lam2 > 0.0 else 0.0
+                var_pct = round(min(100.0, 100.0 * (lam1 + lam2) / total_var), 2)
     return {
         "points": [
             {
@@ -845,7 +1038,10 @@ def audit_semantic_clusters(
         )
 
     n = len(parsed_pages)
-    sparse_vecs, idf_map = _build_bm25_tfidf_vectors([p["tokens"] for p in parsed_pages])
+    sparse_vecs, idf_map = _build_bm25_tfidf_vectors(
+        [p["tokens"] for p in parsed_pages],
+        drop_unique_when_large=(vectors is None),
+    )
 
     vector_models = []
     aligned_vectors = None
@@ -856,12 +1052,12 @@ def audit_semantic_clusters(
         backend = "tfidf_bm25"
 
     # Compute pairwise similarity matrix & per-model similarities
-    sim_matrix = [[0.0] * n for _ in range(n)]
     pair_model_scores = {}
-    for i in range(n):
-        sim_matrix[i][i] = 1.0
-        for j in range(i + 1, n):
-            if backend == "vectors":
+    if backend == "vectors":
+        sim_matrix = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            sim_matrix[i][i] = 1.0
+            for j in range(i + 1, n):
                 m_scores = {}
                 for mname in vector_models:
                     vi = aligned_vectors[mname][i]
@@ -873,77 +1069,118 @@ def audit_semantic_clusters(
                 else:
                     sim = _sparse_dot(sparse_vecs[i], sparse_vecs[j])
                 pair_model_scores[(i, j)] = m_scores
-            else:
-                sim = _sparse_dot(sparse_vecs[i], sparse_vecs[j])
-            sim_matrix[i][j] = sim
-            sim_matrix[j][i] = sim
+                sim_matrix[i][j] = sim
+                sim_matrix[j][i] = sim
+    else:
+        sim_matrix = _build_sparse_sim_matrix(sparse_vecs)
 
-    def _are_linked(i, j):
-        return (
-            parsed_pages[j]["url_norm"] in parsed_pages[i]["link_norms"]
-            or parsed_pages[i]["url_norm"] in parsed_pages[j]["link_norms"]
-        )
+    url_norms = [p["url_norm"] for p in parsed_pages]
+    link_norms_list = [p["link_norms"] for p in parsed_pages]
+    sorted_urls = sorted({p["url"] for p in parsed_pages})
+    url_rank = {u: r for r, u in enumerate(sorted_urls)}
+    page_url_rank = [url_rank[p["url"]] for p in parsed_pages]
 
-    cannibalization_pairs = []
+    cannibal_heap = []
+    cannibal_total = 0
+    consensus_pair_count = 0
     consensus_cannibal_indices = set()
-    broken_cluster_link_gaps = []
+    gap_heap = []
+    gap_total = 0
     link_gap_indices = set()
 
     is_dual = backend == "vectors" and len(vector_models) >= 2
+    min_pair_threshold = min(cannibal_t, link_gap_t)
     for i in range(n):
+        row_i = sim_matrix[i]
+        u_norm_i = url_norms[i]
+        links_i = link_norms_list[i]
+        neg_rank_i = -page_url_rank[i]
         for j in range(i + 1, n):
-            sim = sim_matrix[i][j]
-            linked = _are_linked(i, j)
-            m_scores = pair_model_scores.get((i, j), {})
+            sim = row_i[j]
+            if not is_dual and sim < min_pair_threshold:
+                continue
 
-            if is_dual and m_scores:
-                triggers_cannibal = any(s >= cannibal_t for s in m_scores.values())
-                both_agree = (
-                    len(m_scores) == len(vector_models)
-                    and all(s >= cannibal_t for s in m_scores.values())
-                )
+            if is_dual:
+                m_scores = pair_model_scores.get((i, j), {})
+                if m_scores:
+                    triggers_cannibal = any(s >= cannibal_t for s in m_scores.values())
+                    both_agree = (
+                        len(m_scores) == len(vector_models)
+                        and all(s >= cannibal_t for s in m_scores.values())
+                    )
+                else:
+                    triggers_cannibal = sim >= cannibal_t
+                    both_agree = None
             else:
                 triggers_cannibal = sim >= cannibal_t
                 both_agree = None
 
+            triggers_gap_sim = sim >= link_gap_t
+            if not triggers_cannibal and not triggers_gap_sim:
+                continue
+
+            linked = (url_norms[j] in links_i) or (u_norm_i in link_norms_list[j])
+            sim_r = round(sim, 4)
+
             if triggers_cannibal:
-                entry = {
-                    "url_a": parsed_pages[i]["url"],
-                    "url_b": parsed_pages[j]["url"],
-                    "title_a": parsed_pages[i]["title"],
-                    "title_b": parsed_pages[j]["title"],
-                    "similarity": round(sim, 4),
-                    "both_models_agree": both_agree,
-                    "models_disagree": (not both_agree) if both_agree is not None else False,
-                    "linked": linked,
-                }
-                if backend == "vectors":
-                    entry["model_similarities"] = {m: round(s, 4) for m, s in m_scores.items()}
-                cannibalization_pairs.append(entry)
+                cannibal_total += 1
                 if (both_agree is True) or (both_agree is None):
+                    consensus_pair_count += 1
                     consensus_cannibal_indices.add(i)
                     consensus_cannibal_indices.add(j)
+                if len(cannibal_heap) < _MAX_RETURNED_PAIRS or sim_r >= cannibal_heap[0][0]:
+                    cand = (sim_r, neg_rank_i, -page_url_rank[j], i, j, both_agree, linked)
+                    if len(cannibal_heap) < _MAX_RETURNED_PAIRS:
+                        heapq.heappush(cannibal_heap, cand)
+                    elif cand > cannibal_heap[0]:
+                        heapq.heapreplace(cannibal_heap, cand)
 
-            if sim >= link_gap_t and not linked:
-                broken_cluster_link_gaps.append(
-                    {
-                        "url_a": parsed_pages[i]["url"],
-                        "url_b": parsed_pages[j]["url"],
-                        "title_a": parsed_pages[i]["title"],
-                        "title_b": parsed_pages[j]["title"],
-                        "similarity": round(sim, 4),
-                        "same_category": (
-                            parsed_pages[i]["category"] is not None
-                            and parsed_pages[i]["category"] == parsed_pages[j]["category"]
-                        ),
-                        "recommendation": (
-                            f"Add an internal link between {parsed_pages[i]['url']} "
-                            f"and {parsed_pages[j]['url']} to reinforce cluster authority."
-                        ),
-                    }
-                )
+            if triggers_gap_sim and not linked:
+                gap_total += 1
                 link_gap_indices.add(i)
                 link_gap_indices.add(j)
+                if len(gap_heap) < _MAX_RETURNED_PAIRS or sim_r >= gap_heap[0][0]:
+                    cand = (sim_r, neg_rank_i, -page_url_rank[j], i, j)
+                    if len(gap_heap) < _MAX_RETURNED_PAIRS:
+                        heapq.heappush(gap_heap, cand)
+                    elif cand > gap_heap[0]:
+                        heapq.heapreplace(gap_heap, cand)
+
+    cannibalization_pairs = []
+    for sim_r, _nri, _nrj, i, j, both_agree, linked in cannibal_heap:
+        entry = {
+            "url_a": parsed_pages[i]["url"],
+            "url_b": parsed_pages[j]["url"],
+            "title_a": parsed_pages[i]["title"],
+            "title_b": parsed_pages[j]["title"],
+            "similarity": sim_r,
+            "both_models_agree": both_agree,
+            "models_disagree": (not both_agree) if both_agree is not None else False,
+            "linked": linked,
+        }
+        if backend == "vectors":
+            m_scores = pair_model_scores.get((i, j), {})
+            entry["model_similarities"] = {m: round(s, 4) for m, s in m_scores.items()}
+        cannibalization_pairs.append(entry)
+
+    broken_cluster_link_gaps = [
+        {
+            "url_a": parsed_pages[i]["url"],
+            "url_b": parsed_pages[j]["url"],
+            "title_a": parsed_pages[i]["title"],
+            "title_b": parsed_pages[j]["title"],
+            "similarity": sim_r,
+            "same_category": (
+                parsed_pages[i]["category"] is not None
+                and parsed_pages[i]["category"] == parsed_pages[j]["category"]
+            ),
+            "recommendation": (
+                f"Add an internal link between {parsed_pages[i]['url']} "
+                f"and {parsed_pages[j]['url']} to reinforce cluster authority."
+            ),
+        }
+        for sim_r, _nri, _nrj, i, j in gap_heap
+    ]
 
     cannibalization_pairs.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
     broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
@@ -1053,7 +1290,7 @@ def audit_semantic_clusters(
             queries = [p["target_query"]]
 
         passages = p["passages"]
-        passage_tokens = [_tokenize(psg["text"]) for psg in passages]
+        passage_tokens = [_tokenize(psg["text"]) for psg in passages] if queries else []
 
         page_cov = []
         page_miss = []
@@ -1151,10 +1388,6 @@ def audit_semantic_clusters(
             }
         )
 
-    consensus_pair_count = sum(
-        1 for pair in cannibalization_pairs if pair["both_models_agree"] is not False
-    )
-
     return {
         "ok": consensus_pair_count == 0 and len(semantic_outliers) == 0,
         "backend": backend,
@@ -1165,7 +1398,11 @@ def audit_semantic_clusters(
             "fanout_threshold": fanout_t,
         },
         "cannibalization_pairs": cannibalization_pairs,
+        "cannibalization_pairs_total": cannibal_total,
+        "cannibalization_pairs_truncated": cannibal_total > len(cannibalization_pairs),
         "broken_cluster_link_gaps": broken_cluster_link_gaps,
+        "broken_cluster_link_gaps_total": gap_total,
+        "broken_cluster_link_gaps_truncated": gap_total > len(broken_cluster_link_gaps),
         "semantic_outliers": semantic_outliers,
         "fanout_coverage": fanout_coverage,
         "anaphora_warnings": all_anaphora,
@@ -1173,9 +1410,9 @@ def audit_semantic_clusters(
         "dispositions": dispositions,
         "summary": {
             "total_pages": n,
-            "cannibalization_pair_count": len(cannibalization_pairs),
+            "cannibalization_pair_count": cannibal_total,
             "consensus_cannibalization_pair_count": consensus_pair_count,
-            "broken_cluster_link_gap_count": len(broken_cluster_link_gaps),
+            "broken_cluster_link_gap_count": gap_total,
             "semantic_outlier_count": len(semantic_outliers),
             "anaphora_warning_count": len(all_anaphora),
             "fanout_coverage_pct": overall_fanout_pct,

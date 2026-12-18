@@ -31,8 +31,10 @@ from .common import (
     strings,
 )
 from .network import bounded_body, get, normalized, parse_url
+from .semantic_audit import prescreen_html_markup
 
 LIMIT = 12 * 1024 * 1024
+MAX_HTML_PARSE_CHARS = 2 * 1024 * 1024
 VERSION = 2  # Increment if digest semantics change.
 
 MAX_SNAPSHOT_LINES = 300
@@ -320,19 +322,21 @@ def _bound_snapshot_lines(lines: list[str]) -> list[str]:
     return bounded
 
 
+_IP_PREFIX_DISALLOWED_RE = re.compile(r"[%\s\x00-\x1f\x7f-\x9f]")
+
+
 def _validate_ip_prefix(candidate, *, require_cidr: bool = False) -> str | None:
     if not isinstance(candidate, str):
         return None
-    text = candidate.strip()
-    if not text or len(text) > 64:
+    if not candidate or len(candidate) > 64 or _IP_PREFIX_DISALLOWED_RE.search(candidate):
         return None
-    if require_cidr and "/" not in text:
+    if require_cidr and "/" not in candidate:
         return None
     try:
-        ipaddress.ip_network(text, strict=False)
+        ipaddress.ip_network(candidate, strict=False)
     except ValueError:
         return None
-    return text
+    return candidate
 
 
 _PREFIX_COLLECTION_KEYS = ("prefixes", "ip_ranges", "ipRanges", "cidrs", "ranges", "ipv4", "ipv6")
@@ -408,9 +412,14 @@ def _extract_json_prefixes(obj) -> list[str]:
 def _extract_canonical_and_snapshot_meta(source, body):
     scope = source["scope"]
     if scope == "main":
+        try:
+            html_text = body.decode("utf-8-sig")
+        except UnicodeError as exc:
+            raise ValueError("invalid UTF-8 HTML payload") from exc
+        prescreen_html_markup(html_text, max_chars=MAX_HTML_PARSE_CHARS)
         parser = MainContent()
         try:
-            parser.feed(body.decode("utf-8-sig"))
+            parser.feed(html_text)
             parser.close()
         except (AssertionError, RecursionError, ValueError) as exc:
             raise ValueError("Malformed or excessively nested markup") from exc
@@ -453,6 +462,7 @@ def _extract_canonical_and_snapshot_meta(source, body):
             raise ValueError("invalid UTF-8 text payload") from exc
         head_probe = text[:512].lower()
         if "<html" in head_probe or "<!doctype" in head_probe or "<body" in head_probe:
+            prescreen_html_markup(text, max_chars=MAX_HTML_PARSE_CHARS)
             extractor = _VisibleTextExtractor()
             try:
                 extractor.feed(text)

@@ -1,5 +1,6 @@
 """Server-log AI crawler and live retrieval bot analyzer (catches non-JS hits, silent blocks, spoofed UAs, and Accept negotiation)."""
 
+from bisect import bisect_right
 import csv
 from datetime import datetime, timezone
 import io
@@ -557,11 +558,15 @@ def _normalize_ip_ranges_arg(
                     if isinstance(item, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
                         nets.append(item)
                     elif isinstance(item, str):
+                        text = item.strip()
                         require(
-                            bool(item.strip()),
+                            bool(text),
                             f"ip_ranges[{raw_k!r}][{idx}] must be a non-empty CIDR string",
                         )
-                        nets.extend(_parse_networks([item]))
+                        try:
+                            nets.append(ipaddress.ip_network(text, strict=False))
+                        except ValueError as exc:
+                            raise ValueError(f"Invalid CIDR in IP ranges: {text!r}") from exc
                     elif isinstance(item, dict):
                         extracted = _extract_cidrs_from_obj([item])
                         require(
@@ -587,6 +592,58 @@ def _normalize_ip_ranges_arg(
             for b in targets:
                 merged[b].extend(nets)
     return dict(merged), ignored_files
+
+
+class _BotIpIndex:
+    """Pre-indexed collapsed sorted integer intervals per IP version for O(log P) membership checks."""
+
+    __slots__ = ("v4_starts", "v4_ends", "v6_starts", "v6_ends")
+
+    def __init__(self, nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> None:
+        v4_ivs: list[tuple[int, int]] = []
+        v6_ivs: list[tuple[int, int]] = []
+        for net in nets:
+            start = int(net.network_address)
+            end = start + (1 << (net.max_prefixlen - net.prefixlen)) - 1
+            if net.version == 4:
+                v4_ivs.append((start, end))
+            else:
+                v6_ivs.append((start, end))
+        self.v4_starts, self.v4_ends = self._collapse_intervals(v4_ivs)
+        self.v6_starts, self.v6_ends = self._collapse_intervals(v6_ivs)
+
+    @staticmethod
+    def _collapse_intervals(intervals: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
+        if not intervals:
+            return [], []
+        intervals.sort()
+        starts: list[int] = []
+        ends: list[int] = []
+        for s, e in intervals:
+            if starts and s <= ends[-1] + 1:
+                if e > ends[-1]:
+                    ends[-1] = e
+            else:
+                starts.append(s)
+                ends.append(e)
+        return starts, ends
+
+    @staticmethod
+    def _contains_int(starts: list[int], ends: list[int], val: int) -> bool:
+        if not starts:
+            return False
+        idx = bisect_right(starts, val) - 1
+        return idx >= 0 and val <= ends[idx]
+
+    def contains(self, addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if isinstance(addr, ipaddress.IPv4Address):
+            return self._contains_int(self.v4_starts, self.v4_ends, int(addr))
+        if self._contains_int(self.v6_starts, self.v6_ends, int(addr)):
+            return True
+        mapped = addr.ipv4_mapped
+        if mapped is not None:
+            return self._contains_int(self.v4_starts, self.v4_ends, int(mapped))
+        return False
 
 
 def _parse_timestamp_ms(raw_ts: Any) -> float | None:
@@ -928,6 +985,8 @@ def analyze_bot_logs(
             "unknown_bot_hits": 0,
         }
     )
+    bot_ip_indices: dict[str, _BotIpIndex | None] = {}
+    ip_verify_cache: dict[tuple[str, str], str] = {}
 
     for line in lines:
         if not str(line).strip():
@@ -1053,35 +1112,37 @@ def analyze_bot_logs(
             live_events[(bot, ip)].append((ts_ms, path))
 
         if loaded_ip_ranges is not None:
-            bot_nets = loaded_ip_ranges.get(bot)
+            if bot not in bot_ip_indices:
+                bot_nets = loaded_ip_ranges.get(bot)
+                bot_ip_indices[bot] = _BotIpIndex(bot_nets) if bot_nets else None
+            bot_index = bot_ip_indices[bot]
             pb = ip_per_bot[bot]
-            if not bot_nets:
+            if bot_index is None:
                 ip_unknown_bot_hits += 1
                 pb["unknown_bot_hits"] += 1
             elif not ip:
                 ip_unverified_hits += 1
                 pb["unverified_hits"] += 1
             else:
-                try:
-                    addr = ipaddress.ip_address(ip)
-                except ValueError:
+                cache_key = (bot, ip)
+                verdict = ip_verify_cache.get(cache_key)
+                if verdict is None:
+                    try:
+                        addr = ipaddress.ip_address(ip)
+                    except ValueError:
+                        verdict = "unverified"
+                    else:
+                        verdict = "verified" if bot_index.contains(addr) else "spoofed"
+                    ip_verify_cache[cache_key] = verdict
+                if verdict == "verified":
+                    ip_verified_hits += 1
+                    pb["verified_hits"] += 1
+                elif verdict == "spoofed":
+                    ip_spoofed_hits += 1
+                    pb["spoofed_ip_hits"] += 1
+                else:
                     ip_unverified_hits += 1
                     pb["unverified_hits"] += 1
-                else:
-                    mapped_addr = (
-                        addr.ipv4_mapped
-                        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None
-                        else None
-                    )
-                    if any(
-                        (addr in net) or (mapped_addr is not None and mapped_addr in net)
-                        for net in bot_nets
-                    ):
-                        ip_verified_hits += 1
-                        pb["verified_hits"] += 1
-                    else:
-                        ip_spoofed_hits += 1
-                        pb["spoofed_ip_hits"] += 1
 
     bots_out = []
     silent_blocks = []

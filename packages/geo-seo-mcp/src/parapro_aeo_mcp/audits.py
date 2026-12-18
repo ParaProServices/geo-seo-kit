@@ -1,5 +1,6 @@
 """Standalone offline audit helpers for geo-seo-mcp (brand consensus, GSC mining, AI bot logs)."""
 
+import bisect
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -1167,6 +1168,8 @@ _MAX_IP_RANGE_BOTS = 64
 _MAX_IP_RANGE_PREFIXES = 10_000
 _MAX_BUNDLE_SESSIONS_MS = 60_000
 _MAX_COFETCH_PATHS_PER_SESSION = 50
+_MAX_SIGNATURE_AGENTS = 100
+_MAX_SIGNATURE_AGENT_LEN = 128
 
 
 def _parse_log_timestamp_ms(raw):
@@ -1279,24 +1282,76 @@ def _resolve_bot_targets(raw_name):
     return []
 
 
-def _clean_signature_agent(raw):
+def _clean_signature_agent_checked(raw):
     if not isinstance(raw, str):
-        return None
+        return None, False
     text = raw.strip()
     if not text or _CONTROL_CHAR_RE.search(text):
-        return None
-    m = _SIG_AGENT_MEMBER_RE.match(text)
-    if m:
-        text = m.group(1).strip()
-    elif len(text) >= 2 and text[0] == '"' and text[-1] == '"':
-        text = text[1:-1].strip()
-    if not text or _CONTROL_CHAR_RE.search(text):
-        return None
-    return text
+        return None, False
+    if '"' in text:
+        m = _SIG_AGENT_MEMBER_RE.match(text)
+        if m:
+            text = m.group(1).strip()
+        elif len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            text = text[1:-1].strip()
+        if not text or _CONTROL_CHAR_RE.search(text):
+            return None, False
+    if len(text) > _MAX_SIGNATURE_AGENT_LEN:
+        return text[:_MAX_SIGNATURE_AGENT_LEN], True
+    return text, False
+
+
+def _clean_signature_agent(raw):
+    cleaned, _ = _clean_signature_agent_checked(raw)
+    return cleaned
+
+
+def _ip_in_intervals(ip_int, starts, ends):
+    if not starts:
+        return False
+    idx = bisect.bisect_right(starts, ip_int) - 1
+    return idx >= 0 and ip_int <= ends[idx]
+
+
+def _verify_ip_against_index(ip, indexed_ranges):
+    v4_starts, v4_ends, v6_starts, v6_ends = indexed_ranges
+    try:
+        parsed_ip = ipaddress.ip_address(ip)
+    except ValueError:
+        return "unverified"
+    if isinstance(parsed_ip, ipaddress.IPv4Address):
+        return "verified" if _ip_in_intervals(int(parsed_ip), v4_starts, v4_ends) else "spoofed"
+    if _ip_in_intervals(int(parsed_ip), v6_starts, v6_ends):
+        return "verified"
+    mapped_ip = parsed_ip.ipv4_mapped
+    if mapped_ip is not None and _ip_in_intervals(int(mapped_ip), v4_starts, v4_ends):
+        return "verified"
+    return "spoofed"
+
+
+def _merge_ip_intervals(intervals):
+    """Sort and coalesce overlapping or adjacent integer [start, end] IP intervals."""
+    if not intervals:
+        return [], []
+    intervals.sort()
+    starts = []
+    ends = []
+    cur_s, cur_e = intervals[0]
+    for s, e in intervals[1:]:
+        if s <= cur_e + 1:
+            if e > cur_e:
+                cur_e = e
+        else:
+            starts.append(cur_s)
+            ends.append(cur_e)
+            cur_s, cur_e = s, e
+    starts.append(cur_s)
+    ends.append(cur_e)
+    return starts, ends
 
 
 def _compile_ip_ranges(ip_ranges):
-    """Compile optional dict[bot_or_vendor, list[cidr_or_prefix_obj]] into ip_network lookup."""
+    """Compile optional dict[bot_or_vendor, list[cidr_or_prefix_obj]] into coalesced O(log P) interval indexes."""
     if ip_ranges is None:
         return None
     if not isinstance(ip_ranges, dict) or not ip_ranges:
@@ -1304,7 +1359,7 @@ def _compile_ip_ranges(ip_ranges):
     if len(ip_ranges) > _MAX_IP_RANGE_BOTS:
         raise ValueError(f"ip_ranges supports at most {_MAX_IP_RANGE_BOTS} bot entries")
 
-    compiled = {}
+    raw_by_bot = {}
     total_prefixes = 0
     for raw_bot, entries in ip_ranges.items():
         if not isinstance(raw_bot, str) or not raw_bot.strip() or len(raw_bot) > 120:
@@ -1316,7 +1371,8 @@ def _compile_ip_ranges(ip_ranges):
         else:
             raise ValueError(f"ip_ranges['{raw_bot}'] must be a list of CIDR strings or prefix objects")
 
-        parsed_nets = []
+        parsed_v4 = []
+        parsed_v6 = []
         for idx, item in enumerate(entry_list):
             if isinstance(item, str):
                 raw_cidr = item.strip()
@@ -1339,13 +1395,27 @@ def _compile_ip_ranges(ip_ranges):
             if total_prefixes > _MAX_IP_RANGE_PREFIXES:
                 raise ValueError(f"ip_ranges exceeds maximum total prefixes ({_MAX_IP_RANGE_PREFIXES})")
             try:
-                parsed_nets.append(ipaddress.ip_network(raw_cidr, strict=False))
+                net = ipaddress.ip_network(raw_cidr, strict=False)
             except ValueError as exc:
                 raise ValueError(f"Invalid CIDR/prefix in ip_ranges['{raw_bot}'][{idx}]: {raw_cidr!r}") from exc
+            start_int = int(net.network_address)
+            end_int = start_int + net.num_addresses - 1
+            if net.version == 4:
+                parsed_v4.append((start_int, end_int))
+            else:
+                parsed_v6.append((start_int, end_int))
 
         targets = [b.casefold() for b in _resolve_bot_targets(raw_bot)] or [raw_bot.strip().casefold()]
         for bot_key in targets:
-            compiled.setdefault(bot_key, []).extend(parsed_nets)
+            bucket = raw_by_bot.setdefault(bot_key, ([], []))
+            bucket[0].extend(parsed_v4)
+            bucket[1].extend(parsed_v6)
+
+    compiled = {}
+    for bot_key, (v4_intervals, v6_intervals) in raw_by_bot.items():
+        v4_starts, v4_ends = _merge_ip_intervals(v4_intervals)
+        v6_starts, v6_ends = _merge_ip_intervals(v6_intervals)
+        compiled[bot_key] = (v4_starts, v4_ends, v6_starts, v6_ends)
     return compiled
 
 
@@ -1426,7 +1496,9 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
     cf_categories = Counter()
     web_bot_auth_hits = 0
     signature_agents = Counter()
+    sig_agent_key_truncated = False
     bot_events = defaultdict(list)
+    ip_verdict_cache = {}
     ip_verified_hits = ip_unverified_hits = ip_spoofed_hits = ip_unknown_bot_hits = 0
     per_bot_ip = defaultdict(
         lambda: {
@@ -1528,6 +1600,9 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
                 ts_raw = _first_present(obj, *_TIMESTAMP_ALIASES)
                 if ts_raw is None:
                     ts_raw = _first_present(proxy, *_TIMESTAMP_ALIASES)
+                sig_cleaned, sig_trunc = _clean_signature_agent_checked(sig_agent_raw)
+                if sig_trunc:
+                    sig_agent_key_truncated = True
                 rec = {
                     "path": _safe_log_path(path_raw) if has_path else "/",
                     "has_path": has_path,
@@ -1543,7 +1618,7 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
                     "accept": (
                         str(accept_raw).strip() if accept_raw is not None and str(accept_raw).strip() else None
                     ),
-                    "signature_agent": _clean_signature_agent(sig_agent_raw),
+                    "signature_agent": sig_cleaned,
                     "ts_ms": _parse_log_timestamp_ms(ts_raw),
                 }
         else:
@@ -1634,26 +1709,26 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
             bot_events[(bot, ip)].append((ts_ms, path))
 
         if compiled_ip_ranges is not None:
-            nets = compiled_ip_ranges.get(bot.casefold())
+            bot_key = bot.casefold()
+            indexed_nets = compiled_ip_ranges.get(bot_key)
             pb = per_bot_ip[bot]
-            if nets is None:
+            if indexed_nets is None:
                 ip_unknown_bot_hits += 1
                 pb["unknown_bot_hits"] += 1
             else:
                 pb["range_configured"] = True
-                parsed_ip = None
-                mapped_ip = None
-                if ip:
-                    try:
-                        parsed_ip = ipaddress.ip_address(ip)
-                        if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped is not None:
-                            mapped_ip = parsed_ip.ipv4_mapped
-                    except ValueError:
-                        parsed_ip = None
-                if parsed_ip is None:
+                if not ip:
+                    verdict = "unverified"
+                else:
+                    cache_key = (bot_key, ip)
+                    verdict = ip_verdict_cache.get(cache_key)
+                    if verdict is None:
+                        verdict = _verify_ip_against_index(ip, indexed_nets)
+                        ip_verdict_cache[cache_key] = verdict
+                if verdict == "unverified":
                     ip_unverified_hits += 1
                     pb["unverified_hits"] += 1
-                elif any((parsed_ip in net) or (mapped_ip is not None and mapped_ip in net) for net in nets):
+                elif verdict == "verified":
                     ip_verified_hits += 1
                     pb["verified_hits"] += 1
                 else:
@@ -1819,6 +1894,10 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
     total_wildcard_accept = total_wildcard_only + total_other_with_wildcard
     accept_observed = bot_hits - total_missing_accept
 
+    sorted_sig_agents = sorted(signature_agents.items(), key=lambda kv: (-kv[1], kv[0]))
+    sig_agents_truncated = sig_agent_key_truncated or (len(sorted_sig_agents) > _MAX_SIGNATURE_AGENTS)
+    capped_sig_agents = dict(sorted_sig_agents[:_MAX_SIGNATURE_AGENTS])
+
     report = {
         "ok": not alerts,
         "total_lines": total,
@@ -1826,7 +1905,8 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         "ai_search_bot_hits": bot_hits,
         "spoofed_ai_ua_detected": spoofed_hits > 0,
         "web_bot_auth_hits": web_bot_auth_hits,
-        "signature_agents": dict(sorted(signature_agents.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "signature_agents": capped_sig_agents,
+        "signature_agents_truncated": sig_agents_truncated,
         "fanout_sessions": _bundle_fanout_sessions(bot_events, bundle_sessions_ms),
         "bots": bots_out,
         "silent_block_alerts": alerts,

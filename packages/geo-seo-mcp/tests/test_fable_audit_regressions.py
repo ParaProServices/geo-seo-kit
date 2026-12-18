@@ -1,4 +1,4 @@
-"""Regression tests for Fable 5.2 full-repo audit findings (M1, M3, M4, M5, M6, N1, N2)."""
+"""Regression tests for Fable 5.2 full-repo audit findings (M1, M3, M4, M5, M6, N1, N2, F3, F10, signature_agents)."""
 
 from __future__ import annotations
 
@@ -328,6 +328,160 @@ class FableAuditMcpRegressions(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             audits.prioritize_findings(gsc_blindspots=[{"query": "x", "impressions": 10, "clicks": 10**400}])
+
+    def test_f3_semantic_audit_large_batch_speed_cap_and_truncation_fields(self) -> None:
+        shared = " ".join(f"tok{k:03d}" for k in range(560))
+        pages = [
+            {
+                "url": f"https://example.invalid/p/{i:03d}",
+                "title": f"Guide Topic {i}",
+                "category": "guides",
+                "text": f"doc{i:03d} " + shared,
+            }
+            for i in range(500)
+        ]
+        t0 = time.perf_counter()
+        res = call("aeo_audit_semantic_clusters", {"pages": pages, "include_pca": True})
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 5.0, f"500p x 560t semantic audit took {elapsed:.3f}s")
+
+        payload_bytes = len(json.dumps(res).encode("utf-8"))
+        self.assertLess(payload_bytes, 1_000_000, f"JSON payload too large: {payload_bytes} bytes")
+
+        self.assertEqual(len(res["cannibalization_pairs"]), 200)
+        self.assertGreater(res["cannibalization_pairs_total"], 200)
+        self.assertTrue(res["cannibalization_pairs_truncated"])
+        self.assertEqual(res["summary"]["cannibalization_pair_count"], res["cannibalization_pairs_total"])
+
+        self.assertEqual(len(res["broken_cluster_link_gaps"]), 200)
+        self.assertEqual(res["broken_cluster_link_gaps_total"], 500 * 499 // 2)
+        self.assertTrue(res["broken_cluster_link_gaps_truncated"])
+        self.assertEqual(res["summary"]["broken_cluster_link_gap_count"], 500 * 499 // 2)
+
+        # Returned top-200 lists must remain deterministically sorted by (-similarity, url_a, url_b)
+        gap_keys = [(-g["similarity"], g["url_a"], g["url_b"]) for g in res["broken_cluster_link_gaps"]]
+        self.assertEqual(gap_keys, sorted(gap_keys))
+        cannibal_keys = [(-c["similarity"], c["url_a"], c["url_b"]) for c in res["cannibalization_pairs"]]
+        self.assertEqual(cannibal_keys, sorted(cannibal_keys))
+
+        # Small batch: not truncated, totals match returned lengths
+        small = call(
+            "aeo_audit_semantic_clusters",
+            {
+                "pages": [
+                    {"url": "https://example.invalid/a", "title": "API Auth", "text": "OAuth bearer token rotation guide"},
+                    {"url": "https://example.invalid/b", "title": "API Auth", "text": "OAuth bearer token rotation guide"},
+                ]
+            },
+        )
+        self.assertEqual(small["cannibalization_pairs_total"], 1)
+        self.assertFalse(small["cannibalization_pairs_truncated"])
+        self.assertEqual(small["broken_cluster_link_gaps_total"], 1)
+        self.assertFalse(small["broken_cluster_link_gaps_truncated"])
+
+    def test_f10_bot_logs_cidr_indexed_lookup_ipv4_ipv6_mapped_and_speed(self) -> None:
+        # 10,000 prefixes: 9,998 disjoint /32s + 1 /24 IPv4 + 1 /48 IPv6
+        prefixes = [f"10.{(i >> 8) & 255}.{i & 255}.{(i * 2) % 254 + 1}/32" for i in range(9_998)] + [
+            "203.0.113.0/24",
+            "2001:db8:abcd::/48",
+        ]
+        lines = []
+        for i in range(5_000):
+            mod = i % 5
+            if mod == 0:
+                ip = f"203.0.113.{i % 256}"  # verified IPv4
+            elif mod == 1:
+                ip = f"::ffff:203.0.113.{i % 256}"  # verified IPv4-mapped IPv6
+            elif mod == 2:
+                ip = f"2001:db8:abcd::{i:x}"  # verified IPv6
+            elif mod == 3:
+                ip = f"198.51.100.{i % 256}"  # spoofed IPv4
+            else:
+                ip = f"::ffff:198.51.100.{i % 256}"  # spoofed IPv4-mapped IPv6
+            lines.append(json.dumps({"ip": ip, "user_agent": "GPTBot/1.0", "status": 200, "path": f"/p/{i}"}))
+
+        t0 = time.perf_counter()
+        res = audits.analyze_bot_logs(lines, ip_ranges={"GPTBot": prefixes})
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 2.0, f"5,000 lines x 10,000 prefixes took {elapsed:.3f}s")
+
+        ipv = res["ip_verification"]
+        self.assertEqual(ipv["verified_hits"], 3_000)
+        self.assertEqual(ipv["spoofed_ip_hits"], 2_000)
+        self.assertEqual(ipv["unverified_hits"], 0)
+        self.assertEqual(ipv["per_bot"]["GPTBot"]["verified_hits"], 3_000)
+        self.assertEqual(ipv["per_bot"]["GPTBot"]["spoofed_ip_hits"], 2_000)
+
+        # Boundary checks: exact network start/end, start-1, end+1, empty range list, invalid IP
+        boundary_lines = [
+            json.dumps({"ip": "203.0.112.255", "user_agent": "GPTBot/1.0", "status": 200, "path": "/"}),
+            json.dumps({"ip": "203.0.113.0", "user_agent": "GPTBot/1.0", "status": 200, "path": "/"}),
+            json.dumps({"ip": "203.0.113.255", "user_agent": "GPTBot/1.0", "status": 200, "path": "/"}),
+            json.dumps({"ip": "203.0.114.0", "user_agent": "GPTBot/1.0", "status": 200, "path": "/"}),
+            json.dumps({"ip": "not-an-ip", "user_agent": "GPTBot/1.0", "status": 200, "path": "/"}),
+            json.dumps({"ip": "1.2.3.4", "user_agent": "ClaudeBot/1.0", "status": 200, "path": "/"}),
+        ]
+        bres = audits.analyze_bot_logs(
+            boundary_lines,
+            ip_ranges={"GPTBot": ["203.0.113.0/25", "203.0.113.128/25"], "ClaudeBot": []},
+        )
+        self.assertEqual(bres["ip_verification"]["per_bot"]["GPTBot"]["verified_hits"], 2)
+        self.assertEqual(bres["ip_verification"]["per_bot"]["GPTBot"]["spoofed_ip_hits"], 2)
+        self.assertEqual(bres["ip_verification"]["per_bot"]["GPTBot"]["unverified_hits"], 1)
+        self.assertTrue(bres["ip_verification"]["per_bot"]["ClaudeBot"]["range_configured"])
+        self.assertEqual(bres["ip_verification"]["per_bot"]["ClaudeBot"]["spoofed_ip_hits"], 1)
+
+    def test_signature_agents_cap_truncation_and_flag(self) -> None:
+        # 4,005 lines with 15 KB keys (top agent repeated 5 times, 4,000 unique)
+        lines = [
+            json.dumps(
+                {
+                    "user_agent": "GPTBot/1.0",
+                    "status": 200,
+                    "path": "/",
+                    "signature_agent": "top-agent-" + "y" * 15_000,
+                }
+            )
+            for _ in range(5)
+        ]
+        lines.extend(
+            json.dumps(
+                {
+                    "user_agent": "GPTBot/1.0",
+                    "status": 200,
+                    "path": "/",
+                    "signature_agent": f"agent-{i:04d}-" + "x" * 15_000,
+                }
+            )
+            for i in range(4_000)
+        )
+        res = audits.analyze_bot_logs(lines)
+        self.assertEqual(res["web_bot_auth_hits"], 4_005)
+        self.assertTrue(res["signature_agents_truncated"])
+        self.assertEqual(len(res["signature_agents"]), 100)
+        self.assertTrue(all(len(k) <= 128 for k in res["signature_agents"]))
+        first_key, first_count = next(iter(res["signature_agents"].items()))
+        self.assertEqual(first_key, ("top-agent-" + "y" * 15_000)[:128])
+        self.assertEqual(first_count, 5)
+        self.assertLess(len(json.dumps(res["signature_agents"]).encode("utf-8")), 30_000)
+
+        # Clean small input: not truncated
+        clean = audits.analyze_bot_logs(
+            [json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "path": "/", "signature_agent": "https://bot.example"})]
+        )
+        self.assertFalse(clean["signature_agents_truncated"])
+        self.assertEqual(clean["signature_agents"], {"https://bot.example": 1})
+
+        # Single >128-char key sets truncated=True; CRLF after byte 128 is still rejected
+        mixed = audits.analyze_bot_logs(
+            [
+                json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "path": "/", "signature_agent": "a" * 200}),
+                json.dumps({"user_agent": "GPTBot/1.0", "status": 200, "path": "/", "signature_agent": "b" * 200 + "\r\nX: 1"}),
+            ]
+        )
+        self.assertTrue(mixed["signature_agents_truncated"])
+        self.assertEqual(mixed["web_bot_auth_hits"], 1)
+        self.assertEqual(mixed["signature_agents"], {"a" * 128: 1})
 
 
 if __name__ == "__main__":

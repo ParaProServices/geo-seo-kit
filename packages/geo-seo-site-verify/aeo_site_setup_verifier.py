@@ -128,8 +128,8 @@ _NON_HTML_CANONICAL_EXTS = frozenset(
         ".dmg",
     }
 )
-_LLMS_MD_LINK_RE = re.compile(r"\[([^\]]{1,200})\]\(([^)\s]{1,2048})\)")
-_LLMS_LIST_LINK_RE = re.compile(r"^\s*[-*+]\s+\[([^\]]{1,200})\]\(([^)\s]{1,2048})\)", re.M)
+_LLMS_MD_LINK_RE = re.compile(r"\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)")
+_LLMS_LIST_LINK_RE = re.compile(r"^[ \t]*+[-*+][ \t]++\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)", re.M)
 MAX_BYTES = 2_097_152
 MAX_HEADERS = 100
 MAX_HEADER_BYTES = 65_536
@@ -867,11 +867,14 @@ def _read_bounded_body(r, conn, req_deadline, enc):
         return bytes(data), ""
 
     # Bounded streaming decompression for gzip / deflate (zip-bomb safe)
-    wbits = (16 + zlib.MAX_WBITS) if enc in ("gzip", "x-gzip") else zlib.MAX_WBITS
+    is_gzip = enc in ("gzip", "x-gzip")
+    wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
     decomp = zlib.decompressobj(wbits)
     out = bytearray()
     compressed_read = 0
     first_chunk = True
+    gzip_members_done = 0
+    gzip_member_first_byte = None
     try:
         while True:
             sock = getattr(conn, "sock", None)
@@ -888,20 +891,52 @@ def _read_bounded_body(r, conn, req_deadline, enc):
                 raise TimeoutError("time budget")
             if compressed_read > MAX_BYTES:
                 return b"", "body too large"
-            remaining = MAX_BYTES + 1 - len(out)
-            try:
-                piece = decomp.decompress(chunk, remaining)
-            except zlib.error:
-                if enc == "deflate" and first_chunk:
-                    # RFC 1951 raw deflate fallback when server omits zlib header
-                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+            if not is_gzip:
+                remaining = MAX_BYTES + 1 - len(out)
+                try:
                     piece = decomp.decompress(chunk, remaining)
+                except zlib.error:
+                    if enc == "deflate" and first_chunk:
+                        # RFC 1951 raw deflate fallback when server omits zlib header
+                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                        piece = decomp.decompress(chunk, remaining)
+                    else:
+                        return b"", "invalid compressed body"
+                first_chunk = False
+                out.extend(piece)
+                if len(out) > MAX_BYTES or decomp.unconsumed_tail:
+                    return b"", "body too large"
+                continue
+
+            # RFC 1952 multi-member gzip: loop a fresh decompressor across member boundaries
+            mv = memoryview(chunk)
+            pos = 0
+            chunk_len = len(chunk)
+            while pos < chunk_len:
+                if decomp.eof:
+                    decomp = zlib.decompressobj(wbits)
+                    gzip_member_first_byte = None
+                if gzip_member_first_byte is None:
+                    gzip_member_first_byte = chunk[pos]
+                    if gzip_members_done > 0 and gzip_member_first_byte != 0x1F:
+                        return b"", "invalid compressed body"
+                if req_deadline is not None and time.monotonic() > req_deadline:
+                    raise TimeoutError("time budget")
+                remaining = MAX_BYTES + 1 - len(out)
+                step = chunk_len - pos if gzip_members_done == 0 else min(1024, chunk_len - pos)
+                piece = decomp.decompress(mv[pos : pos + step], remaining)
+                out.extend(piece)
+                if len(out) > MAX_BYTES or decomp.unconsumed_tail:
+                    return b"", "body too large"
+                if decomp.eof:
+                    gzip_members_done += 1
+                    consumed = step - len(decomp.unused_data)
+                    if consumed <= 0:
+                        return b"", "invalid compressed body"
+                    pos += consumed
                 else:
-                    return b"", "invalid compressed body"
+                    pos += step
             first_chunk = False
-            out.extend(piece)
-            if len(out) > MAX_BYTES or decomp.unconsumed_tail:
-                return b"", "body too large"
         if r.length:
             return b"", "truncated body"
         tail = decomp.flush(min(65536, max(1, MAX_BYTES + 1 - len(out))))
@@ -909,6 +944,8 @@ def _read_bounded_body(r, conn, req_deadline, enc):
         if len(out) > MAX_BYTES:
             return b"", "body too large"
         if not decomp.eof:
+            if is_gzip and gzip_members_done > 0 and gzip_member_first_byte != 0x1F:
+                return b"", "invalid compressed body"
             return b"", "truncated body"
         return bytes(out), ""
     except zlib.error:
@@ -3237,7 +3274,7 @@ def _verify_agent_skills_v020(site, resp):
 
     try:
         payload = json.loads(resp.body.decode("utf-8-sig"), parse_constant=invalid_constant)
-    except (UnicodeError, ValueError):
+    except (UnicodeError, ValueError, RecursionError):
         return {
             "checked": True,
             "valid_schema": False,
@@ -4740,7 +4777,7 @@ def handle_tool(name, arguments, *, allowed_hosts):
             if props[key].get("type") == "boolean" and not isinstance(value, bool):
                 raise Refused(f"{key} must be a boolean")
         result = (crawl if name == "crawl" else verify_setup)(**arguments)
-    except (Refused, TypeError, UnicodeError) as exc:
+    except (Refused, TypeError, UnicodeError, RecursionError) as exc:
         return {
             "isError": True,
             "content": [
@@ -4748,7 +4785,7 @@ def handle_tool(name, arguments, *, allowed_hosts):
                     "type": "text",
                     "text": str(exc)
                     if isinstance(exc, Refused)
-                    else "invalid arguments",
+                    else ("nesting depth exceeded" if isinstance(exc, RecursionError) else "invalid arguments"),
                 }
             ],
         }
@@ -4841,8 +4878,8 @@ def main(argv=None):
     strict = args.pop("strict")
     try:
         report = (crawl if command == "crawl" else verify_setup)(**args)
-    except (Refused, UnicodeError) as exc:
-        parser.error(str(exc))
+    except (Refused, UnicodeError, RecursionError) as exc:
+        parser.error("nesting depth exceeded" if isinstance(exc, RecursionError) else str(exc))
     print(json.dumps(report, indent=2))
     primary = report["pages"][0] if command == "crawl" else report["page"]
     ok = primary["status"] == 200 and not primary["error"]

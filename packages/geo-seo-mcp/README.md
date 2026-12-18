@@ -578,20 +578,20 @@ Computes a multi-week non-brand linear growth curve, weekly `ai_search` scoreboa
 {
   "pages": [
     {
-      "url": "https://example.invalid/guides/open-records",
-      "title": "Oklahoma Open Records Act Guide",
-      "category": "guides",
-      "html": "<h1>Oklahoma Open Records Act Guide</h1><h2>Filing Fees</h2><p>Oklahoma public agencies may charge reasonable copy fees under 51 O.S. Section 24A.5.</p>",
-      "links": ["https://example.invalid/guides/commutation-timeline"],
-      "fanout_queries": ["oklahoma open records filing fees"]
+      "url": "https://example.invalid/docs/api-authentication",
+      "title": "API Authentication Guide",
+      "category": "docs",
+      "html": "<h1>API Authentication Guide</h1><h2>Rate Limits</h2><p>API Authentication Guide tokens support scoped read access with standard per-minute rate limits.</p>",
+      "links": ["https://example.invalid/docs/webhook-retries"],
+      "fanout_queries": ["api authentication rate limits"]
     },
     {
-      "url": "https://example.invalid/guides/commutation-timeline",
-      "title": "Oklahoma Commutation Hearing Timeline",
-      "category": "guides",
-      "html": "<h1>Oklahoma Commutation Hearing Timeline</h1><h2>Review Stages</h2><p>The Oklahoma Pardon and Parole Board reviews commutation applications across docket stages.</p>",
-      "links": ["https://example.invalid/guides/open-records"],
-      "fanout_queries": ["oklahoma commutation hearing stages"]
+      "url": "https://example.invalid/docs/webhook-retries",
+      "title": "Webhook Delivery and Retries",
+      "category": "docs",
+      "html": "<h1>Webhook Delivery and Retries</h1><h2>Backoff Schedule</h2><p>Webhook Delivery and Retries use exponential backoff across five delivery attempts.</p>",
+      "links": ["https://example.invalid/docs/api-authentication"],
+      "fanout_queries": ["webhook retry backoff schedule"]
     }
   ],
   "cannibal_threshold": 0.85,

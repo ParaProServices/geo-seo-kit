@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 from .common import distinct, emit, is_linked, md, pretty, publish, read_json, require
@@ -23,10 +24,14 @@ SCHEMA_ID = "geo-seo-kit.visibility-history.v1"
 MAX_LEDGER_BYTES = 8 * 1024 * 1024
 MAX_HISTORY_ENTRIES = 5_000
 MAX_BRAND_LEN = 120
+_MAX_SAFE_INT = 10**15
+_MAX_SAFE_FLOAT = 1e15
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_SOURCE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_CSV_FORMULA_CHARS = ("=", "+", "-", "@", "\uff1d", "\uff0b", "\uff0d", "\uff20")
+_CSV_CONTROL_PREFIXES = ("\t", "\r", "\n")
 
 METRIC_KEYS: tuple[str, ...] = (
     "gsc_web_clicks",
@@ -99,18 +104,20 @@ def _validate_nonneg_int(val: Any, label: str) -> int:
     if isinstance(val, float):
         if not math.isfinite(val) or not val.is_integer():
             raise ValueError(f"{label} must be a finite integer")
+        if val < 0.0:
+            raise ValueError(f"{label} must be >= 0")
+        if val > _MAX_SAFE_FLOAT:
+            raise ValueError(f"{label} must be <= {_MAX_SAFE_INT}")
         try:
             num = int(val)
         except (OverflowError, ValueError) as exc:
             raise ValueError(f"{label} must be a finite integer") from exc
     else:
         num = val
-    try:
-        fcheck = float(num)
-    except OverflowError as exc:
-        raise ValueError(f"{label} overflows finite range") from exc
-    if not math.isfinite(fcheck) or num < 0:
+    if num < 0:
         raise ValueError(f"{label} must be >= 0")
+    if num > _MAX_SAFE_INT:
+        raise ValueError(f"{label} must be <= {_MAX_SAFE_INT}")
     return num
 
 
@@ -123,6 +130,8 @@ def _validate_nonneg_float(val: Any, label: str, *, max_val: float | None = None
         raise ValueError(f"{label} must be a finite non-negative number") from exc
     if not math.isfinite(num) or num < 0.0:
         raise ValueError(f"{label} must be finite and >= 0")
+    if num > _MAX_SAFE_FLOAT:
+        raise ValueError(f"{label} must be <= {_MAX_SAFE_FLOAT}")
     if max_val is not None and num > max_val:
         raise ValueError(f"{label} must be <= {max_val}")
     return round(num, 2)
@@ -138,8 +147,8 @@ def _first_present(obj: dict[str, Any], *keys: str) -> Any:
 def _extract_gsc_metrics(payload: Any) -> dict[str, Any]:
     require(isinstance(payload, dict), "gsc JSON must be an object")
     out: dict[str, Any] = {}
-    scope = str(payload.get("scope") or (payload.get("summary") or {}).get("scope") or "").strip()
     summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    scope = str(payload.get("scope") or summary.get("scope") or "").strip()
 
     if scope == "generativeAi":
         c_ai = _first_present(summary, "total_clicks_after", "clicks_after", "clicks")
@@ -226,14 +235,14 @@ def _extract_scoreboard_metrics(payload: Any) -> dict[str, Any]:
         total_c = (_validate_nonneg_int(nb_clicks, "scoreboard.non_brand_clicks") if nb_clicks is not None else 0) + (
             _validate_nonneg_int(b_clicks, "scoreboard.brand_clicks") if b_clicks is not None else 0
         )
-        out["gsc_web_clicks"] = total_c
+        out["gsc_web_clicks"] = _validate_nonneg_int(total_c, "scoreboard.web_clicks")
     nb_impr = latest.get("non_brand_impressions")
     b_impr = latest.get("brand_impressions")
     if nb_impr is not None or b_impr is not None:
         total_i = (
             _validate_nonneg_int(nb_impr, "scoreboard.non_brand_impressions") if nb_impr is not None else 0
         ) + (_validate_nonneg_int(b_impr, "scoreboard.brand_impressions") if b_impr is not None else 0)
-        out["gsc_web_impressions"] = total_i
+        out["gsc_web_impressions"] = _validate_nonneg_int(total_i, "scoreboard.web_impressions")
 
     ai = latest.get("ai_search") if isinstance(latest.get("ai_search"), dict) else {}
     ai_c = ai.get("clicks")
@@ -312,7 +321,7 @@ def _extract_bing_metrics(payload: Any) -> dict[str, Any]:
                         cited_urls.add(norm_u)
                     else:
                         anon_cited_rows += 1
-        out["bing_ai_citations"] = total_cit
+        out["bing_ai_citations"] = _validate_nonneg_int(total_cit, "bing.ai_citations")
         out["bing_ai_cited_pages"] = len(cited_urls) + anon_cited_rows
         return out
 
@@ -511,8 +520,14 @@ def _validate_ledger(raw: Any, label: str = "history ledger") -> dict[str, Any]:
             else:
                 max_v = 100.0 if mk.endswith("_pct") else None
                 clean_metrics[mk] = _validate_nonneg_float(val, f"{label}.entries[{idx}].metrics.{mk}", max_val=max_v)
-        raw_sources = entry.get("sources") or []
-        require(isinstance(raw_sources, list) and all(isinstance(s, str) for s in raw_sources), f"{label}.entries[{idx}].sources must be a list of strings")
+        raw_sources = entry.get("sources")
+        if raw_sources is None:
+            raw_sources = []
+        require(
+            isinstance(raw_sources, list)
+            and all(isinstance(s, str) and bool(_SOURCE_NAME_RE.fullmatch(s)) for s in raw_sources),
+            f"{label}.entries[{idx}].sources must be a list of valid source identifiers",
+        )
         clean_entries.append(
             {
                 "date": d,
@@ -774,8 +789,20 @@ def render_trend_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _strip_leading_ignorable(text: str) -> str:
+    idx = 0
+    n = len(text)
+    while idx < n:
+        ch = text[idx]
+        if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zs", "Zl", "Zp"):
+            idx += 1
+        else:
+            break
+    return text[idx:]
+
+
 def csv_safe_cell(val: Any) -> Any:
-    """Neutralize spreadsheet formula injection by prefixing leading =, +, -, @, TAB, CR with a single quote."""
+    """Neutralize spreadsheet formula injection across ASCII/full-width prefixes and leading whitespace/control/zero-width chars."""
     if val is None:
         return ""
     if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -783,8 +810,10 @@ def csv_safe_cell(val: Any) -> Any:
     text = str(val)
     if not text:
         return ""
-    stripped_l = text.lstrip(" ")
-    if text[0] in _CSV_FORMULA_PREFIXES or (stripped_l and stripped_l[0] in _CSV_FORMULA_PREFIXES):
+    if text[0] in _CSV_CONTROL_PREFIXES or text[0] in _CSV_FORMULA_CHARS:
+        return "'" + text
+    stripped = _strip_leading_ignorable(text)
+    if stripped and stripped[0] in _CSV_FORMULA_CHARS:
         return "'" + text
     return text
 
@@ -802,10 +831,11 @@ def export_history_csv(ledger: dict[str, Any], *, brand: str | None = None) -> s
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
     for e in entries:
+        safe_sources = "|".join(str(csv_safe_cell(src)) for src in e["sources"])
         row: dict[str, Any] = {
             "date": csv_safe_cell(e["date"]),
             "brand": csv_safe_cell(e["brand"]),
-            "sources": csv_safe_cell(";".join(e["sources"])),
+            "sources": csv_safe_cell(safe_sources),
         }
         for mk in METRIC_KEYS:
             row[mk] = csv_safe_cell(e["metrics"].get(mk))

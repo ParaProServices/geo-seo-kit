@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import heapq
 from html import escape as html_escape
 from html.parser import HTMLParser
 import json
 import math
+from operator import itemgetter
 from pathlib import Path
 import re
 from typing import Any
@@ -21,6 +23,13 @@ MAX_HTML_NESTING = 200
 MAX_PCA_LEXICAL_DIMS = 256
 MAX_UNCLOSED_OPENERS = 64
 MAX_ATTR_QUOTE_LEN = 16_384
+MAX_REPORTED_PAIRS = 200
+_EXACT_PAIRWISE_LIMIT = 150
+_INDEX_TOP_K_TERMS = 48
+_MAX_POSTING_LEN = 64
+_MAX_CANDIDATES_PER_DOC = 24
+_MAX_CANDIDATE_PAIRS = 4_000
+_DENSE_INDEX_TOP_DIMS = 20
 
 DEFAULT_CANNIBAL_THRESHOLD = 0.85
 DEFAULT_LINK_GAP_THRESHOLD = 0.65
@@ -124,19 +133,52 @@ def _normalize_url(raw: str, base_url: str = "") -> str:
     return text.split("#", 1)[0]
 
 
-def prescreen_html_markup(html: str) -> None:
-    """Strict O(N) linear Fable-M3 prescreen rejecting pathological unclosed HTML markup before HTMLParser.feed()."""
+def _has_excessive_unclosed(html: str, opener: str, closer: str, limit: int = MAX_UNCLOSED_OPENERS) -> bool:
+    """Short-circuiting O(N) scan with O(1) memory for excessive unclosed HTML openers."""
+    unclosed = 0
+    step = len(opener)
+    pos = html.find(opener)
+    n = len(html)
+    while pos != -1:
+        nxt = html.find(opener, pos + step)
+        end = n if nxt == -1 else nxt
+        if html.find(closer, pos + step, end) == -1:
+            unclosed += 1
+            if unclosed > limit:
+                return True
+        pos = nxt
+    return False
+
+
+def _has_excessive_unclosed_cdata(html: str, limit: int = MAX_UNCLOSED_OPENERS) -> bool:
+    unclosed = 0
+    prev_end: int | None = None
+    n = len(html)
+    for match in _CDATA_OPEN_RE.finditer(html):
+        if prev_end is not None:
+            if html.find("]]>", prev_end, match.start()) == -1:
+                unclosed += 1
+                if unclosed > limit:
+                    return True
+        prev_end = match.end()
+    if prev_end is not None and html.find("]]>", prev_end, n) == -1:
+        unclosed += 1
+    return unclosed > limit
+
+
+def prescreen_html_markup(html: str, *, max_chars: int = MAX_PAGE_CHARS) -> None:
+    """Strict O(N) linear prescreen rejecting pathological unclosed HTML markup before HTMLParser.feed()."""
     require(isinstance(html, str), "HTML content must be a string")
-    require(len(html) <= MAX_PAGE_CHARS, f"HTML content exceeds {MAX_PAGE_CHARS} character limit")
+    require(len(html) <= max_chars, f"HTML content exceeds {max_chars} character limit")
     require("\x00" not in html, "HTML content contains NUL bytes")
 
-    if sum(1 for seg in html.split("<")[1:] if ">" not in seg) > MAX_UNCLOSED_OPENERS:
+    if _has_excessive_unclosed(html, "<", ">"):
         raise ValueError("Malformed HTML: excessive unclosed '<' markup tokens")
-    if sum(1 for seg in html.split("<!--")[1:] if "-->" not in seg) > MAX_UNCLOSED_OPENERS:
+    if _has_excessive_unclosed(html, "<!--", "-->"):
         raise ValueError("Malformed HTML: excessive unclosed HTML comments")
-    if sum(1 for seg in _CDATA_OPEN_RE.split(html)[1:] if "]]>" not in seg) > MAX_UNCLOSED_OPENERS:
+    if _has_excessive_unclosed_cdata(html):
         raise ValueError("Malformed HTML: excessive unclosed CDATA sections")
-    if sum(1 for seg in html.split("<![")[1:] if "]>" not in seg) > MAX_UNCLOSED_OPENERS:
+    if _has_excessive_unclosed(html, "<![", "]>"):
         raise ValueError("Malformed HTML: excessive unclosed marked sections")
 
 
@@ -568,6 +610,34 @@ def _symmetric_bm25_similarity(corpus: dict[str, Any], i: int, j: int) -> float:
     return max(0.0, min(1.0, 0.5 * (s_ij + s_ji)))
 
 
+def _lexical_pair_similarity(corpus: dict[str, Any], i: int, j: int) -> tuple[float, float, float]:
+    """Compute (tfidf_cosine, symmetric_bm25_similarity, blended_lexical_sim) using C-level sumprod over shared terms."""
+    v1 = corpus["tfidf_vecs"][i]
+    v2 = corpus["tfidf_vecs"][j]
+    if not v1 or not v2:
+        return 0.0, 0.0, 0.0
+    common = v1.keys() & v2.keys()
+    if not common:
+        return 0.0, 0.0, 0.0
+
+    dot = math.sumprod(map(v1.__getitem__, common), map(v2.__getitem__, common))
+    tfidf_cos = max(0.0, min(1.0, dot))
+
+    self_i = corpus["bm25_self"][i]
+    self_j = corpus["bm25_self"][j]
+    if self_i > 0.0 and self_j > 0.0:
+        q_i = corpus["bm25_q_vecs"][i]
+        d_i = corpus["bm25_doc_vecs"][i]
+        q_j = corpus["bm25_q_vecs"][j]
+        d_j = corpus["bm25_doc_vecs"][j]
+        raw_ij = math.sumprod(map(q_i.__getitem__, common), map(d_j.__getitem__, common))
+        raw_ji = math.sumprod(map(q_j.__getitem__, common), map(d_i.__getitem__, common))
+        bm25_sim = max(0.0, min(1.0, 0.5 * (raw_ij / self_i + raw_ji / self_j)))
+    else:
+        bm25_sim = 0.0
+    return tfidf_cos, bm25_sim, 0.5 * tfidf_cos + 0.5 * bm25_sim
+
+
 def _dense_cosine(u: list[float], v: list[float]) -> float:
     return max(-1.0, min(1.0, math.sumprod(u, v)))
 
@@ -694,8 +764,8 @@ def _parse_external_fanout(fanout_data: Any) -> tuple[list[str], dict[str, list[
 def _power_iteration_pc(
     x_centered: list[list[float]],
     exclude_v: list[float] | None = None,
-    max_iters: int = 50,
-    tol: float = 1e-9,
+    max_iters: int = 40,
+    tol: float = 1e-7,
 ) -> tuple[list[float], list[float], float]:
     """Deterministic power iteration on X^T X via implicit X_c @ (X_c^T @ v) products."""
     n = len(x_centered)
@@ -707,44 +777,45 @@ def _power_iteration_pc(
 
     # Deterministic initialization: centered row with largest L2 norm (orthogonalized against exclude_v)
     best_row: list[float] | None = None
-    best_norm = -1.0
+    best_norm_sq = -1.0
     for row in x_centered:
-        cand = list(row)
         if exclude_v is not None:
-            proj = sum(a * b for a, b in zip(cand, exclude_v))
-            cand = [a - proj * b for a, b in zip(cand, exclude_v)]
-        rnorm = math.sqrt(sum(a * a for a in cand))
-        if rnorm > best_norm:
-            best_norm = rnorm
-            best_row = cand
+            proj = math.sumprod(row, exclude_v)
+            rnorm_sq = math.sumprod(row, row) - proj * proj
+            if rnorm_sq > best_norm_sq:
+                best_norm_sq = rnorm_sq
+                best_row = [a - proj * b for a, b in zip(row, exclude_v)]
+        else:
+            rnorm_sq = math.sumprod(row, row)
+            if rnorm_sq > best_norm_sq:
+                best_norm_sq = rnorm_sq
+                best_row = list(row)
 
+    best_norm = math.sqrt(max(0.0, best_norm_sq))
     if best_row is None or best_norm <= 1e-12:
         return [0.0] * d, [0.0] * n, 0.0
 
     v = [a / best_norm for a in best_row]
+    x_cols = list(zip(*x_centered))
     u = [math.sumprod(row, v) for row in x_centered]
     prev_var = -1.0
+    iters = min(max_iters, 20) if n > 500 else max_iters
+    conv_tol = max(tol, 1e-6) if n > 500 else tol
 
-    for _ in range(max_iters):
+    for _ in range(iters):
         # w = X_c^T @ u
-        w = [0.0] * d
-        for i in range(n):
-            ui = u[i]
-            if ui != 0.0:
-                row = x_centered[i]
-                for j in range(d):
-                    w[j] += row[j] * ui
+        w = [math.sumprod(col, u) for col in x_cols]
         if exclude_v is not None:
             proj = math.sumprod(w, exclude_v)
-            for j in range(d):
-                w[j] -= proj * exclude_v[j]
+            w = [wj - proj * evj for wj, evj in zip(w, exclude_v)]
         wnorm = math.sqrt(math.sumprod(w, w))
         if wnorm <= 1e-12:
             return [0.0] * d, [0.0] * n, 0.0
-        v = [val / wnorm for val in w]
+        inv_wnorm = 1.0 / wnorm
+        v = [val * inv_wnorm for val in w]
         u = [math.sumprod(row, v) for row in x_centered]
         var = math.sumprod(u, u)
-        if prev_var >= 0.0 and abs(var - prev_var) <= tol * max(1.0, var):
+        if prev_var >= 0.0 and abs(var - prev_var) <= conv_tol * max(1.0, var):
             break
         prev_var = var
 
@@ -771,9 +842,9 @@ def compute_pca_2d(matrix: list[list[float]]) -> dict[str, Any]:
             "variance_explained_pct": 0.0,
         }
 
-    means = [sum(matrix[i][j] for i in range(n)) / n for j in range(d)]
-    x_centered = [[matrix[i][j] - means[j] for j in range(d)] for i in range(n)]
-    total_var = sum(val * val for row in x_centered for val in row)
+    means = [sum(col) / n for col in zip(*matrix)]
+    x_centered = [[a - m for a, m in zip(row, means)] for row in matrix]
+    total_var = sum(math.sumprod(row, row) for row in x_centered)
     if total_var <= 1e-12:
         return {
             "coords": [(0.0, 0.0) for _ in range(n)],
@@ -930,16 +1001,287 @@ def _build_pca_feature_matrix(
                 mat.append(row)
             return mat, "+".join(covering_models)
 
-    # Compact TF-IDF matrix (top MAX_PCA_LEXICAL_DIMS terms by total squared weight)
-    term_energy: Counter[str] = Counter()
+    # Compact TF-IDF matrix (top lexical terms by total squared weight)
+    pca_dims = MAX_PCA_LEXICAL_DIMS if n <= 500 else 64
+    term_energy: dict[str, float] = {}
+    te_get = term_energy.get
     for vec in tfidf_vecs:
         for term, w in vec.items():
-            term_energy[term] += w * w
-    top_terms = [t for t, _ in sorted(term_energy.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_PCA_LEXICAL_DIMS]]
+            term_energy[term] = te_get(term, 0.0) + w * w
+    top_terms = [
+        t
+        for t, _ in heapq.nlargest(pca_dims, term_energy.items(), key=lambda kv: (kv[1], kv[0]))
+    ]
     if not top_terms:
         return [[0.0] for _ in range(n)], "bm25_tfidf"
     mat = [[vec.get(term, 0.0) for term in top_terms] for vec in tfidf_vecs]
     return mat, "bm25_tfidf"
+
+
+def _generate_candidate_pairs(
+    n: int,
+    norm_urls: list[str],
+    corpus: dict[str, Any],
+    vector_models: dict[str, dict[str, list[float]]],
+    model_names: list[str],
+    pair_min_th: float,
+) -> list[tuple[int, int]]:
+    """Pre-filter candidate pairs via top-K TF-IDF / signed-dense inverted indices so large sites run in O(N)."""
+    candidate_set: set[tuple[int, int]] = set()
+    tfidf_vecs = corpus["tfidf_vecs"]
+    prefilter_th = 0.0 if pair_min_th <= 0.0 else max(0.05, 0.35 * pair_min_th)
+
+    # 1. Lexical inverted index over unit-normalized top-K TF-IDF terms per document
+    top_terms_per_doc: list[list[tuple[str, float]]] = []
+    postings: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    sig_buckets: dict[tuple[str, ...], list[int]] = defaultdict(list)
+    max_cands = 12 if n > 500 else _MAX_CANDIDATES_PER_DOC
+
+    for i, vec in enumerate(tfidf_vecs):
+        if not vec:
+            top_terms_per_doc.append([])
+            continue
+        if len(vec) <= _INDEX_TOP_K_TERMS:
+            raw_top = sorted(vec.items(), key=lambda kv: (-kv[1], kv[0]))
+        else:
+            raw_top = heapq.nlargest(_INDEX_TOP_K_TERMS, vec.items(), key=lambda kv: (kv[1], kv[0]))
+        norm_sq = sum(w * w for _, w in raw_top)
+        inv_norm = (1.0 / math.sqrt(norm_sq)) if norm_sq > 0.0 else 1.0
+        top_k = [(t, w * inv_norm) for t, w in raw_top]
+        top_terms_per_doc.append(top_k)
+        sig_buckets[tuple(t for t, _ in top_k[:8])].append(i)
+        for term, w in top_k:
+            postings[term].append((w, i))
+
+    # Connect near-identical signature buckets in O(N) so duplicate floods never blow up or get missed
+    large_bucket_members: set[int] = set()
+    for bucket in sig_buckets.values():
+        blen = len(bucket)
+        if blen < 2:
+            continue
+        if blen > 20:
+            large_bucket_members.update(bucket[1:])
+            # Ring connects every page in the duplicate flood in exactly blen edges
+            for pos, i in enumerate(bucket):
+                j = bucket[(pos + 1) % blen]
+                candidate_set.add((i, j) if i < j else (j, i))
+        else:
+            neighbors = min(blen - 1, 6)
+            for pos, i in enumerate(bucket):
+                for step in range(1, neighbors + 1):
+                    j = bucket[(pos + step) % blen]
+                    candidate_set.add((i, j) if i < j else (j, i))
+
+    # Cap ultra-common postings to the top-weighted documents per term
+    capped_postings: dict[str, list[tuple[float, int]]] = {}
+    for term, plist in postings.items():
+        if len(plist) < 2:
+            continue
+        if len(plist) > _MAX_POSTING_LEN:
+            plist = heapq.nlargest(_MAX_POSTING_LEN, plist, key=itemgetter(0))
+        capped_postings[term] = plist
+
+    scored_candidates: dict[tuple[int, int], float] = {}
+    capped_get = capped_postings.get
+    for i, top_k in enumerate(top_terms_per_doc):
+        if not top_k or i in large_bucket_members:
+            continue
+        acc: dict[int, float] = {}
+        acc_get = acc.get
+        for term, wi in top_k:
+            plist = capped_get(term)
+            if plist is None:
+                continue
+            for wj, j in plist:
+                if j != i:
+                    acc[j] = acc_get(j, 0.0) + wi * wj
+        if not acc:
+            continue
+        if prefilter_th > 0.0:
+            filtered = [(score, j) for j, score in acc.items() if score >= prefilter_th]
+        else:
+            filtered = [(score, j) for j, score in acc.items()]
+        if len(filtered) > max_cands:
+            filtered = heapq.nlargest(max_cands, filtered, key=itemgetter(0))
+        for score, j in filtered:
+            pair = (i, j) if i < j else (j, i)
+            if pair not in candidate_set:
+                prev = scored_candidates.get(pair)
+                if prev is None or score > prev:
+                    scored_candidates[pair] = score
+
+    budget = max(0, _MAX_CANDIDATE_PAIRS - len(candidate_set))
+    if len(scored_candidates) > budget:
+        for pair, _score in heapq.nlargest(budget, scored_candidates.items(), key=itemgetter(1)):
+            candidate_set.add(pair)
+    else:
+        candidate_set.update(scored_candidates.keys())
+
+    # 2. Dense vector inverted index over top signed coordinates (when dense embeddings supplied)
+    for mname in model_names:
+        mmap = vector_models[mname]
+        dense_top: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+        dense_postings: dict[tuple[int, int], list[tuple[float, int]]] = defaultdict(list)
+        for i, u in enumerate(norm_urls):
+            vec = mmap.get(u)
+            if vec is None:
+                continue
+            dim = len(vec)
+            if dim <= _DENSE_INDEX_TOP_DIMS:
+                top_dims = [(d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0]
+            else:
+                top_dims = heapq.nlargest(
+                    _DENSE_INDEX_TOP_DIMS,
+                    ((d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0),
+                    key=lambda kv: abs(kv[1]),
+                )
+            dense_top[i] = top_dims
+            for d_idx, val in top_dims:
+                sign = 1 if val > 0.0 else -1
+                dense_postings[(d_idx, sign)].append((abs(val), i))
+
+        capped_dense: dict[tuple[int, int], list[tuple[float, int]]] = {}
+        for key, plist in dense_postings.items():
+            if len(plist) < 2:
+                continue
+            if len(plist) > _MAX_POSTING_LEN:
+                plist = heapq.nlargest(_MAX_POSTING_LEN, plist, key=itemgetter(0))
+            capped_dense[key] = plist
+
+        for i, top_dims in enumerate(dense_top):
+            if not top_dims:
+                continue
+            acc_d: dict[int, float] = {}
+            for d_idx, val in top_dims:
+                sign = 1 if val > 0.0 else -1
+                plist = capped_dense.get((d_idx, sign))
+                if plist is None:
+                    continue
+                abs_vi = abs(val)
+                for abs_vj, j in plist:
+                    if j != i:
+                        acc_d[j] = acc_d.get(j, 0.0) + abs_vi * abs_vj
+            if not acc_d:
+                continue
+            top_cands = (
+                heapq.nlargest(_MAX_CANDIDATES_PER_DOC, acc_d.items(), key=itemgetter(1))
+                if len(acc_d) > _MAX_CANDIDATES_PER_DOC
+                else list(acc_d.items())
+            )
+            for j, _score in top_cands:
+                candidate_set.add((i, j) if i < j else (j, i))
+
+    return sorted(candidate_set)
+
+
+def _compute_group_row_sums_fast(
+    members: list[int],
+    norm_urls: list[str],
+    corpus: dict[str, Any],
+    vector_models: dict[str, dict[str, list[float]]],
+    model_names: list[str],
+) -> tuple[float, dict[int, float]]:
+    """Compute group kernel row sums and total in O(|G| * avg_terms) without an N x N matrix."""
+    m_count = len(members)
+    if m_count == 0:
+        return 0.0, {}
+    if m_count == 1:
+        return 1.0, {members[0]: 1.0}
+
+    # Dense fast path when at least one embedding model covers every member in this group
+    covering_models = [
+        m for m in model_names if all(norm_urls[idx] in vector_models[m] for idx in members)
+    ]
+    if covering_models:
+        k = float(len(covering_models))
+        model_sums: dict[str, list[float]] = {}
+        for m in covering_models:
+            mmap = vector_models[m]
+            dim = len(mmap[norm_urls[members[0]]])
+            acc = [0.0] * dim
+            for idx in members:
+                v = mmap[norm_urls[idx]]
+                for d_i in range(dim):
+                    acc[d_i] += v[d_i]
+            model_sums[m] = acc
+        row_sums: dict[int, float] = {}
+        total_sum = 0.0
+        for idx in members:
+            u = norm_urls[idx]
+            dot_sum = 0.0
+            self_sum = 0.0
+            for m in covering_models:
+                v = vector_models[m][u]
+                dot_sum += math.sumprod(v, model_sums[m])
+                self_sum += math.sumprod(v, v)
+            rs = (dot_sum - self_sum) / k + 1.0
+            row_sums[idx] = rs
+            total_sum += rs
+        return total_sum, row_sums
+
+    # Lexical (0.5 * tfidf_cos + 0.5 * symmetric_bm25) linear-time group sum
+    tfidf_vecs = corpus["tfidf_vecs"]
+    q_vecs = corpus["bm25_q_vecs"]
+    d_vecs = corpus["bm25_doc_vecs"]
+    bm25_self = corpus["bm25_self"]
+
+    s_u: dict[str, float] = {}
+    s_d: dict[str, float] = {}
+    s_qh: dict[str, float] = {}
+    su_get = s_u.get
+    sd_get = s_d.get
+    sqh_get = s_qh.get
+
+    for idx in members:
+        u_vec = tfidf_vecs[idx]
+        if not u_vec:
+            continue
+        si = bm25_self[idx]
+        if si > 0.0:
+            inv_si = 1.0 / si
+            q_vec = q_vecs[idx]
+            d_vec = d_vecs[idx]
+            for t, w in u_vec.items():
+                s_u[t] = su_get(t, 0.0) + w
+                s_qh[t] = sqh_get(t, 0.0) + q_vec[t] * inv_si
+                s_d[t] = sd_get(t, 0.0) + d_vec[t]
+        else:
+            for t, w in u_vec.items():
+                s_u[t] = su_get(t, 0.0) + w
+
+    su_getitem = s_u.__getitem__
+    sd_getitem = s_d.__getitem__
+    sqh_getitem = s_qh.__getitem__
+
+    row_sums = {}
+    total_sum = 0.0
+    max_rs = float(m_count)
+    for idx in members:
+        u_vec = tfidf_vecs[idx]
+        if not u_vec:
+            row_sums[idx] = 1.0
+            total_sum += 1.0
+            continue
+        dot_u = math.sumprod(u_vec.values(), map(su_getitem, u_vec))
+        si = bm25_self[idx]
+        if si > 0.0:
+            q_vec = q_vecs[idx]
+            d_vec = d_vecs[idx]
+            dot_qd = math.sumprod(q_vec.values(), map(sd_getitem, q_vec)) / si
+            dot_dq = math.sumprod(d_vec.values(), map(sqh_getitem, d_vec))
+            self_val = 1.0
+        else:
+            dot_qd = 0.0
+            dot_dq = 0.0
+            self_val = 0.5
+        rs = (0.5 * dot_u + 0.25 * dot_qd + 0.25 * dot_dq) - self_val + 1.0
+        if rs < 1.0:
+            rs = 1.0
+        elif rs > max_rs:
+            rs = max_rs
+        row_sums[idx] = rs
+        total_sum += rs
+    return total_sum, row_sums
 
 
 def run_semantic_audit(
@@ -1063,116 +1405,139 @@ def run_semantic_audit(
     corpus = _build_tfidf_and_bm25_corpus([p["tokens"] for p in norm_pages])
     model_names = sorted(vector_models.keys())
 
-    # 2. Pairwise similarity matrix + diagnostics 1 & 2 (cannibalization & internal-link gaps)
-    sim_matrix: list[list[float]] = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        sim_matrix[i][i] = 1.0
+    # 2. Pairwise similarity + diagnostics 1 & 2 (cannibalization & internal-link gaps)
+    use_exact_matrix = n <= _EXACT_PAIRWISE_LIMIT
+    sim_matrix: list[list[float]] | None = None
+    if use_exact_matrix:
+        sim_matrix = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            sim_matrix[i][i] = 1.0
+        pair_iter = ((i, j) for i in range(n) for j in range(i + 1, n))
+    else:
+        pair_iter = iter(
+            _generate_candidate_pairs(
+                n,
+                norm_urls,
+                corpus,
+                vector_models,
+                model_names,
+                min(cannibal_th, link_gap_th),
+            )
+        )
 
-    cannibalization_pairs: list[dict[str, Any]] = []
-    broken_cluster_link_gaps: list[dict[str, Any]] = []
+    all_cannibalization_pairs: list[dict[str, Any]] = []
+    all_broken_cluster_link_gaps: list[dict[str, Any]] = []
     dense_pairs_scored = 0
+    if not use_exact_matrix and vector_models:
+        if any(sum(1 for u in norm_urls if u in vector_models[m]) >= 2 for m in model_names):
+            dense_pairs_scored = 1
 
-    for i in range(n):
+    for i, j in pair_iter:
         pi = norm_pages[i]
         ui = pi["url"]
-        for j in range(i + 1, n):
-            pj = norm_pages[j]
-            uj = pj["url"]
+        pj = norm_pages[j]
+        uj = pj["url"]
 
-            tfidf_cos = _sparse_cosine(corpus["tfidf_vecs"][i], corpus["tfidf_vecs"][j])
-            bm25_sim = _symmetric_bm25_similarity(corpus, i, j)
-            lexical_sim = 0.5 * tfidf_cos + 0.5 * bm25_sim
+        tfidf_cos, bm25_sim, lexical_sim = _lexical_pair_similarity(corpus, i, j)
 
-            model_scores: dict[str, float] = {}
-            for mname in model_names:
-                mmap = vector_models[mname]
-                if ui in mmap and uj in mmap:
-                    model_scores[mname] = _dense_cosine(mmap[ui], mmap[uj])
+        model_scores: dict[str, float] = {}
+        for mname in model_names:
+            mmap = vector_models[mname]
+            if ui in mmap and uj in mmap:
+                model_scores[mname] = _dense_cosine(mmap[ui], mmap[uj])
 
-            if model_scores:
-                dense_pairs_scored += 1
-                sim = sum(model_scores.values()) / len(model_scores)
-                pair_backend = "dense_vectors"
-            else:
-                sim = lexical_sim
-                pair_backend = "bm25_tfidf"
+        if model_scores:
+            dense_pairs_scored += 1
+            sim = sum(model_scores.values()) / len(model_scores)
+            pair_backend = "dense_vectors"
+        else:
+            sim = lexical_sim
+            pair_backend = "bm25_tfidf"
 
+        if sim_matrix is not None:
             sim_matrix[i][j] = sim
             sim_matrix[j][i] = sim
 
-            same_category = pi["category"].casefold() == pj["category"].casefold()
-            rounded_model_scores = {m: round(s, 4) for m, s in model_scores.items()}
+        same_category = pi["category"].casefold() == pj["category"].casefold()
+        rounded_model_scores = {m: round(s, 4) for m, s in model_scores.items()}
 
-            triggers_cannibal = (
-                any(s >= cannibal_th for s in model_scores.values())
-                if model_scores
-                else (sim >= cannibal_th)
+        triggers_cannibal = (
+            any(s >= cannibal_th for s in model_scores.values())
+            if model_scores
+            else (sim >= cannibal_th)
+        )
+        if triggers_cannibal:
+            both_agree: bool | None = (
+                all(s >= cannibal_th for s in model_scores.values())
+                if len(model_scores) >= 2
+                else None
             )
-            if triggers_cannibal:
-                both_agree: bool | None = (
-                    all(s >= cannibal_th for s in model_scores.values())
+            models_disagree = (not both_agree) if both_agree is not None else False
+            same_target = (
+                bool(pi["target_query"])
+                and pi["target_query"].casefold() == pj["target_query"].casefold()
+            )
+            same_title = bool(pi["title"]) and pi["title"].casefold() == pj["title"].casefold()
+            merge_cutoff = min(0.95, cannibal_th + 0.07)
+            recommendation = (
+                "MERGE"
+                if (sim >= merge_cutoff or same_target or same_title)
+                else "DIFFERENTIATE"
+            )
+            all_cannibalization_pairs.append(
+                {
+                    "url_a": ui,
+                    "url_b": uj,
+                    "title_a": pi["title"],
+                    "title_b": pj["title"],
+                    "similarity": round(sim, 4),
+                    "lexical_similarity": round(lexical_sim, 4),
+                    "tfidf_cosine": round(tfidf_cos, 4),
+                    "bm25_similarity": round(bm25_sim, 4),
+                    "backend": pair_backend,
+                    "model_scores": rounded_model_scores,
+                    "both_models_agree": both_agree,
+                    "models_disagree": models_disagree,
+                    "same_category": same_category,
+                    "recommendation": recommendation,
+                }
+            )
+
+        triggers_link_gap = sim >= link_gap_th
+        if triggers_link_gap:
+            has_direct_link = (uj in link_graph.get(ui, ())) or (ui in link_graph.get(uj, ()))
+            if not has_direct_link:
+                both_agree_gap: bool | None = (
+                    all(s >= link_gap_th for s in model_scores.values())
                     if len(model_scores) >= 2
                     else None
                 )
-                models_disagree = (not both_agree) if both_agree is not None else False
-                same_target = (
-                    bool(pi["target_query"])
-                    and pi["target_query"].casefold() == pj["target_query"].casefold()
-                )
-                same_title = bool(pi["title"]) and pi["title"].casefold() == pj["title"].casefold()
-                merge_cutoff = min(0.95, cannibal_th + 0.07)
-                recommendation = (
-                    "MERGE"
-                    if (sim >= merge_cutoff or same_target or same_title)
-                    else "DIFFERENTIATE"
-                )
-                cannibalization_pairs.append(
+                models_disagree_gap = (not both_agree_gap) if both_agree_gap is not None else False
+                all_broken_cluster_link_gaps.append(
                     {
                         "url_a": ui,
                         "url_b": uj,
                         "title_a": pi["title"],
                         "title_b": pj["title"],
                         "similarity": round(sim, 4),
-                        "lexical_similarity": round(lexical_sim, 4),
-                        "tfidf_cosine": round(tfidf_cos, 4),
-                        "bm25_similarity": round(bm25_sim, 4),
                         "backend": pair_backend,
                         "model_scores": rounded_model_scores,
-                        "both_models_agree": both_agree,
-                        "models_disagree": models_disagree,
+                        "both_models_agree": both_agree_gap,
+                        "models_disagree": models_disagree_gap,
                         "same_category": same_category,
-                        "recommendation": recommendation,
+                        "recommendation": "ADD_INTERNAL_LINK",
                     }
                 )
 
-            triggers_link_gap = sim >= link_gap_th
-            if triggers_link_gap:
-                has_direct_link = (uj in link_graph.get(ui, ())) or (ui in link_graph.get(uj, ()))
-                if not has_direct_link:
-                    both_agree_gap: bool | None = (
-                        all(s >= link_gap_th for s in model_scores.values())
-                        if len(model_scores) >= 2
-                        else None
-                    )
-                    models_disagree_gap = (not both_agree_gap) if both_agree_gap is not None else False
-                    broken_cluster_link_gaps.append(
-                        {
-                            "url_a": ui,
-                            "url_b": uj,
-                            "title_a": pi["title"],
-                            "title_b": pj["title"],
-                            "similarity": round(sim, 4),
-                            "backend": pair_backend,
-                            "model_scores": rounded_model_scores,
-                            "both_models_agree": both_agree_gap,
-                            "models_disagree": models_disagree_gap,
-                            "same_category": same_category,
-                            "recommendation": "ADD_INTERNAL_LINK",
-                        }
-                    )
+    all_cannibalization_pairs.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
+    all_broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
+    cannibalization_pairs_total = len(all_cannibalization_pairs)
+    cannibalization_pairs_truncated = cannibalization_pairs_total > MAX_REPORTED_PAIRS
+    cannibalization_pairs = all_cannibalization_pairs[:MAX_REPORTED_PAIRS]
 
-    cannibalization_pairs.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
-    broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
+    broken_cluster_link_gaps_total = len(all_broken_cluster_link_gaps)
+    broken_cluster_link_gaps_truncated = broken_cluster_link_gaps_total > MAX_REPORTED_PAIRS
+    broken_cluster_link_gaps = all_broken_cluster_link_gaps[:MAX_REPORTED_PAIRS]
 
     scoring_backend = "dense_vectors" if (vector_models and dense_pairs_scored > 0) else "bm25_tfidf"
     outlier_th = (
@@ -1182,37 +1547,42 @@ def run_semantic_audit(
     )
     stat_outlier_cap = 0.45 if scoring_backend == "dense_vectors" else 0.25
 
-    # 3. Diagnostic 3: Outlier / Siloed Pages (O(|G|^2) precomputed leave-one-out centroid cosine)
+    # 3. Diagnostic 3: Outlier / Siloed Pages (exact leave-one-out centroid cosine)
     cat_indices: dict[str, list[int]] = defaultdict(list)
     for idx, p in enumerate(norm_pages):
         cat_indices[p["category"].casefold()].append(idx)
 
-    site_avgs: list[float] = []
-    for i in range(n):
-        if n > 1:
-            avg_site = sum(sim_matrix[i][j] for j in range(n) if j != i) / (n - 1)
-        else:
-            avg_site = 1.0
-        site_avgs.append(avg_site)
-
-    # Precompute group kernel totals and row sums in O(|G|^2) for O(1) leave-one-out centroid cosine
+    # Precompute group kernel totals and row sums (exact matrix for small N, O(|G|*terms) for large N)
     group_cache: dict[str, tuple[float, dict[int, float]]] = {}
 
     def _get_group_sums(group_key: str, members: list[int]) -> tuple[float, dict[int, float]]:
         cached = group_cache.get(group_key)
         if cached is not None:
             return cached
-        row_sums: dict[int, float] = {}
-        total_sum = 0.0
-        for a in members:
-            row_a = sim_matrix[a]
-            rs = sum(row_a[b] for b in members)
-            row_sums[a] = rs
-            total_sum += rs
-        group_cache[group_key] = (total_sum, row_sums)
-        return total_sum, row_sums
+        if sim_matrix is not None:
+            row_sums: dict[int, float] = {}
+            total_sum = 0.0
+            for a in members:
+                row_a = sim_matrix[a]
+                rs = sum(row_a[b] for b in members)
+                row_sums[a] = rs
+                total_sum += rs
+            res = (total_sum, row_sums)
+        else:
+            res = _compute_group_row_sums_fast(members, norm_urls, corpus, vector_models, model_names)
+        group_cache[group_key] = res
+        return res
 
     site_members = list(range(n))
+    _site_total_sum, site_row_sums = _get_group_sums("site", site_members)
+    site_avgs: list[float] = []
+    for i in range(n):
+        if n > 1:
+            avg_site = (site_row_sums[i] - 1.0) / (n - 1)
+        else:
+            avg_site = 1.0
+        site_avgs.append(avg_site)
+
     page_group_keys: list[tuple[str, str, list[int]]] = []
     centroid_sims_raw: list[float] = []
     avg_cats: list[float | None] = []
@@ -1220,8 +1590,11 @@ def run_semantic_audit(
     for i, p in enumerate(norm_pages):
         cat_key = p["category"].casefold()
         cat_members = cat_indices[cat_key]
-        peers = [j for j in cat_members if j != i]
-        avg_cat = round(sum(sim_matrix[i][j] for j in peers) / len(peers), 4) if peers else None
+        if len(cat_members) > 1:
+            _cat_total, cat_row_sums = _get_group_sums(f"cat:{cat_key}", cat_members)
+            avg_cat: float | None = round((cat_row_sums[i] - 1.0) / (len(cat_members) - 1), 4)
+        else:
+            avg_cat = None
         avg_cats.append(avg_cat)
         if len(cat_members) >= 3:
             g_key = f"cat:{cat_key}"
@@ -1236,7 +1609,7 @@ def run_semantic_audit(
         if len(g_members) >= 2:
             total_sum, row_sums = _get_group_sums(g_key, g_members)
             r_i = row_sums[i]
-            s_ii = sim_matrix[i][i]
+            s_ii = 1.0
             num = r_i - s_ii
             denom_sq = total_sum - 2.0 * r_i + s_ii
             csim = (num / math.sqrt(denom_sq)) if denom_sq > 1e-12 else 0.0
@@ -1326,14 +1699,14 @@ def run_semantic_audit(
     # 5. Per-page actionable disposition (require model consensus for automatic MERGE_CANDIDATE)
     cannibal_urls: set[str] = set()
     consensus_cannibalization_count = 0
-    for pair in cannibalization_pairs:
+    for pair in all_cannibalization_pairs:
         if pair.get("both_models_agree") is not False:
             consensus_cannibalization_count += 1
             cannibal_urls.add(pair["url_a"])
             cannibal_urls.add(pair["url_b"])
 
     link_gap_urls: set[str] = set()
-    for gap in broken_cluster_link_gaps:
+    for gap in all_broken_cluster_link_gaps:
         link_gap_urls.add(gap["url_a"])
         link_gap_urls.add(gap["url_b"])
 
@@ -1428,8 +1801,8 @@ def run_semantic_audit(
         },
         "summary": {
             "total_pages": n,
-            "cannibalization_pair_count": len(cannibalization_pairs),
-            "broken_cluster_link_gap_count": len(broken_cluster_link_gaps),
+            "cannibalization_pair_count": cannibalization_pairs_total,
+            "broken_cluster_link_gap_count": broken_cluster_link_gaps_total,
             "semantic_outlier_count": len(semantic_outliers),
             "anaphora_warning_count": len(anaphora_warnings),
             "fanout_queries_evaluated": total_fanout_queries,
@@ -1445,7 +1818,11 @@ def run_semantic_audit(
             "coordinates": pca_coordinates,
         },
         "cannibalization_pairs": cannibalization_pairs,
+        "cannibalization_pairs_total": cannibalization_pairs_total,
+        "cannibalization_pairs_truncated": cannibalization_pairs_truncated,
         "broken_cluster_link_gaps": broken_cluster_link_gaps,
+        "broken_cluster_link_gaps_total": broken_cluster_link_gaps_total,
+        "broken_cluster_link_gaps_truncated": broken_cluster_link_gaps_truncated,
         "semantic_outliers": semantic_outliers,
         "fanout_coverage": fanout_coverage,
         "anaphora_warnings": anaphora_warnings,
@@ -1787,6 +2164,16 @@ def configure(parser) -> None:
 
 
 def run(args) -> int:
+    inputs = [p for p in (args.pages, args.vectors, args.fanout, args.links) if p is not None]
+    raw_out_paths = [p for p in (args.json_out, args.md_out, args.html_out) if p is not None]
+    if raw_out_paths:
+        distinct(*raw_out_paths)
+        in_resolved = {p.resolve() for p in inputs}
+        require(
+            all(p.resolve() not in in_resolved for p in raw_out_paths),
+            "Choose distinct input and output paths",
+        )
+
     raw_pages = read_json(args.pages)
     if isinstance(raw_pages, dict) and isinstance(raw_pages.get("pages"), list):
         pages = raw_pages["pages"]
@@ -1806,7 +2193,6 @@ def run(args) -> int:
         fanout_threshold=args.fanout_threshold,
     )
 
-    inputs = [p for p in (args.pages, args.vectors, args.fanout, args.links) if p is not None]
     out_files: dict[Path, str] = {}
     if args.json_out:
         out_files[args.json_out] = pretty(report)
@@ -1816,13 +2202,6 @@ def run(args) -> int:
         out_files[args.html_out] = render_semantic_audit_html(report)
 
     if out_files:
-        out_paths = list(out_files.keys())
-        distinct(*out_paths)
-        in_resolved = {p.resolve() for p in inputs}
-        require(
-            all(p.resolve() not in in_resolved for p in out_paths),
-            "Choose distinct input and output paths",
-        )
         publish(out_files)
     else:
         print(json.dumps(report, indent=2, allow_nan=False))

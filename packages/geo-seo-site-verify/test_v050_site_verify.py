@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 import zlib
@@ -843,6 +844,155 @@ class SiteVerifyV050Tests(unittest.TestCase):
         self.assertEqual(set(by_bot.keys()), {"OAI-SearchBot", "Claude-SearchBot"})
         self.assertEqual(by_bot["OAI-SearchBot"]["block_type"], "access_denied")
         self.assertEqual(by_bot["Claude-SearchBot"]["block_type"], "server_error")
+
+    def test_agent_skills_deeply_nested_json_and_recursion_error_defense_in_depth(self):
+        nested_payload = b"[" * 5000 + b"]" * 5000
+        page_html = (
+            "<html><head><title>Home</title>"
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<link rel="canonical" href="{SEED}"></head>'
+            "<body><h1>Home</h1><p>Public page content.</p></body></html>"
+        )
+        routes = {
+            ROBOTS: plain("User-agent: *\nAllow: /\n", ROBOTS),
+            SEED: html(page_html, SEED),
+            ROOT + "/llms.txt": plain("# Example\n- [Home](/)\n", ROOT + "/llms.txt"),
+            ROOT + "/llms-full.txt": v.Response(ROOT + "/llms-full.txt", 404),
+            ROOT + "/sitemap.xml": plain(
+                f"<urlset><url><loc>{SEED}</loc><lastmod>2026-12-01</lastmod></url></urlset>",
+                ROOT + "/sitemap.xml",
+            ),
+            ROOT + "/index.md": plain("# Home\n", ROOT + "/index.md"),
+            ROOT + "/.well-known/agent-skills/index.json": v.Response(
+                ROOT + "/.well-known/agent-skills/index.json",
+                200,
+                nested_payload,
+                "application/json",
+            ),
+            ROOT + "/.well-known/api-catalog": v.Response(ROOT + "/.well-known/api-catalog", 404),
+            ROOT + "/.well-known/mcp.json": v.Response(ROOT + "/.well-known/mcp.json", 404),
+            **{ROOT + p: v.Response(ROOT + p, 404) for p in v.AGENT_GUESS_PATHS},
+        }
+        with patch.object(v, "get_once", side_effect=lambda url, **kw: routes[url]), patch.object(v.time, "sleep"):
+            rep = v.verify_setup(SEED, dns_fixtures={}, check_agent_ready=True)
+        sv = rep["agent_readiness"]["agent_skills_verification"]
+        self.assertTrue(sv["checked"])
+        self.assertFalse(sv["valid_schema"])
+        self.assertIn("invalid UTF-8 or JSON in /.well-known/agent-skills/index.json", sv["schema_errors"])
+        self.assertIn("agent_skills_schema_invalid", {f["code"] for f in rep["findings"]})
+
+        # Defence-in-depth: handle_tool() catches RecursionError cleanly
+        with patch.object(v, "verify_setup", side_effect=RecursionError("maximum recursion depth exceeded")):
+            mcp_err = v.handle_tool("verify-setup", {"url": SEED}, allowed_hosts={HOST})
+        self.assertTrue(mcp_err["isError"])
+        self.assertEqual(mcp_err["content"][0]["text"], "nesting depth exceeded")
+
+        # Defence-in-depth: main() catches RecursionError via parser.error (SystemExit 2)
+        err_buf = io.StringIO()
+        with (
+            patch.object(v, "verify_setup", side_effect=RecursionError("maximum recursion depth exceeded")),
+            contextlib.redirect_stderr(err_buf),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            v.main(["verify-setup", SEED])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("nesting depth exceeded", err_buf.getvalue())
+
+    def test_llms_txt_adversarial_markdown_links_linear_time(self):
+        # 2 MiB of "[a](" runs must complete in linear time (well under 0.5s, locally ~0.02s)
+        adversarial = "[a](" * (2 * 1024 * 1024 // 4)
+        t0 = time.perf_counter()
+        res = v._analyze_llms_structure(adversarial)
+        elapsed = time.perf_counter() - t0
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(res["link_count"], 0)
+        self.assertEqual(res["list_link_count"], 0)
+        self.assertFalse(res["valid"])
+
+        # Repeated open brackets also stay linear
+        brackets = "[[" * (512 * 1024)
+        t1 = time.perf_counter()
+        res_b = v._analyze_llms_structure(brackets)
+        self.assertLess(time.perf_counter() - t1, 0.5)
+        self.assertEqual(res_b["link_count"], 0)
+
+        # Valid llms.txt structure still extracts inline, list, and .md links
+        valid_llms = (
+            "# Site Title\n\n"
+            "See [Overview](https://example.invalid/overview.md).\n"
+            "- [Guide](/docs/guide.md)\n"
+            "* [API](https://example.invalid/api)\n"
+            "  + [FAQ](/faq.md?v=1#top)\n"
+        )
+        parsed = v._analyze_llms_structure(valid_llms)
+        self.assertTrue(parsed["has_h1"])
+        self.assertTrue(parsed["valid"])
+        self.assertEqual(parsed["link_count"], 4)
+        self.assertEqual(parsed["list_link_count"], 3)
+        self.assertEqual(parsed["md_link_count"], 3)
+
+    def test_multimember_gzip_trailing_junk_and_300mb_bomb(self):
+        def _fake_resp(data: bytes, *, step: int | None = None, chunked: bool = False):
+            stream = io.BytesIO(data)
+            resp = MagicMock()
+            resp.status = 200
+            resp.length = None if chunked else len(data)
+
+            def _read1(n=-1):
+                want = min(n, step) if (step is not None and n > 0) else (step or n)
+                chunk = stream.read(want)
+                if resp.length is not None:
+                    resp.length = max(0, resp.length - len(chunk))
+                return chunk
+
+            resp.read1.side_effect = _read1
+            return resp
+
+        part_a = b"A" * 1200
+        part_b = b"B" * 1200
+        two_member = gzip.compress(part_a) + gzip.compress(part_b)
+
+        # Single-chunk, split-chunk, and x-gzip multi-member streams decode all 2400 bytes
+        body1, err1 = v._read_bounded_body(_fake_resp(two_member), MagicMock(), None, "gzip")
+        self.assertEqual(err1, "")
+        self.assertEqual(body1, part_a + part_b)
+
+        body2, err2 = v._read_bounded_body(_fake_resp(two_member, step=17), MagicMock(), None, "x-gzip")
+        self.assertEqual(err2, "")
+        self.assertEqual(body2, part_a + part_b)
+
+        # Trailing non-gzip junk after a valid gzip member is rejected
+        for junk in (b"TRAILING_JUNK", b"\x00", b"\x1f\x00"):
+            with_junk = gzip.compress(b"A" * 100) + junk
+            bj, ej = v._read_bounded_body(_fake_resp(with_junk), MagicMock(), None, "gzip")
+            self.assertEqual((bj, ej), (b"", "invalid compressed body"))
+            bj_s, ej_s = v._read_bounded_body(_fake_resp(with_junk, step=13), MagicMock(), None, "gzip")
+            self.assertEqual((bj_s, ej_s), (b"", "invalid compressed body"))
+
+        # Bad CRC still rejected as invalid compressed body
+        bad_crc = bytearray(gzip.compress(b"Hello CRC world"))
+        bad_crc[-6] ^= 0xFF
+        bc, ec = v._read_bounded_body(_fake_resp(bytes(bad_crc)), MagicMock(), None, "gzip")
+        self.assertEqual((bc, ec), (b"", "invalid compressed body"))
+
+        # Multi-member total exceeding MAX_BYTES is rejected
+        over_cap = gzip.compress(b"X" * (v.MAX_BYTES - 100)) + gzip.compress(b"Y" * 200)
+        bo, eo = v._read_bounded_body(_fake_resp(over_cap), MagicMock(), None, "gzip")
+        self.assertEqual((bo, eo), (b"", "body too large"))
+
+        # 300 MB gzip bomb (both single-member and second-member) rejected fast
+        co = zlib.compressobj(level=1, wbits=16 + zlib.MAX_WBITS)
+        zero_mb = b"\x00" * (1024 * 1024)
+        bomb_300m = b"".join(co.compress(zero_mb) for _ in range(300)) + co.flush()
+        t0 = time.perf_counter()
+        bb1, eb1 = v._read_bounded_body(_fake_resp(bomb_300m), MagicMock(), None, "gzip")
+        self.assertLess(time.perf_counter() - t0, 1.0)
+        self.assertEqual((bb1, eb1), (b"", "body too large"))
+
+        t1 = time.perf_counter()
+        bb2, eb2 = v._read_bounded_body(_fake_resp(gzip.compress(part_a) + bomb_300m), MagicMock(), None, "gzip")
+        self.assertLess(time.perf_counter() - t1, 1.0)
+        self.assertEqual((bb2, eb2), (b"", "body too large"))
 
 
 if __name__ == "__main__":
