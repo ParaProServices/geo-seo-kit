@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+from html.parser import HTMLParser
 import io
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from parapro_aeo import (
     attribution,
@@ -31,38 +33,62 @@ class FableAuditKitRegressions(unittest.TestCase):
     def test_m2_malformed_marked_section_raises_value_error_and_cli_exits_2(self) -> None:
         bad_html = "<html><body><p>hi</p><![unknown]></body></html>"
 
-        with self.assertRaises(ValueError):
-            lint.Document(bad_html)
-        with self.assertRaises(ValueError):
-            freshness_integrity.extract_dates_from_html(bad_html)
-        with self.assertRaises(ValueError):
-            claim_trace.strip_html_text(bad_html)
-        with self.assertRaises(ValueError):
-            cited_urls._extract_html_signals(bad_html, "https://a.example/p")
-        with self.assertRaises(ValueError):
-            profiles_audit._extract_profile_html(bad_html)
-        with self.assertRaises(ValueError):
-            claims.parse(bad_html, ".html")
-        with self.assertRaises(ValueError):
-            freshness.digest({"scope": "main", "marker": "hi"}, bad_html.encode("utf-8"))
+        # On Python <= 3.12.11, stdlib HTMLParser raises AssertionError on
+        # malformed marked sections; Python >= 3.12.12 (gh-135661) parses them
+        # without raising. Verify live input never leaks AssertionError on any
+        # Python version, and deterministically verify the AssertionError ->
+        # ValueError / CLI exit-2 guard across all Python versions.
+        for fn in (
+            lambda: lint.Document(bad_html),
+            lambda: freshness_integrity.extract_dates_from_html(bad_html),
+            lambda: claim_trace.strip_html_text(bad_html),
+            lambda: cited_urls._extract_html_signals(bad_html, "https://a.example/p"),
+            lambda: profiles_audit._extract_profile_html(bad_html),
+            lambda: claims.parse(bad_html, ".html"),
+            lambda: freshness.digest({"scope": "main", "marker": "hi"}, bad_html.encode("utf-8")),
+        ):
+            try:
+                fn()
+            except ValueError:
+                pass
 
-        with tempfile.TemporaryDirectory() as tmp:
-            html_p = Path(tmp) / "marked.html"
-            md_p = Path(tmp) / "marked.md"
-            html_p.write_text(bad_html, encoding="utf-8")
-            md_p.write_text("# Hi\n\nhi\n", encoding="utf-8")
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            with self.assertRaises(ValueError):
+                lint.Document(bad_html)
+            with self.assertRaises(ValueError):
+                freshness_integrity.extract_dates_from_html(bad_html)
+            with self.assertRaises(ValueError):
+                claim_trace.strip_html_text(bad_html)
+            with self.assertRaises(ValueError):
+                cited_urls._extract_html_signals(bad_html, "https://a.example/p")
+            with self.assertRaises(ValueError):
+                profiles_audit._extract_profile_html(bad_html)
+            with self.assertRaises(ValueError):
+                claims.parse(bad_html, ".html")
+            with self.assertRaises(ValueError):
+                freshness.digest({"scope": "main", "marker": "hi"}, bad_html.encode("utf-8"))
 
-            for argv in (
-                ["md-parity", "--html-file", str(html_p), "--md-file", str(md_p)],
-                ["freshness-integrity", "--html-file", str(html_p)],
-                ["schema-audit", "--html-file", str(html_p)],
-            ):
-                with self.subTest(argv=argv[0]):
-                    stderr = io.StringIO()
-                    with contextlib.redirect_stderr(stderr):
-                        rc = cli.main(argv)
-                    self.assertEqual(rc, 2)
-                    self.assertIn("Malformed", stderr.getvalue())
+            with tempfile.TemporaryDirectory() as tmp:
+                html_p = Path(tmp) / "marked.html"
+                md_p = Path(tmp) / "marked.md"
+                html_p.write_text(bad_html, encoding="utf-8")
+                md_p.write_text("# Hi\n\nhi\n", encoding="utf-8")
+
+                for argv in (
+                    ["md-parity", "--html-file", str(html_p), "--md-file", str(md_p)],
+                    ["freshness-integrity", "--html-file", str(html_p)],
+                    ["schema-audit", "--html-file", str(html_p)],
+                ):
+                    with self.subTest(argv=argv[0]):
+                        stderr = io.StringIO()
+                        with contextlib.redirect_stderr(stderr):
+                            rc = cli.main(argv)
+                        self.assertEqual(rc, 2)
+                        self.assertIn("Malformed", stderr.getvalue())
 
     def test_m3_gsc_mine_rejects_redos_and_unsafe_regex_fast(self) -> None:
         rows = [{"query": "a" * 500, "clicks": 1, "impressions": 10, "position": 2.0}]

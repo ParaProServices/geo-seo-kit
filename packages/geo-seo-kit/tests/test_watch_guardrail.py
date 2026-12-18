@@ -106,9 +106,25 @@ class InspectHtmlTests(unittest.TestCase):
         self.assertTrue(any("Invalid JSON-LD" in msg for msg in res["issues"]))
 
     def test_malformed_marked_section_raises_clean_value_error(self) -> None:
+        from html.parser import HTMLParser
+
         bad_html = "<html><body><p>hello</p><![unknown]></body></html>"
-        with self.assertRaises(ValueError) as ctx:
+        # Live input must never leak AssertionError on any Python version.
+        try:
             watch.inspect_html(bad_html)
+        except ValueError as exc:
+            self.assertNotIsInstance(exc, AssertionError)
+            self.assertIn("Malformed", str(exc))
+
+        # Deterministically verify the AssertionError -> ValueError guard even
+        # on Python >= 3.12.12 where HTMLParser no longer raises on <![unknown]>.
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                watch.inspect_html(bad_html)
         self.assertNotIsInstance(ctx.exception, AssertionError)
         self.assertIn("Malformed", str(ctx.exception))
 
@@ -221,12 +237,21 @@ class SsrfAndLiveFetchTests(unittest.TestCase):
             self.assertEqual(res["status"], 200)
             self.assertEqual(res["valid_json_ld"], 1)
 
+        from html.parser import HTMLParser
+
         bad_resp = network.Response(
             url="https://acme.org/broken",
             body="<html><body><![unknown]></body></html>",
             hops=[{"url": "https://acme.org/broken", "status": 200}],
         )
-        with patch.object(network, "fetch", return_value=bad_resp):
+        with (
+            patch.object(network, "fetch", return_value=bad_resp),
+            patch.object(
+                HTMLParser,
+                "feed",
+                side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+            ),
+        ):
             res_bad = watch.check_live_url("https://acme.org/broken")
             self.assertFalse(res_bad["ok"])
             self.assertIn("Malformed", res_bad["error"])

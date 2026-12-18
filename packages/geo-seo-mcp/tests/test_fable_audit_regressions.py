@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 from parapro_aeo_mcp import analysis, audits, freshness_integrity, gsc_delta
 from parapro_aeo_mcp.__main__ import Session
@@ -58,10 +60,9 @@ class FableAuditMcpRegressions(unittest.TestCase):
             }
         )
         session.handle({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        # Live input must never raise AssertionError or JSON-RPC -32603 on any Python version.
         for idx, (tool_name, args) in enumerate(cases, start=2):
-            with self.subTest(tool=tool_name):
-                with self.assertRaises(ValueError):
-                    call(tool_name, args)
+            with self.subTest(live_tool=tool_name):
                 resp = session.handle(
                     {
                         "jsonrpc": "2.0",
@@ -71,9 +72,29 @@ class FableAuditMcpRegressions(unittest.TestCase):
                     }
                 )
                 self.assertNotIn("error", resp, f"{tool_name} must not return -32603 JSON-RPC error: {resp}")
-                self.assertTrue(resp["result"]["isError"])
-                payload = json.loads(resp["result"]["content"][0]["text"])
-                self.assertIn("Malformed", payload["error"])
+
+        # Deterministically verify AssertionError -> ValueError / isError=True across Python >= 3.12.12 too.
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            for idx, (tool_name, args) in enumerate(cases, start=20):
+                with self.subTest(tool=tool_name):
+                    with self.assertRaises(ValueError):
+                        call(tool_name, args)
+                    resp = session.handle(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": idx,
+                            "method": "tools/call",
+                            "params": {"name": tool_name, "arguments": args},
+                        }
+                    )
+                    self.assertNotIn("error", resp, f"{tool_name} must not return -32603 JSON-RPC error: {resp}")
+                    self.assertTrue(resp["result"]["isError"])
+                    payload = json.loads(resp["result"]["content"][0]["text"])
+                    self.assertIn("Malformed", payload["error"])
 
     def test_m3_mine_gsc_queries_rejects_redos_and_unsafe_regex_fast(self) -> None:
         hostile_rows = [{"query": "a" * 500}]

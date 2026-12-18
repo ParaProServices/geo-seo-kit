@@ -89,13 +89,12 @@ class PublishWatchMcpTests(unittest.TestCase):
         self.assertIn("invalid_jsonld", codes)
 
     def test_malformed_marked_section_returns_is_error_never_32603(self):
-        bad_html = "<p>hello</p><![unknown]>"
-        with self.assertRaises(ValueError) as ctx:
-            evaluate_publish_watch([{"url": "https://example.invalid/bad", "html": bad_html}])
-        self.assertIn("Malformed", str(ctx.exception))
+        from html.parser import HTMLParser
+        from unittest.mock import patch
 
+        bad_html = "<p>hello</p><![unknown]>"
         session = _ready_session()
-        resp = session.handle(
+        live_resp = session.handle(
             {
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -108,10 +107,34 @@ class PublishWatchMcpTests(unittest.TestCase):
                 },
             }
         )
-        self.assertNotIn("error", resp, resp)
-        self.assertTrue(resp["result"]["isError"])
-        payload = json.loads(resp["result"]["content"][0]["text"])
-        self.assertIn("Malformed", payload["error"])
+        self.assertNotIn("error", live_resp, live_resp)
+
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                evaluate_publish_watch([{"url": "https://example.invalid/bad", "html": bad_html}])
+            self.assertIn("Malformed", str(ctx.exception))
+
+            resp = session.handle(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "aeo_evaluate_publish_watch",
+                        "arguments": {
+                            "items": [{"url": "https://example.invalid/bad", "html": bad_html}]
+                        },
+                    },
+                }
+            )
+            self.assertNotIn("error", resp, resp)
+            self.assertTrue(resp["result"]["isError"])
+            payload = json.loads(resp["result"]["content"][0]["text"])
+            self.assertIn("Malformed", payload["error"])
 
     def test_strict_gsc_3_day_lag_waiting_for_data_never_silent_zero(self):
         # Published 2026-12-01, window=7, lag=3 -> ready_date = 2026-12-11

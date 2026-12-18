@@ -196,13 +196,21 @@ class Protocol(unittest.TestCase):
                 },
             ),
         ]
+        from html.parser import HTMLParser
+        from unittest.mock import patch
+
         lines = [
             json.dumps(request("initialize", 1, **PARAMS)).encode() + b"\n",
             json.dumps(READY).encode() + b"\n",
         ]
         for rid, name, args in calls:
             lines.append(json.dumps(request("tools/call", rid, name=name, arguments=args)).encode() + b"\n")
-        replies = [json.loads(line) for line in exchange(b"".join(lines)).splitlines()]
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            replies = [json.loads(line) for line in exchange(b"".join(lines)).splitlines()]
         by_id = {r.get("id"): r for r in replies}
         for rid, name, _ in calls:
             with self.subTest(rid=rid, name=name):

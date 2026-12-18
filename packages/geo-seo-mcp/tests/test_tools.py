@@ -3204,10 +3204,28 @@ class AstraReview5Regressions(unittest.TestCase):
                 call("aeo_analyze_fanout", {"traces": payload})
 
     def test_b2_malformed_html_in_parity_and_schema_raises_value_error(self):
-        with self.assertRaises(ValueError):
-            call("aeo_audit_schema", {"html": "<![unknown]>"})
-        with self.assertRaises(ValueError):
-            call("aeo_check_md_parity", {"html": "<![unknown]>", "markdown": "test"})
+        from html.parser import HTMLParser
+
+        # Live input must never leak AssertionError on any Python version.
+        for tool_name, args in (
+            ("aeo_audit_schema", {"html": "<![unknown]>"}),
+            ("aeo_check_md_parity", {"html": "<![unknown]>", "markdown": "test"}),
+        ):
+            try:
+                call(tool_name, args)
+            except ValueError:
+                pass
+
+        # Deterministically verify AssertionError -> ValueError guard on Python >= 3.12.12 too.
+        with patch.object(
+            HTMLParser,
+            "feed",
+            side_effect=AssertionError("unknown status keyword 'unknown' in marked section"),
+        ):
+            with self.assertRaises(ValueError):
+                call("aeo_audit_schema", {"html": "<![unknown]>"})
+            with self.assertRaises(ValueError):
+                call("aeo_check_md_parity", {"html": "<![unknown]>", "markdown": "test"})
 
     def test_m1_m5_and_nit4_attribution_regressions(self):
         # M1: CLI-aligned fields accepted; source-less survey & referral still rejected
