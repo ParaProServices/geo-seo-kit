@@ -642,6 +642,29 @@ def _evaluate_traffic_scope(
     )
 
 
+def _validate_watch_items(items):
+    total_html_chars = 0
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"items[{idx}] must be an object")
+        unknown_keys = sorted(k for k in item if k not in _WATCH_ITEM_ALLOWED_KEYS)
+        if unknown_keys:
+            raise ValueError(f"items[{idx}] has unexpected field(s): {', '.join(unknown_keys)}")
+        raw_html = item.get("html")
+        if raw_html is not None:
+            if not isinstance(raw_html, str):
+                raise ValueError(f"items[{idx}].html must be a string")
+            if len(raw_html) > _MAX_WATCH_ITEM_HTML_LEN:
+                raise ValueError(
+                    f"items[{idx}].html exceeds maximum length ({_MAX_WATCH_ITEM_HTML_LEN} characters)"
+                )
+            total_html_chars += len(raw_html)
+            if total_html_chars > _MAX_WATCH_BATCH_HTML_LEN:
+                raise ValueError(
+                    f"Total html across items exceeds batch maximum ({_MAX_WATCH_BATCH_HTML_LEN} characters)"
+                )
+
+
 def evaluate_publish_watch(
     items,
     drop_threshold_pct=25.0,
@@ -685,26 +708,7 @@ def evaluate_publish_watch(
     }
 
     # Validate item types, allowed keys, and per-item / batch HTML length caps upfront
-    total_html_chars = 0
-    for idx, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise ValueError(f"items[{idx}] must be an object")
-        unknown_keys = sorted(k for k in item if k not in _WATCH_ITEM_ALLOWED_KEYS)
-        if unknown_keys:
-            raise ValueError(f"items[{idx}] has unexpected field(s): {', '.join(unknown_keys)}")
-        raw_html = item.get("html")
-        if raw_html is not None:
-            if not isinstance(raw_html, str):
-                raise ValueError(f"items[{idx}].html must be a string")
-            if len(raw_html) > _MAX_WATCH_ITEM_HTML_LEN:
-                raise ValueError(
-                    f"items[{idx}].html exceeds maximum length ({_MAX_WATCH_ITEM_HTML_LEN} characters)"
-                )
-            total_html_chars += len(raw_html)
-            if total_html_chars > _MAX_WATCH_BATCH_HTML_LEN:
-                raise ValueError(
-                    f"Total html across items exceeds batch maximum ({_MAX_WATCH_BATCH_HTML_LEN} characters)"
-                )
+    _validate_watch_items(items)
 
     for idx, item in enumerate(items):
         raw_url = item.get("url")
@@ -1443,54 +1447,142 @@ def _weeks_have_explicit_branded_classification(weeks):
     return saw_query_row
 
 
-def compute_seo_scoreboard(
-    weeks,
-    brand_regex=None,
-    pages=None,
-    ai_pages=None,
-    t1_regex=None,
-    t2_paths=None,
-    allowed_hosts=None,
-    search_type=None,
-    branded_classification=None,
-    brandedClassification=None,
+def _ai_page_tracks(
+    ai_pages,
+    top_bc,
+    ai_trend,
+    norm_hosts,
+    pages,
+    pages_error,
+    t1_re,
+    norm_t2_set,
+    overall_pos_by_key,
+    effective_t1_pattern,
+    norm_t2,
 ):
-    """Compute offline multi-week non-brand linear curve, generativeAi scoreboard, and unified 4-track views."""
-    if not isinstance(weeks, list) or not weeks:
-        raise ValueError("weeks must be a non-empty list")
-    norm_search_type = _norm_search_type(search_type, "search_type")
-    top_bc = _resolve_branded_classification(
-        {
-            "branded_classification": branded_classification,
-            "brandedClassification": brandedClassification,
+    excluded_off_host_ai_pages = 0
+    ai_pages_error = False
+    if ai_pages is None:
+        tracks_ai = {
+            "status": "not_provided",
+            "error_code": None,
+            "error": None,
+            "includes_brand_searches": top_bc != "NON_BRANDED",
+            **({"branded_classification": top_bc} if top_bc is not None else {}),
+            "track_1": None,
+            "track_2": None,
+            "track_3": None,
+            "track_4": None,
+            "excluded_off_host_pages": 0,
         }
-    )
-    if brand_regex is None:
-        if not _weeks_have_explicit_branded_classification(weeks):
-            raise ValueError("brand_regex must be a non-empty regex string")
-        brand_re = None
     else:
-        if not isinstance(brand_regex, str) or not brand_regex.strip():
-            raise ValueError("brand_regex must be a non-empty regex string")
-        brand_re = _compile_safe_custom_regex(brand_regex)
-    if t1_regex is None or t1_regex == DEFAULT_T1_REGEX:
-        t1_re = _DEFAULT_T1_RE
-        effective_t1_pattern = DEFAULT_T1_REGEX
-    else:
-        t1_re = _compile_safe_custom_regex(t1_regex)
-        effective_t1_pattern = t1_regex
-    norm_t2 = _normalize_t2_paths(t2_paths)
-    norm_t2_set = set(norm_t2)
+        raw_ai_page_rows, ap_err_code, ap_err_msg = _unpack_page_collection(
+            ai_pages, "ai_pages", reject_position=True
+        )
+        if ap_err_code is not None:
+            ai_pages_error = True
+            if ap_err_code == "position_leak":
+                ai_trend["position_leak_detected"] = True
+            tracks_ai = {
+                "status": "data_error",
+                "error_code": ap_err_code,
+                "error": ap_err_msg,
+                "includes_brand_searches": top_bc != "NON_BRANDED",
+                **({"branded_classification": top_bc} if top_bc is not None else {}),
+                "track_1": None,
+                "track_2": None,
+                "track_3": None,
+                "track_4": None,
+                "excluded_off_host_pages": 0,
+            }
+        else:
+            ai_pages_agg, excluded_off_host_ai_pages = _aggregate_page_rows(
+                raw_ai_page_rows, "ai_pages", norm_hosts, include_position=False
+            )
+            t1_ai = []
+            t2_ai = []
+            t3_ai = []
+            t4_ai = []
+            matched_overall = 0
+            unmatched_ai = 0
+            overall_available = pages is not None and not pages_error
 
-    norm_hosts = []
-    if allowed_hosts is not None:
-        if not isinstance(allowed_hosts, list):
-            raise ValueError("allowed_hosts must be a list of hostnames")
-        for idx, h in enumerate(allowed_hosts):
-            if not isinstance(h, str) or not h.strip():
-                raise ValueError(f"allowed_hosts[{idx}] must be a non-empty string")
-            norm_hosts.append(h.strip().casefold().lstrip("."))
+            for p in ai_pages_agg:
+                path = p["path"]
+                base_row = {
+                    "url": p["url"],
+                    "path": path,
+                    "clicks": p["clicks"],
+                    "impressions": p["impressions"],
+                }
+                if t1_re.search(path):
+                    t1_ai.append(base_row)
+                elif path in norm_t2_set:
+                    t2_ai.append(base_row)
+                elif path == "/":
+                    t3_ai.append(base_row)
+                else:
+                    if not overall_available:
+                        unmatched_ai += 1
+                        t3_ai.append({**base_row, "overall_position": None})
+                        continue
+                    key = (p["host"], path, p["query"])
+                    overall_pos = overall_pos_by_key.get(key)
+                    if overall_pos is None:
+                        unmatched_ai += 1
+                        t3_ai.append({**base_row, "overall_position": None})
+                    else:
+                        matched_overall += 1
+                        enriched = {**base_row, "overall_position": overall_pos}
+                        if _STRIKING_POS_MIN <= overall_pos <= _STRIKING_POS_MAX:
+                            t4_ai.append(enriched)
+                        else:
+                            t3_ai.append(enriched)
 
+            if not overall_available:
+                t4_status = "unavailable"
+            elif unmatched_ai > 0:
+                t4_status = "partial"
+            else:
+                t4_status = "ok"
+
+            tracks_ai = {
+                "status": "ok",
+                "error_code": None,
+                "error": None,
+                "includes_brand_searches": top_bc != "NON_BRANDED",
+                **({"branded_classification": top_bc} if top_bc is not None else {}),
+                "t1_regex": effective_t1_pattern,
+                "t2_paths": norm_t2,
+                "track_1": {
+                    "label": "category_competitor_ai",
+                    "pattern": effective_t1_pattern,
+                    **_summarize_track_pages(t1_ai, include_position=False),
+                },
+                "track_2": {
+                    "label": "core_product_ai",
+                    "paths": norm_t2,
+                    **_summarize_track_pages(t2_ai, include_position=False),
+                },
+                "track_3": {
+                    "label": "other_editorial_ai",
+                    **_summarize_track_pages(t3_ai, include_position=False),
+                },
+                "track_4": {
+                    "label": "striking_distance_ai_joined_overall_position",
+                    "status": t4_status,
+                    "position_min": _STRIKING_POS_MIN,
+                    "position_max": _STRIKING_POS_MAX,
+                    "matched_overall_pages": matched_overall,
+                    "unmatched_ai_pages": unmatched_ai,
+                    **_summarize_track_pages(t4_ai, include_position=False),
+                },
+                "excluded_off_host_pages": excluded_off_host_ai_pages,
+            }
+    return ai_pages_error, tracks_ai
+
+
+def _parse_scoreboard_weeks(weeks, top_bc, brand_re):
     parsed_weeks = []
     position_leak_detected = False
     nb_data_error_weeks = 0
@@ -1654,229 +1746,15 @@ def compute_seo_scoreboard(
             nb_clicks_share = None
 
         # AI Search (scope=generativeAi) per week
-        ai_err_raw = (
-            week.get("ai_error") if week.get("ai_error") is not None else week.get("ai_gsc_error")
+        ai_block, ai_data_error_weeks, position_leak_detected = _weekly_ai_metrics(
+            week,
+            idx,
+            eff_week_bc,
+            ai_partial,
+            ai_data_error_weeks,
+            pre_ai_data,
+            position_leak_detected,
         )
-        ai_err_norm = _normalize_fetch_error(ai_err_raw, f"weeks[{idx}].ai_error")
-        ai_response = week.get("ai_response")
-        has_ai_queries = week.get("ai_queries") is not None
-        has_ai_rows = week.get("ai_rows") is not None
-        ai_queries_raw = week.get("ai_queries") if has_ai_queries else week.get("ai_rows")
-        ai_totals_raw = week.get("ai_totals")
-        site_totals_raw = week.get("site_totals")
-
-        site_totals_parsed = None
-        site_totals_err = None
-        if site_totals_raw is not None:
-            site_totals_parsed, site_totals_err = _parse_totals_block(
-                site_totals_raw, f"weeks[{idx}].site_totals", reject_position=False
-            )
-
-        ai_any_input = any(
-            v is not None
-            for v in (ai_err_norm, ai_response, ai_queries_raw, ai_totals_raw, site_totals_err)
-        )
-
-        ai_block = {
-            "ai_data_start": AI_DATA_START,
-            "includes_brand_searches": eff_week_bc != "NON_BRANDED",
-            **({"branded_classification": eff_week_bc} if eff_week_bc is not None else {}),
-            "partial_window": ai_partial,
-            "status": "not_provided",
-            "totals_basis": None,
-            "error_code": None,
-            "error": None,
-            "response_aggregation_type": None,
-            "empty_rows": False,
-            "ai_query_clicks": None,
-            "ai_query_impressions": None,
-            "ai_query_count": None,
-            "ai_totals": None,
-            "site_totals": site_totals_parsed,
-            "ai_share_of_site_impressions_pct": None,
-            "ai_share_of_site_clicks_pct": None,
-        }
-
-        if ai_err_norm is not None:
-            ai_block["status"] = "data_error"
-            ai_block["error_code"] = "ai_fetch_error"
-            ai_block["error"] = ai_err_norm
-            ai_data_error_weeks += 1
-        elif site_totals_err is not None:
-            ai_block["status"] = "data_error"
-            ai_block["error_code"] = site_totals_err[0]
-            ai_block["error"] = site_totals_err[1]
-            ai_data_error_weeks += 1
-        elif not ai_any_input:
-            ai_block["status"] = "pre_ai_data" if pre_ai_data else "not_provided"
-        else:
-            leak_found = False
-            error_msg = None
-            error_code = None
-            rows_to_scan = []
-
-            if has_ai_queries and has_ai_rows:
-                error_code = "conflicting_ai_inputs"
-                error_msg = "Provide either ai_queries or ai_rows, not both."
-            elif ai_response is not None and ai_queries_raw is not None:
-                error_code = "conflicting_ai_inputs"
-                error_msg = "Provide either ai_response or ai_queries/ai_rows, not both."
-
-            if error_code is None and ai_response is not None:
-                if not isinstance(ai_response, dict):
-                    error_code = "malformed_gsc_response"
-                    error_msg = "ai_response must be a JSON object"
-                else:
-                    env_err = _check_envelope_error(ai_response, f"weeks[{idx}].ai_response")
-                    if env_err is not None:
-                        error_code = "gsc_api_error"
-                        error_msg = env_err
-                    elif _has_position_leak(ai_response):
-                        leak_found = True
-                        error_code = "position_leak"
-                        error_msg = (
-                            "generativeAi ai_response envelope contains forbidden position field "
-                            "(scope=generativeAi does not report position; possible web-scope leak)."
-                        )
-                    else:
-                        agg_type = ai_response.get("responseAggregationType")
-                        if agg_type is not None:
-                            if not isinstance(agg_type, str) or not agg_type.strip():
-                                error_code = "malformed_gsc_response"
-                                error_msg = "Invalid responseAggregationType in ai_response"
-                            else:
-                                ai_block["response_aggregation_type"] = agg_type.strip()
-                        if error_code is None:
-                            if "rows" in ai_response:
-                                if not isinstance(ai_response["rows"], list):
-                                    error_code = "malformed_gsc_response"
-                                    error_msg = "ai_response.rows must be a list"
-                                else:
-                                    rows_to_scan = list(ai_response["rows"])
-                                    if len(rows_to_scan) == 0:
-                                        ai_block["empty_rows"] = True
-                            elif ai_block["response_aggregation_type"] is not None:
-                                ai_block["empty_rows"] = True
-                            else:
-                                error_code = "malformed_gsc_response"
-                                error_msg = (
-                                    "ai_response missing both 'rows' and 'responseAggregationType'"
-                                )
-
-            if error_code is None and ai_queries_raw is not None:
-                if not isinstance(ai_queries_raw, list):
-                    error_code = "malformed_gsc_response"
-                    error_msg = f"weeks[{idx}].ai_queries must be a list"
-                else:
-                    rows_to_scan = list(ai_queries_raw)
-                    if len(rows_to_scan) == 0:
-                        ai_block["empty_rows"] = True
-
-            # Strict presence-based position-leak guard and string-length caps on generativeAi rows
-            if error_code is None:
-                for r_idx, r in enumerate(rows_to_scan):
-                    if not isinstance(r, dict):
-                        error_code = "malformed_gsc_response"
-                        error_msg = f"weeks[{idx}].ai_queries[{r_idx}] must be an object"
-                        break
-                    _validate_scoreboard_row_strings(
-                        r,
-                        f"weeks[{idx}].ai_queries[{r_idx}]",
-                        default_key_limit=_MAX_SCOREBOARD_QUERY_LEN,
-                    )
-                    if _has_position_leak(r):
-                        leak_found = True
-                        error_code = "position_leak"
-                        error_msg = (
-                            f"generativeAi row {r_idx} contains forbidden position field "
-                            "(scope=generativeAi does not report position; possible web-scope leak)."
-                        )
-                        break
-
-            ai_totals_parsed = None
-            if error_code is None and ai_totals_raw is not None:
-                ai_totals_parsed, t_err = _parse_totals_block(
-                    ai_totals_raw, f"weeks[{idx}].ai_totals", reject_position=True
-                )
-                if t_err is not None:
-                    error_code, error_msg = t_err
-                    if error_code == "position_leak":
-                        leak_found = True
-
-            # Validate AI shares against site_totals (ai cannot exceed site!)
-            share_impr = None
-            share_clicks = None
-            if error_code is None and ai_totals_parsed is not None and site_totals_parsed is not None:
-                if ai_totals_parsed["impressions"] > site_totals_parsed["impressions"]:
-                    error_code = "impossible_ai_share"
-                    error_msg = (
-                        f"ai_totals.impressions ({ai_totals_parsed['impressions']}) exceeds "
-                        f"site_totals.impressions ({site_totals_parsed['impressions']})."
-                    )
-                elif ai_totals_parsed["clicks"] > site_totals_parsed["clicks"]:
-                    error_code = "impossible_ai_share"
-                    error_msg = (
-                        f"ai_totals.clicks ({ai_totals_parsed['clicks']}) exceeds "
-                        f"site_totals.clicks ({site_totals_parsed['clicks']})."
-                    )
-                else:
-                    if site_totals_parsed["impressions"] > 0:
-                        share_impr = round(
-                            100.0
-                            * ai_totals_parsed["impressions"]
-                            / site_totals_parsed["impressions"],
-                            2,
-                        )
-                    if site_totals_parsed["clicks"] > 0:
-                        share_clicks = round(
-                            100.0 * ai_totals_parsed["clicks"] / site_totals_parsed["clicks"],
-                            2,
-                        )
-
-            if error_code is None and (ai_response is not None or ai_queries_raw is not None):
-                ai_q_clicks = 0
-                ai_q_impr = 0
-                for r_idx, r in enumerate(rows_to_scan):
-                    try:
-                        ai_q_clicks += _parse_nonneg_int(
-                            r.get("clicks"), f"weeks[{idx}].ai_queries[{r_idx}].clicks"
-                        )
-                        ai_q_impr += _parse_nonneg_int(
-                            r.get("impressions"), f"weeks[{idx}].ai_queries[{r_idx}].impressions"
-                        )
-                    except ValueError as exc:
-                        error_code = "malformed_gsc_response"
-                        error_msg = str(exc)
-                        break
-            else:
-                ai_q_clicks = None
-                ai_q_impr = None
-
-            if error_code is not None:
-                ai_block["status"] = "data_error"
-                ai_block["error_code"] = error_code
-                ai_block["error"] = error_msg
-                ai_data_error_weeks += 1
-                if leak_found:
-                    position_leak_detected = True
-            else:
-                has_ai_data = False
-                if ai_response is not None or ai_queries_raw is not None:
-                    ai_block["ai_query_clicks"] = ai_q_clicks
-                    ai_block["ai_query_impressions"] = ai_q_impr
-                    ai_block["ai_query_count"] = len(rows_to_scan)
-                    ai_block["totals_basis"] = "query_rows"
-                    has_ai_data = True
-                if ai_totals_parsed is not None:
-                    ai_block["ai_totals"] = ai_totals_parsed
-                    ai_block["ai_share_of_site_impressions_pct"] = share_impr
-                    ai_block["ai_share_of_site_clicks_pct"] = share_clicks
-                    ai_block["totals_basis"] = "property_totals"
-                    has_ai_data = True
-                if not has_ai_data:
-                    ai_block["status"] = "pre_ai_data" if pre_ai_data else "not_provided"
-                else:
-                    ai_block["status"] = "pre_ai_data" if pre_ai_data else "ok"
 
         parsed_weeks.append(
             {
@@ -1909,6 +1787,309 @@ def compute_seo_scoreboard(
                 "ai_search": ai_block,
             }
         )
+    return ai_data_error_weeks, nb_data_error_weeks, parsed_weeks, position_leak_detected
+
+
+def _weekly_ai_metrics(
+    week,
+    idx,
+    eff_week_bc,
+    ai_partial,
+    ai_data_error_weeks,
+    pre_ai_data,
+    position_leak_detected,
+):
+    ai_err_raw = (
+        week.get("ai_error") if week.get("ai_error") is not None else week.get("ai_gsc_error")
+    )
+    ai_err_norm = _normalize_fetch_error(ai_err_raw, f"weeks[{idx}].ai_error")
+    ai_response = week.get("ai_response")
+    has_ai_queries = week.get("ai_queries") is not None
+    has_ai_rows = week.get("ai_rows") is not None
+    ai_queries_raw = week.get("ai_queries") if has_ai_queries else week.get("ai_rows")
+    ai_totals_raw = week.get("ai_totals")
+    site_totals_raw = week.get("site_totals")
+
+    site_totals_parsed = None
+    site_totals_err = None
+    if site_totals_raw is not None:
+        site_totals_parsed, site_totals_err = _parse_totals_block(
+            site_totals_raw, f"weeks[{idx}].site_totals", reject_position=False
+        )
+
+    ai_any_input = any(
+        v is not None
+        for v in (ai_err_norm, ai_response, ai_queries_raw, ai_totals_raw, site_totals_err)
+    )
+
+    ai_block = {
+        "ai_data_start": AI_DATA_START,
+        "includes_brand_searches": eff_week_bc != "NON_BRANDED",
+        **({"branded_classification": eff_week_bc} if eff_week_bc is not None else {}),
+        "partial_window": ai_partial,
+        "status": "not_provided",
+        "totals_basis": None,
+        "error_code": None,
+        "error": None,
+        "response_aggregation_type": None,
+        "empty_rows": False,
+        "ai_query_clicks": None,
+        "ai_query_impressions": None,
+        "ai_query_count": None,
+        "ai_totals": None,
+        "site_totals": site_totals_parsed,
+        "ai_share_of_site_impressions_pct": None,
+        "ai_share_of_site_clicks_pct": None,
+    }
+
+    if ai_err_norm is not None:
+        ai_block["status"] = "data_error"
+        ai_block["error_code"] = "ai_fetch_error"
+        ai_block["error"] = ai_err_norm
+        ai_data_error_weeks += 1
+    elif site_totals_err is not None:
+        ai_block["status"] = "data_error"
+        ai_block["error_code"] = site_totals_err[0]
+        ai_block["error"] = site_totals_err[1]
+        ai_data_error_weeks += 1
+    elif not ai_any_input:
+        ai_block["status"] = "pre_ai_data" if pre_ai_data else "not_provided"
+    else:
+        error_code, error_msg, leak_found, rows_to_scan = _scan_ai_rows(
+            has_ai_queries,
+            has_ai_rows,
+            ai_response,
+            ai_queries_raw,
+            idx,
+            ai_block,
+        )
+
+        ai_totals_parsed = None
+        if error_code is None and ai_totals_raw is not None:
+            ai_totals_parsed, t_err = _parse_totals_block(
+                ai_totals_raw, f"weeks[{idx}].ai_totals", reject_position=True
+            )
+            if t_err is not None:
+                error_code, error_msg = t_err
+                if error_code == "position_leak":
+                    leak_found = True
+
+        # Validate AI shares against site_totals (ai cannot exceed site!)
+        share_impr = None
+        share_clicks = None
+        if error_code is None and ai_totals_parsed is not None and site_totals_parsed is not None:
+            if ai_totals_parsed["impressions"] > site_totals_parsed["impressions"]:
+                error_code = "impossible_ai_share"
+                error_msg = (
+                    f"ai_totals.impressions ({ai_totals_parsed['impressions']}) exceeds "
+                    f"site_totals.impressions ({site_totals_parsed['impressions']})."
+                )
+            elif ai_totals_parsed["clicks"] > site_totals_parsed["clicks"]:
+                error_code = "impossible_ai_share"
+                error_msg = (
+                    f"ai_totals.clicks ({ai_totals_parsed['clicks']}) exceeds "
+                    f"site_totals.clicks ({site_totals_parsed['clicks']})."
+                )
+            else:
+                if site_totals_parsed["impressions"] > 0:
+                    share_impr = round(
+                        100.0
+                        * ai_totals_parsed["impressions"]
+                        / site_totals_parsed["impressions"],
+                        2,
+                    )
+                if site_totals_parsed["clicks"] > 0:
+                    share_clicks = round(
+                        100.0 * ai_totals_parsed["clicks"] / site_totals_parsed["clicks"],
+                        2,
+                    )
+
+        if error_code is None and (ai_response is not None or ai_queries_raw is not None):
+            ai_q_clicks = 0
+            ai_q_impr = 0
+            for r_idx, r in enumerate(rows_to_scan):
+                try:
+                    ai_q_clicks += _parse_nonneg_int(
+                        r.get("clicks"), f"weeks[{idx}].ai_queries[{r_idx}].clicks"
+                    )
+                    ai_q_impr += _parse_nonneg_int(
+                        r.get("impressions"), f"weeks[{idx}].ai_queries[{r_idx}].impressions"
+                    )
+                except ValueError as exc:
+                    error_code = "malformed_gsc_response"
+                    error_msg = str(exc)
+                    break
+        else:
+            ai_q_clicks = None
+            ai_q_impr = None
+
+        if error_code is not None:
+            ai_block["status"] = "data_error"
+            ai_block["error_code"] = error_code
+            ai_block["error"] = error_msg
+            ai_data_error_weeks += 1
+            if leak_found:
+                position_leak_detected = True
+        else:
+            has_ai_data = False
+            if ai_response is not None or ai_queries_raw is not None:
+                ai_block["ai_query_clicks"] = ai_q_clicks
+                ai_block["ai_query_impressions"] = ai_q_impr
+                ai_block["ai_query_count"] = len(rows_to_scan)
+                ai_block["totals_basis"] = "query_rows"
+                has_ai_data = True
+            if ai_totals_parsed is not None:
+                ai_block["ai_totals"] = ai_totals_parsed
+                ai_block["ai_share_of_site_impressions_pct"] = share_impr
+                ai_block["ai_share_of_site_clicks_pct"] = share_clicks
+                ai_block["totals_basis"] = "property_totals"
+                has_ai_data = True
+            if not has_ai_data:
+                ai_block["status"] = "pre_ai_data" if pre_ai_data else "not_provided"
+            else:
+                ai_block["status"] = "pre_ai_data" if pre_ai_data else "ok"
+    return ai_block, ai_data_error_weeks, position_leak_detected
+
+
+def _scan_ai_rows(has_ai_queries, has_ai_rows, ai_response, ai_queries_raw, idx, ai_block):
+    leak_found = False
+    error_msg = None
+    error_code = None
+    rows_to_scan = []
+
+    if has_ai_queries and has_ai_rows:
+        error_code = "conflicting_ai_inputs"
+        error_msg = "Provide either ai_queries or ai_rows, not both."
+    elif ai_response is not None and ai_queries_raw is not None:
+        error_code = "conflicting_ai_inputs"
+        error_msg = "Provide either ai_response or ai_queries/ai_rows, not both."
+
+    if error_code is None and ai_response is not None:
+        if not isinstance(ai_response, dict):
+            error_code = "malformed_gsc_response"
+            error_msg = "ai_response must be a JSON object"
+        else:
+            env_err = _check_envelope_error(ai_response, f"weeks[{idx}].ai_response")
+            if env_err is not None:
+                error_code = "gsc_api_error"
+                error_msg = env_err
+            elif _has_position_leak(ai_response):
+                leak_found = True
+                error_code = "position_leak"
+                error_msg = (
+                    "generativeAi ai_response envelope contains forbidden position field "
+                    "(scope=generativeAi does not report position; possible web-scope leak)."
+                )
+            else:
+                agg_type = ai_response.get("responseAggregationType")
+                if agg_type is not None:
+                    if not isinstance(agg_type, str) or not agg_type.strip():
+                        error_code = "malformed_gsc_response"
+                        error_msg = "Invalid responseAggregationType in ai_response"
+                    else:
+                        ai_block["response_aggregation_type"] = agg_type.strip()
+                if error_code is None:
+                    if "rows" in ai_response:
+                        if not isinstance(ai_response["rows"], list):
+                            error_code = "malformed_gsc_response"
+                            error_msg = "ai_response.rows must be a list"
+                        else:
+                            rows_to_scan = list(ai_response["rows"])
+                            if len(rows_to_scan) == 0:
+                                ai_block["empty_rows"] = True
+                    elif ai_block["response_aggregation_type"] is not None:
+                        ai_block["empty_rows"] = True
+                    else:
+                        error_code = "malformed_gsc_response"
+                        error_msg = (
+                            "ai_response missing both 'rows' and 'responseAggregationType'"
+                        )
+
+    if error_code is None and ai_queries_raw is not None:
+        if not isinstance(ai_queries_raw, list):
+            error_code = "malformed_gsc_response"
+            error_msg = f"weeks[{idx}].ai_queries must be a list"
+        else:
+            rows_to_scan = list(ai_queries_raw)
+            if len(rows_to_scan) == 0:
+                ai_block["empty_rows"] = True
+
+    # Strict presence-based position-leak guard and string-length caps on generativeAi rows
+    if error_code is None:
+        for r_idx, r in enumerate(rows_to_scan):
+            if not isinstance(r, dict):
+                error_code = "malformed_gsc_response"
+                error_msg = f"weeks[{idx}].ai_queries[{r_idx}] must be an object"
+                break
+            _validate_scoreboard_row_strings(
+                r,
+                f"weeks[{idx}].ai_queries[{r_idx}]",
+                default_key_limit=_MAX_SCOREBOARD_QUERY_LEN,
+            )
+            if _has_position_leak(r):
+                leak_found = True
+                error_code = "position_leak"
+                error_msg = (
+                    f"generativeAi row {r_idx} contains forbidden position field "
+                    "(scope=generativeAi does not report position; possible web-scope leak)."
+                )
+                break
+    return error_code, error_msg, leak_found, rows_to_scan
+
+
+def compute_seo_scoreboard(
+    weeks,
+    brand_regex=None,
+    pages=None,
+    ai_pages=None,
+    t1_regex=None,
+    t2_paths=None,
+    allowed_hosts=None,
+    search_type=None,
+    branded_classification=None,
+    brandedClassification=None,
+):
+    """Compute offline multi-week non-brand linear curve, generativeAi scoreboard, and unified 4-track views."""
+    if not isinstance(weeks, list) or not weeks:
+        raise ValueError("weeks must be a non-empty list")
+    norm_search_type = _norm_search_type(search_type, "search_type")
+    top_bc = _resolve_branded_classification(
+        {
+            "branded_classification": branded_classification,
+            "brandedClassification": brandedClassification,
+        }
+    )
+    if brand_regex is None:
+        if not _weeks_have_explicit_branded_classification(weeks):
+            raise ValueError("brand_regex must be a non-empty regex string")
+        brand_re = None
+    else:
+        if not isinstance(brand_regex, str) or not brand_regex.strip():
+            raise ValueError("brand_regex must be a non-empty regex string")
+        brand_re = _compile_safe_custom_regex(brand_regex)
+    if t1_regex is None or t1_regex == DEFAULT_T1_REGEX:
+        t1_re = _DEFAULT_T1_RE
+        effective_t1_pattern = DEFAULT_T1_REGEX
+    else:
+        t1_re = _compile_safe_custom_regex(t1_regex)
+        effective_t1_pattern = t1_regex
+    norm_t2 = _normalize_t2_paths(t2_paths)
+    norm_t2_set = set(norm_t2)
+
+    norm_hosts = []
+    if allowed_hosts is not None:
+        if not isinstance(allowed_hosts, list):
+            raise ValueError("allowed_hosts must be a list of hostnames")
+        for idx, h in enumerate(allowed_hosts):
+            if not isinstance(h, str) or not h.strip():
+                raise ValueError(f"allowed_hosts[{idx}] must be a non-empty string")
+            norm_hosts.append(h.strip().casefold().lstrip("."))
+
+    ai_data_error_weeks, nb_data_error_weeks, parsed_weeks, position_leak_detected = _parse_scoreboard_weeks(
+        weeks,
+        top_bc,
+        brand_re,
+    )
 
     parsed_weeks.sort(key=lambda w: (w["_start_date"], w["_end_date"]))
 
@@ -2185,126 +2366,19 @@ def compute_seo_scoreboard(
         }
 
     # Tracks AI (exclusive T1 -> T2 -> T4 [non-homepage joined overall pos 4..15] -> T3)
-    excluded_off_host_ai_pages = 0
-    ai_pages_error = False
-    if ai_pages is None:
-        tracks_ai = {
-            "status": "not_provided",
-            "error_code": None,
-            "error": None,
-            "includes_brand_searches": top_bc != "NON_BRANDED",
-            **({"branded_classification": top_bc} if top_bc is not None else {}),
-            "track_1": None,
-            "track_2": None,
-            "track_3": None,
-            "track_4": None,
-            "excluded_off_host_pages": 0,
-        }
-    else:
-        raw_ai_page_rows, ap_err_code, ap_err_msg = _unpack_page_collection(
-            ai_pages, "ai_pages", reject_position=True
-        )
-        if ap_err_code is not None:
-            ai_pages_error = True
-            if ap_err_code == "position_leak":
-                position_leak_detected = True
-                ai_trend["position_leak_detected"] = True
-            tracks_ai = {
-                "status": "data_error",
-                "error_code": ap_err_code,
-                "error": ap_err_msg,
-                "includes_brand_searches": top_bc != "NON_BRANDED",
-                **({"branded_classification": top_bc} if top_bc is not None else {}),
-                "track_1": None,
-                "track_2": None,
-                "track_3": None,
-                "track_4": None,
-                "excluded_off_host_pages": 0,
-            }
-        else:
-            ai_pages_agg, excluded_off_host_ai_pages = _aggregate_page_rows(
-                raw_ai_page_rows, "ai_pages", norm_hosts, include_position=False
-            )
-            t1_ai = []
-            t2_ai = []
-            t3_ai = []
-            t4_ai = []
-            matched_overall = 0
-            unmatched_ai = 0
-            overall_available = pages is not None and not pages_error
-
-            for p in ai_pages_agg:
-                path = p["path"]
-                base_row = {
-                    "url": p["url"],
-                    "path": path,
-                    "clicks": p["clicks"],
-                    "impressions": p["impressions"],
-                }
-                if t1_re.search(path):
-                    t1_ai.append(base_row)
-                elif path in norm_t2_set:
-                    t2_ai.append(base_row)
-                elif path == "/":
-                    t3_ai.append(base_row)
-                else:
-                    if not overall_available:
-                        unmatched_ai += 1
-                        t3_ai.append({**base_row, "overall_position": None})
-                        continue
-                    key = (p["host"], path, p["query"])
-                    overall_pos = overall_pos_by_key.get(key)
-                    if overall_pos is None:
-                        unmatched_ai += 1
-                        t3_ai.append({**base_row, "overall_position": None})
-                    else:
-                        matched_overall += 1
-                        enriched = {**base_row, "overall_position": overall_pos}
-                        if _STRIKING_POS_MIN <= overall_pos <= _STRIKING_POS_MAX:
-                            t4_ai.append(enriched)
-                        else:
-                            t3_ai.append(enriched)
-
-            if not overall_available:
-                t4_status = "unavailable"
-            elif unmatched_ai > 0:
-                t4_status = "partial"
-            else:
-                t4_status = "ok"
-
-            tracks_ai = {
-                "status": "ok",
-                "error_code": None,
-                "error": None,
-                "includes_brand_searches": top_bc != "NON_BRANDED",
-                **({"branded_classification": top_bc} if top_bc is not None else {}),
-                "t1_regex": effective_t1_pattern,
-                "t2_paths": norm_t2,
-                "track_1": {
-                    "label": "category_competitor_ai",
-                    "pattern": effective_t1_pattern,
-                    **_summarize_track_pages(t1_ai, include_position=False),
-                },
-                "track_2": {
-                    "label": "core_product_ai",
-                    "paths": norm_t2,
-                    **_summarize_track_pages(t2_ai, include_position=False),
-                },
-                "track_3": {
-                    "label": "other_editorial_ai",
-                    **_summarize_track_pages(t3_ai, include_position=False),
-                },
-                "track_4": {
-                    "label": "striking_distance_ai_joined_overall_position",
-                    "status": t4_status,
-                    "position_min": _STRIKING_POS_MIN,
-                    "position_max": _STRIKING_POS_MAX,
-                    "matched_overall_pages": matched_overall,
-                    "unmatched_ai_pages": unmatched_ai,
-                    **_summarize_track_pages(t4_ai, include_position=False),
-                },
-                "excluded_off_host_pages": excluded_off_host_ai_pages,
-            }
+    ai_pages_error, tracks_ai = _ai_page_tracks(
+        ai_pages=ai_pages,
+        top_bc=top_bc,
+        ai_trend=ai_trend,
+        norm_hosts=norm_hosts,
+        pages=pages,
+        pages_error=pages_error,
+        t1_re=t1_re,
+        norm_t2_set=norm_t2_set,
+        overall_pos_by_key=overall_pos_by_key,
+        effective_t1_pattern=effective_t1_pattern,
+        norm_t2=norm_t2,
+    )
 
     clean_weeks = [
         {k: v for k, v in w.items() if not k.startswith("_")}

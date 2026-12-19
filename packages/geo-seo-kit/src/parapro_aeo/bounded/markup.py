@@ -399,6 +399,57 @@ def _headings_match(h_norm, candidates):
     return False
 
 
+def _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct):
+    reported_tokens_raw = _first_hdr(m_hdrs, "x-markdown-tokens") if m_hdrs else ""
+    reported_tokens = None
+    tokens_ok = None
+    if m_hdrs:
+        if not reported_tokens_raw:
+            add("md_missing_tokens_header", "low", f"Missing `x-markdown-tokens` header (estimated ~{est_tokens}).", "Emit `x-markdown-tokens` header.")
+        elif not re.fullmatch(r"\d+", reported_tokens_raw):
+            add("md_invalid_tokens_header", "medium", f"Invalid `x-markdown-tokens`: {reported_tokens_raw!r}.", "Emit a positive integer token count.")
+        else:
+            reported_tokens = int(reported_tokens_raw)
+            allowed = max(50.0, est_tokens * (token_tolerance_pct / 100.0))
+            tokens_ok = (reported_tokens > 0 or est_tokens == 0) and abs(reported_tokens - est_tokens) <= allowed
+            if not tokens_ok:
+                add("md_tokens_header_inaccurate", "medium", f"`x-markdown-tokens` ({reported_tokens}) diverges from ~{est_tokens} (len(md)/4).", "Compute `x-markdown-tokens` from the actual Markdown.")
+    return reported_tokens, tokens_ok
+
+
+def _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm):
+    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=valid_base)
+    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=valid_base)
+    http_alt_md = [lk["href"] for lk in html_http_links if "alternate" in lk["rel"].split() and lk["type"] == "text/markdown"]
+    html_alt_md = [_safe_urljoin(valid_base, h) if valid_base else h for h in ext.alt_md_links]
+    for raw_alt in ext.alt_md_links:
+        if _try_norm_url(raw_alt, base_url=valid_base) is None:
+            add("md_invalid_link_url", "medium", f"Malformed Markdown alternate link `{raw_alt}`.", "Fix malformed href syntax on alternate link.")
+    for lk in html_http_links + md_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_url(raw_lk, base_url=valid_base) is None:
+            add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{raw_lk}`.", "Fix malformed URL syntax in Link header.")
+    has_alt = bool(http_alt_md or html_alt_md) if (h_hdrs or html_alt_md) else None
+    if h_hdrs and not http_alt_md and not html_alt_md:
+        add("md_missing_alternate_link", "medium", "Missing RFC 8288 Link or HTML <link> rel=\"alternate\" type=\"text/markdown\".", "Advertise Markdown alternate via Link header.")
+    elif h_hdrs and not http_alt_md and html_alt_md:
+        add("md_missing_http_alternate_link", "low", "HTML <link rel=\"alternate\" type=\"text/markdown\"> present, but HTTP Link header missing.", "Add HTTP RFC 8288 Link header.")
+
+    md_canon_links = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canonicals = [lk["href"] for lk in md_canon_links]
+    has_canonical = None
+    if m_hdrs:
+        has_canonical = bool(md_canonicals)
+        if not md_canonicals:
+            add("md_missing_canonical_link", "medium", "Markdown response missing RFC 8288 Link rel=\"canonical\".", "Emit `Link: <canonical-url>; rel=\"canonical\"`.")
+        elif url_norm is not None and not any(
+            (cn := _try_norm_url(lk.get("raw_href", lk["href"]), base_url=valid_base)) is not None and cn[1] == url_norm[1]
+            for lk in md_canon_links
+        ):
+            add("md_canonical_link_mismatch", "high", f"Markdown canonical Link ({md_canonicals[0]}) mismatches {url}.", "Match Link rel=\"canonical\" to the canonical URL.")
+    return has_alt, has_canonical
+
+
 def check_md_parity(
     html,
     markdown,
@@ -528,35 +579,7 @@ def check_md_parity(
         add("md_invalid_canonical_url", "high", f"Supplied canonical_url `{url}` is malformed.", "Provide a valid http(s) canonical_url.")
     valid_base = url if url_norm is not None else ""
 
-    html_http_links = _parse_links(h_hdrs.get("link", []), base_url=valid_base)
-    md_http_links = _parse_links(m_hdrs.get("link", []), base_url=valid_base)
-    http_alt_md = [lk["href"] for lk in html_http_links if "alternate" in lk["rel"].split() and lk["type"] == "text/markdown"]
-    html_alt_md = [_safe_urljoin(valid_base, h) if valid_base else h for h in ext.alt_md_links]
-    for raw_alt in ext.alt_md_links:
-        if _try_norm_url(raw_alt, base_url=valid_base) is None:
-            add("md_invalid_link_url", "medium", f"Malformed Markdown alternate link `{raw_alt}`.", "Fix malformed href syntax on alternate link.")
-    for lk in html_http_links + md_http_links:
-        raw_lk = lk.get("raw_href", lk["href"])
-        if _try_norm_url(raw_lk, base_url=valid_base) is None:
-            add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{raw_lk}`.", "Fix malformed URL syntax in Link header.")
-    has_alt = bool(http_alt_md or html_alt_md) if (h_hdrs or html_alt_md) else None
-    if h_hdrs and not http_alt_md and not html_alt_md:
-        add("md_missing_alternate_link", "medium", "Missing RFC 8288 Link or HTML <link> rel=\"alternate\" type=\"text/markdown\".", "Advertise Markdown alternate via Link header.")
-    elif h_hdrs and not http_alt_md and html_alt_md:
-        add("md_missing_http_alternate_link", "low", "HTML <link rel=\"alternate\" type=\"text/markdown\"> present, but HTTP Link header missing.", "Add HTTP RFC 8288 Link header.")
-
-    md_canon_links = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
-    md_canonicals = [lk["href"] for lk in md_canon_links]
-    has_canonical = None
-    if m_hdrs:
-        has_canonical = bool(md_canonicals)
-        if not md_canonicals:
-            add("md_missing_canonical_link", "medium", "Markdown response missing RFC 8288 Link rel=\"canonical\".", "Emit `Link: <canonical-url>; rel=\"canonical\"`.")
-        elif url_norm is not None and not any(
-            (cn := _try_norm_url(lk.get("raw_href", lk["href"]), base_url=valid_base)) is not None and cn[1] == url_norm[1]
-            for lk in md_canon_links
-        ):
-            add("md_canonical_link_mismatch", "high", f"Markdown canonical Link ({md_canonicals[0]}) mismatches {url}.", "Match Link rel=\"canonical\" to the canonical URL.")
+    has_alt, has_canonical = _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm)
 
     x_robots_noindex = None
     if m_hdrs:
@@ -564,20 +587,7 @@ def check_md_parity(
         if not x_robots_noindex:
             add("md_missing_x_robots_noindex", "medium", "Markdown response missing `X-Robots-Tag: noindex`.", "Emit `X-Robots-Tag: noindex, follow` on Markdown responses.")
 
-    reported_tokens_raw = _first_hdr(m_hdrs, "x-markdown-tokens") if m_hdrs else ""
-    reported_tokens = None
-    tokens_ok = None
-    if m_hdrs:
-        if not reported_tokens_raw:
-            add("md_missing_tokens_header", "low", f"Missing `x-markdown-tokens` header (estimated ~{est_tokens}).", "Emit `x-markdown-tokens` header.")
-        elif not re.fullmatch(r"\d+", reported_tokens_raw):
-            add("md_invalid_tokens_header", "medium", f"Invalid `x-markdown-tokens`: {reported_tokens_raw!r}.", "Emit a positive integer token count.")
-        else:
-            reported_tokens = int(reported_tokens_raw)
-            allowed = max(50.0, est_tokens * (token_tolerance_pct / 100.0))
-            tokens_ok = (reported_tokens > 0 or est_tokens == 0) and abs(reported_tokens - est_tokens) <= allowed
-            if not tokens_ok:
-                add("md_tokens_header_inaccurate", "medium", f"`x-markdown-tokens` ({reported_tokens}) diverges from ~{est_tokens} (len(md)/4).", "Compute `x-markdown-tokens` from the actual Markdown.")
+    reported_tokens, tokens_ok = _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct)
 
     sig = _parse_kv(_first_hdr(m_hdrs, "content-signal") or _first_hdr(h_hdrs, "content-signal"))
     usage = _parse_kv(_first_hdr(m_hdrs, "content-usage") or _first_hdr(h_hdrs, "content-usage"))
@@ -765,23 +775,230 @@ def _find_cycles(edges):
     return cycles
 
 
-def audit_schema(
-    html=None,
-    jsonld=None,
-    canonical_url=None,
-    x_robots_tag=None,
-    noindex_urls=None,
+def _walk_schema_documents(
+    add,
+    valid_base,
+    referenced_ids,
+    edges,
+    check_leak,
+    defined_ids,
+    defined_nodes,
+    unique_types,
+    faq_id_refs,
+    breadcrumb_id_refs,
+    dataset_creator_id_refs,
+    nodes_out,
+    parsed_docs,
 ):
-    """Audit Schema.org JSON-LD syntax, @type/field completeness, @id graph integrity, and noindex leakage offline."""
-    if html is None and jsonld is None:
-        raise ValueError("Provide at least one of html or jsonld")
-    url = canonical_url or ""
-    target_url = url or "offline://page"
-    findings = []
+    def walk(node, bnum, parent_id=None, top=False, depth=0):
+        if depth > 40:
+            add("schema_excessive_nesting", "high", f"JSON-LD block #{bnum} exceeds nesting limit.", "Flatten JSON-LD with `@graph`.")
+            return
+        if _is_id_ref(node):
+            ref_raw = node["@id"].strip()
+            ref = _norm_id(ref_raw, base_url=valid_base)
+            referenced_ids.add(ref)
+            if parent_id:
+                edges[parent_id].add(ref)
+            check_leak(node, ref, [])
+            return
 
-    def add(code, severity, message, fix):
-        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+        nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
+        nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
+        raw_types = _as_list(node.get("@type"))
+        invalid_raw_types = [t for t in raw_types if not (isinstance(t, str) and t.strip())]
+        types = _node_types(node)
+        if parent_id and nid:
+            edges[parent_id].add(nid)
+        extra = set(node.keys()) - {"@id", "@context"}
+        if nid and (types or extra):
+            defined_ids[nid].append({"block": bnum, "types": types})
+            defined_nodes[nid].append(node)
 
+        if invalid_raw_types:
+            add(
+                "schema_invalid_type",
+                "high",
+                f"JSON-LD node in block #{bnum} has invalid `@type` entry: {invalid_raw_types!r}.",
+                "Use non-empty Schema.org class name strings in `@type`.",
+            )
+
+        if not types:
+            if not invalid_raw_types and (top or extra):
+                add("schema_missing_type", "high", f"JSON-LD node in block #{bnum} is missing `@type`.", "Declare a Schema.org `@type`.")
+        else:
+            _audit_typed_node(
+                types=types,
+                unique_types=unique_types,
+                add=add,
+                node=node,
+                faq_id_refs=faq_id_refs,
+                valid_base=valid_base,
+                breadcrumb_id_refs=breadcrumb_id_refs,
+                dataset_creator_id_refs=dataset_creator_id_refs,
+                nodes_out=nodes_out,
+                bnum=bnum,
+                nid=nid,
+            )
+        check_leak(node, nid, types)
+        cur = nid or parent_id
+        for k, v in node.items():
+            if k in ("@context", "@type", "@id"):
+                continue
+            if isinstance(v, dict):
+                walk(v, bnum, parent_id=cur, top=False, depth=depth + 1)
+            elif isinstance(v, list):
+                for el in v:
+                    if isinstance(el, dict):
+                        walk(el, bnum, parent_id=cur, top=False, depth=depth + 1)
+
+    for bnum, doc in parsed_docs:
+        if not doc:
+            add("schema_empty_block", "high", f"JSON-LD block #{bnum} is empty.", "Populate valid Schema.org JSON-LD.")
+            continue
+        for root in _as_list(doc):
+            if not isinstance(root, dict):
+                add("schema_invalid_root", "high", f"JSON-LD block #{bnum} root must be a JSON object.", "Use a JSON object root.")
+                continue
+            ctx_ok = any(
+                (isinstance(c, str) and c.strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
+                or (isinstance(c, dict) and str(c.get("@vocab", "")).strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
+                for c in _as_list(root.get("@context"))
+            )
+            if not ctx_ok:
+                add("schema_invalid_context", "medium", f"JSON-LD block #{bnum} missing Schema.org `@context`.", 'Set `"@context": "https://schema.org"`.')
+            if "@graph" in root:
+                g = root["@graph"]
+                if not isinstance(g, list) or not g:
+                    add("schema_invalid_graph", "high", f"JSON-LD block #{bnum} `@graph` must be a non-empty array.", "Supply typed nodes in `@graph`.")
+                    continue
+                for gnode in g:
+                    if isinstance(gnode, dict):
+                        walk(gnode, bnum, top=True)
+                    else:
+                        add("schema_invalid_graph_node", "high", f"JSON-LD block #{bnum} `@graph` has non-object entry.", "Use objects in `@graph`.")
+            else:
+                walk(root, bnum, top=True)
+
+
+def _audit_typed_node(
+    types,
+    unique_types,
+    add,
+    node,
+    faq_id_refs,
+    valid_base,
+    breadcrumb_id_refs,
+    dataset_creator_id_refs,
+    nodes_out,
+    bnum,
+    nid,
+):
+    missing_req, missing_rec, unknown = [], [], []
+    for t in types:
+        unique_types.add(t)
+        if t not in KNOWN_SCHEMA_TYPES:
+            unknown.append(t)
+            add("schema_unknown_type", "medium", f"Unrecognized Schema.org `@type`: `{t}`.", "Verify `@type` against schema.org.")
+        if t in TYPE_FIELD_RULES:
+            reqs, recs = TYPE_FIELD_RULES[t]
+            for rf in reqs:
+                has_req = _offer_has_required_field(node, rf) if t == "Offer" else _nonempty(node.get(rf))
+                if not has_req:
+                    missing_req.append(rf)
+                    add("schema_missing_required_field", "high", f"`{t}` node missing required field `{rf}`.", f"Add `{rf}` to `{t}`.")
+            for recf in recs:
+                if not _nonempty(node.get(recf)):
+                    missing_rec.append(recf)
+                    add("schema_missing_recommended_field", "low", f"`{t}` node missing recommended field `{recf}`.", f"Consider adding `{recf}`.")
+    valid_known = [t for t in types if t in KNOWN_SCHEMA_TYPES]
+    if valid_known:
+        for prop, allowed_types in SCHEMA_PROPERTY_DOMAINS.items():
+            if prop in node and not any(t in allowed_types for t in valid_known):
+                add(
+                    "schema_property_domain",
+                    "medium",
+                    f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
+                    f"Move `{prop}` onto an appropriate entity type or remove it.",
+                )
+    if "FAQPage" in types and _nonempty(node.get("mainEntity")):
+        for q in _as_list(node.get("mainEntity")):
+            if isinstance(q, dict) and _is_id_ref(q):
+                faq_id_refs.append(_norm_id(q["@id"], base_url=valid_base))
+            elif not isinstance(q, dict) or "Question" not in _node_types(q):
+                add("schema_faq_invalid_item", "high", "FAQPage `mainEntity` item must be `@type: Question`.", "Use Question/Answer items.")
+    if "BreadcrumbList" in types and _nonempty(node.get("itemListElement")):
+        for item in _as_list(node.get("itemListElement")):
+            if isinstance(item, dict) and _is_id_ref(item):
+                breadcrumb_id_refs.append(_norm_id(item["@id"], base_url=valid_base))
+            elif not isinstance(item, dict) or (
+                not _nonempty(item.get("position")) or not _nonempty(item.get("name"))
+            ):
+                add("schema_breadcrumb_invalid_item", "medium", "BreadcrumbList item missing `position` or `name`.", "Include position and name on ListItem.")
+    if "Dataset" in types and _nonempty(node.get("creator")):
+        for c_idx, creator in enumerate(_as_list(node.get("creator")), 1):
+            if isinstance(creator, dict):
+                if _is_id_ref(creator):
+                    dataset_creator_id_refs.append((c_idx, _norm_id(creator["@id"], base_url=valid_base)))
+                    continue
+                raw_c_types = _as_list(creator.get("@type"))
+                c_types = _node_types(creator)
+                invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
+                if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
+                    found_desc = (
+                        f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
+                        if c_types and len(c_types) == len(raw_c_types)
+                        else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
+                    )
+                    add(
+                        "schema_dataset_creator_type",
+                        "medium",
+                        f"Dataset `creator` entry #{c_idx} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                        'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
+                    )
+            else:
+                add(
+                    "schema_dataset_creator_type",
+                    "medium",
+                    f"Dataset `creator` entry #{c_idx} is a `{type(creator).__name__}` instead of a typed JSON-LD object. Google Search Console's Dataset validator only accepts `Organization` or `Person` objects for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects plain strings or subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                    'Change `Dataset.creator.@type` to `"Organization"` or `"Person"` (wrap plain strings in `{"@type": "Organization", "name": "..."}`).',
+                )
+    nodes_out.append(
+        {
+            "block": bnum,
+            "id": nid or None,
+            "types": types,
+            "unknown_types": unknown,
+            "missing_required": sorted(set(missing_req)),
+            "missing_recommended": sorted(set(missing_rec)),
+        }
+    )
+
+
+def _leak_checker(valid_base, seen_bad_urls, add, noindex_index, seen_leaks, leaked_refs):
+    def check_leak(node, nid, ntypes):
+        for fld in _LEAKAGE_FIELDS:
+            if fld not in node:
+                continue
+            for val in _extract_urls(node[fld]):
+                normed = _try_norm_url(val, base_url=valid_base)
+                if normed is None:
+                    if (fld, val) not in seen_bad_urls:
+                        seen_bad_urls.add((fld, val))
+                        add("schema_invalid_url", "medium", f"JSON-LD `{fld}` contains malformed URL `{val}`.", "Fix malformed URL syntax in JSON-LD.")
+                    continue
+                if not noindex_index:
+                    continue
+                wf, nf = normed
+                matched = noindex_index.get(wf) or noindex_index.get(nf)
+                if matched and (fld, val, matched) not in seen_leaks:
+                    seen_leaks.add((fld, val, matched))
+                    leaked_refs.append({"field": fld, "value": val, "matched_noindex_url": matched, "node_id": nid or None, "node_types": ntypes})
+                    add("schema_references_noindex_url", "high", f"JSON-LD `{fld}` references noindex URL `{val}`.", "Remove noindex URLs from JSON-LD.")
+    return check_leak
+
+
+def _parse_schema_blocks(html, x_robots_tag, jsonld, add):
     raw_texts = []
     robots_sources = []
     if html is not None:
@@ -809,6 +1026,32 @@ def audit_schema(
             add("schema_jsonld_syntax_error", "high", f"JSON-LD block #{idx} syntax error: {exc}", "Fix invalid JSON syntax.")
     if jsonld is not None and not isinstance(jsonld, str):
         parsed_docs.append((len(raw_texts) + 1, jsonld))
+    return parsed_docs, raw_texts, robots_sources, syntax_errors
+
+
+def audit_schema(
+    html=None,
+    jsonld=None,
+    canonical_url=None,
+    x_robots_tag=None,
+    noindex_urls=None,
+):
+    """Audit Schema.org JSON-LD syntax, @type/field completeness, @id graph integrity, and noindex leakage offline."""
+    if html is None and jsonld is None:
+        raise ValueError("Provide at least one of html or jsonld")
+    url = canonical_url or ""
+    target_url = url or "offline://page"
+    findings = []
+
+    def add(code, severity, message, fix):
+        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+
+    parsed_docs, raw_texts, robots_sources, syntax_errors = _parse_schema_blocks(
+        html,
+        x_robots_tag,
+        jsonld,
+        add,
+    )
 
     page_norm = _try_norm_url(url) if url else None
     if url and page_norm is None:
@@ -856,181 +1099,23 @@ def audit_schema(
     seen_leaks = set()
     seen_bad_urls = set()
 
-    def check_leak(node, nid, ntypes):
-        for fld in _LEAKAGE_FIELDS:
-            if fld not in node:
-                continue
-            for val in _extract_urls(node[fld]):
-                normed = _try_norm_url(val, base_url=valid_base)
-                if normed is None:
-                    if (fld, val) not in seen_bad_urls:
-                        seen_bad_urls.add((fld, val))
-                        add("schema_invalid_url", "medium", f"JSON-LD `{fld}` contains malformed URL `{val}`.", "Fix malformed URL syntax in JSON-LD.")
-                    continue
-                if not noindex_index:
-                    continue
-                wf, nf = normed
-                matched = noindex_index.get(wf) or noindex_index.get(nf)
-                if matched and (fld, val, matched) not in seen_leaks:
-                    seen_leaks.add((fld, val, matched))
-                    leaked_refs.append({"field": fld, "value": val, "matched_noindex_url": matched, "node_id": nid or None, "node_types": ntypes})
-                    add("schema_references_noindex_url", "high", f"JSON-LD `{fld}` references noindex URL `{val}`.", "Remove noindex URLs from JSON-LD.")
+    check_leak = _leak_checker(valid_base, seen_bad_urls, add, noindex_index, seen_leaks, leaked_refs)
 
-    def walk(node, bnum, parent_id=None, top=False, depth=0):
-        if depth > 40:
-            add("schema_excessive_nesting", "high", f"JSON-LD block #{bnum} exceeds nesting limit.", "Flatten JSON-LD with `@graph`.")
-            return
-        if _is_id_ref(node):
-            ref_raw = node["@id"].strip()
-            ref = _norm_id(ref_raw, base_url=valid_base)
-            referenced_ids.add(ref)
-            if parent_id:
-                edges[parent_id].add(ref)
-            check_leak(node, ref, [])
-            return
-
-        nid_raw = node.get("@id", "").strip() if isinstance(node.get("@id"), str) else ""
-        nid = _norm_id(nid_raw, base_url=valid_base) if nid_raw else ""
-        raw_types = _as_list(node.get("@type"))
-        invalid_raw_types = [t for t in raw_types if not (isinstance(t, str) and t.strip())]
-        types = _node_types(node)
-        if parent_id and nid:
-            edges[parent_id].add(nid)
-        extra = set(node.keys()) - {"@id", "@context"}
-        if nid and (types or extra):
-            defined_ids[nid].append({"block": bnum, "types": types})
-            defined_nodes[nid].append(node)
-
-        if invalid_raw_types:
-            add(
-                "schema_invalid_type",
-                "high",
-                f"JSON-LD node in block #{bnum} has invalid `@type` entry: {invalid_raw_types!r}.",
-                "Use non-empty Schema.org class name strings in `@type`.",
-            )
-
-        if not types:
-            if not invalid_raw_types and (top or extra):
-                add("schema_missing_type", "high", f"JSON-LD node in block #{bnum} is missing `@type`.", "Declare a Schema.org `@type`.")
-        else:
-            missing_req, missing_rec, unknown = [], [], []
-            for t in types:
-                unique_types.add(t)
-                if t not in KNOWN_SCHEMA_TYPES:
-                    unknown.append(t)
-                    add("schema_unknown_type", "medium", f"Unrecognized Schema.org `@type`: `{t}`.", "Verify `@type` against schema.org.")
-                if t in TYPE_FIELD_RULES:
-                    reqs, recs = TYPE_FIELD_RULES[t]
-                    for rf in reqs:
-                        has_req = _offer_has_required_field(node, rf) if t == "Offer" else _nonempty(node.get(rf))
-                        if not has_req:
-                            missing_req.append(rf)
-                            add("schema_missing_required_field", "high", f"`{t}` node missing required field `{rf}`.", f"Add `{rf}` to `{t}`.")
-                    for recf in recs:
-                        if not _nonempty(node.get(recf)):
-                            missing_rec.append(recf)
-                            add("schema_missing_recommended_field", "low", f"`{t}` node missing recommended field `{recf}`.", f"Consider adding `{recf}`.")
-            valid_known = [t for t in types if t in KNOWN_SCHEMA_TYPES]
-            if valid_known:
-                for prop, allowed_types in SCHEMA_PROPERTY_DOMAINS.items():
-                    if prop in node and not any(t in allowed_types for t in valid_known):
-                        add(
-                            "schema_property_domain",
-                            "medium",
-                            f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
-                            f"Move `{prop}` onto an appropriate entity type or remove it.",
-                        )
-            if "FAQPage" in types and _nonempty(node.get("mainEntity")):
-                for q in _as_list(node.get("mainEntity")):
-                    if isinstance(q, dict) and _is_id_ref(q):
-                        faq_id_refs.append(_norm_id(q["@id"], base_url=valid_base))
-                    elif not isinstance(q, dict) or "Question" not in _node_types(q):
-                        add("schema_faq_invalid_item", "high", "FAQPage `mainEntity` item must be `@type: Question`.", "Use Question/Answer items.")
-            if "BreadcrumbList" in types and _nonempty(node.get("itemListElement")):
-                for item in _as_list(node.get("itemListElement")):
-                    if isinstance(item, dict) and _is_id_ref(item):
-                        breadcrumb_id_refs.append(_norm_id(item["@id"], base_url=valid_base))
-                    elif not isinstance(item, dict) or (
-                        not _nonempty(item.get("position")) or not _nonempty(item.get("name"))
-                    ):
-                        add("schema_breadcrumb_invalid_item", "medium", "BreadcrumbList item missing `position` or `name`.", "Include position and name on ListItem.")
-            if "Dataset" in types and _nonempty(node.get("creator")):
-                for c_idx, creator in enumerate(_as_list(node.get("creator")), 1):
-                    if isinstance(creator, dict):
-                        if _is_id_ref(creator):
-                            dataset_creator_id_refs.append((c_idx, _norm_id(creator["@id"], base_url=valid_base)))
-                            continue
-                        raw_c_types = _as_list(creator.get("@type"))
-                        c_types = _node_types(creator)
-                        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
-                        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
-                            found_desc = (
-                                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
-                                if c_types and len(c_types) == len(raw_c_types)
-                                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
-                            )
-                            add(
-                                "schema_dataset_creator_type",
-                                "medium",
-                                f"Dataset `creator` entry #{c_idx} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
-                                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
-                            )
-                    else:
-                        add(
-                            "schema_dataset_creator_type",
-                            "medium",
-                            f"Dataset `creator` entry #{c_idx} is a `{type(creator).__name__}` instead of a typed JSON-LD object. Google Search Console's Dataset validator only accepts `Organization` or `Person` objects for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects plain strings or subtypes like `GovernmentOrganization` (alert WNC-10030322).",
-                            'Change `Dataset.creator.@type` to `"Organization"` or `"Person"` (wrap plain strings in `{"@type": "Organization", "name": "..."}`).',
-                        )
-            nodes_out.append(
-                {
-                    "block": bnum,
-                    "id": nid or None,
-                    "types": types,
-                    "unknown_types": unknown,
-                    "missing_required": sorted(set(missing_req)),
-                    "missing_recommended": sorted(set(missing_rec)),
-                }
-            )
-        check_leak(node, nid, types)
-        cur = nid or parent_id
-        for k, v in node.items():
-            if k in ("@context", "@type", "@id"):
-                continue
-            if isinstance(v, dict):
-                walk(v, bnum, parent_id=cur, top=False, depth=depth + 1)
-            elif isinstance(v, list):
-                for el in v:
-                    if isinstance(el, dict):
-                        walk(el, bnum, parent_id=cur, top=False, depth=depth + 1)
-
-    for bnum, doc in parsed_docs:
-        if not doc:
-            add("schema_empty_block", "high", f"JSON-LD block #{bnum} is empty.", "Populate valid Schema.org JSON-LD.")
-            continue
-        for root in _as_list(doc):
-            if not isinstance(root, dict):
-                add("schema_invalid_root", "high", f"JSON-LD block #{bnum} root must be a JSON object.", "Use a JSON object root.")
-                continue
-            ctx_ok = any(
-                (isinstance(c, str) and c.strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
-                or (isinstance(c, dict) and str(c.get("@vocab", "")).strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
-                for c in _as_list(root.get("@context"))
-            )
-            if not ctx_ok:
-                add("schema_invalid_context", "medium", f"JSON-LD block #{bnum} missing Schema.org `@context`.", 'Set `"@context": "https://schema.org"`.')
-            if "@graph" in root:
-                g = root["@graph"]
-                if not isinstance(g, list) or not g:
-                    add("schema_invalid_graph", "high", f"JSON-LD block #{bnum} `@graph` must be a non-empty array.", "Supply typed nodes in `@graph`.")
-                    continue
-                for gnode in g:
-                    if isinstance(gnode, dict):
-                        walk(gnode, bnum, top=True)
-                    else:
-                        add("schema_invalid_graph_node", "high", f"JSON-LD block #{bnum} `@graph` has non-object entry.", "Use objects in `@graph`.")
-            else:
-                walk(root, bnum, top=True)
+    _walk_schema_documents(
+        add=add,
+        valid_base=valid_base,
+        referenced_ids=referenced_ids,
+        edges=edges,
+        check_leak=check_leak,
+        defined_ids=defined_ids,
+        defined_nodes=defined_nodes,
+        unique_types=unique_types,
+        faq_id_refs=faq_id_refs,
+        breadcrumb_id_refs=breadcrumb_id_refs,
+        dataset_creator_id_refs=dataset_creator_id_refs,
+        nodes_out=nodes_out,
+        parsed_docs=parsed_docs,
+    )
 
     for ref_id in faq_id_refs:
         targets = defined_nodes.get(ref_id)

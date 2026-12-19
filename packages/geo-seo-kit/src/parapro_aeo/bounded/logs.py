@@ -394,6 +394,211 @@ def _compile_ip_ranges(ip_ranges):
     return compiled
 
 
+def _record_spoof_evidence(
+    line_spoof_reasons,
+    spoofed_reasons,
+    asn,
+    spoofed_asns,
+    ip,
+    spoofed_ips,
+    spoofed_paths,
+    path,
+    ua,
+    spoofed_uas,
+):
+    for reason in line_spoof_reasons:
+        spoofed_reasons[reason] += 1
+    if asn:
+        spoofed_asns[asn] += 1
+    if ip:
+        spoofed_ips[ip] += 1
+    spoofed_paths[path] += 1
+    if ua:
+        spoofed_uas.add(ua)
+
+
+def _record_request_details(status, hallucinated_404s, path, e, asn, ip, accept_class):
+    if status == 404:
+        hallucinated_404s[path] += 1
+    if status in BLOCK_STATUSES:
+        e["blocked"] += 1
+    e["paths"][path] += 1
+    if asn:
+        e["asns"][asn] += 1
+    if ip:
+        e["ips"].add(ip)
+
+    if accept_class == "explicit_markdown":
+        e["explicit_md"] += 1
+    elif accept_class == "wildcard_only":
+        e["wildcard_only"] += 1
+    elif accept_class == "other_with_wildcard":
+        e["other_with_wildcard"] += 1
+    elif accept_class == "other":
+        e["other_accept"] += 1
+    else:
+        e["missing_accept"] += 1
+
+
+def _record_status_coverage(
+    path,
+    has_path,
+    cov_any_paths,
+    rec_host,
+    e,
+    status,
+    cov_2xx_paths,
+    cov_3xx_paths,
+    cov_err_paths,
+):
+    cov_path = _normalize_sitemap_path(path) if has_path else None
+    if cov_path is not None:
+        cov_any_paths[cov_path].add(rec_host)
+        e["cov_any_paths"][cov_path].add(rec_host)
+    if 200 <= status < 300:
+        e["s2xx"] += 1
+        if cov_path is not None:
+            cov_2xx_paths[cov_path].add(rec_host)
+            e["cov_2xx_paths"][cov_path].add(rec_host)
+    elif 300 <= status < 400:
+        e["s3xx"] += 1
+        if cov_path is not None:
+            cov_3xx_paths[cov_path].add(rec_host)
+            e["cov_3xx_paths"][cov_path].add(rec_host)
+    elif 400 <= status < 500:
+        e["s4xx"] += 1
+        if cov_path is not None:
+            cov_err_paths[cov_path].add(rec_host)
+            e["cov_err_paths"][cov_path].add(rec_host)
+    elif 500 <= status < 600:
+        e["s5xx"] += 1
+        if cov_path is not None:
+            cov_err_paths[cov_path].add(rec_host)
+            e["cov_err_paths"][cov_path].add(rec_host)
+
+
+def _classify_log_agent(ua, cf_cat, bot_score, accept_class):
+    bot, role = None, None
+    for bname, brole, pat in BOT_PATTERNS:
+        if pat.search(ua):
+            bot, role = bname, brole
+            break
+
+    is_chrome_58 = bool(SPOOFED_CHROME58_RE.search(ua))
+    line_spoof_reasons = []
+    if is_chrome_58:
+        line_spoof_reasons.append("chrome_58_spoofed_ua")
+    if not bot:
+        if cf_cat and CF_AI_CATEGORY_RE.search(cf_cat):
+            line_spoof_reasons.append("cf_ai_category_disguised_ua")
+        if bot_score is not None and bot_score < 30 and BROWSER_UA_RE.search(ua):
+            line_spoof_reasons.append("low_bot_score_browser_ua")
+        if accept_class == "explicit_markdown" and BROWSER_UA_RE.search(ua):
+            line_spoof_reasons.append("browser_ua_explicit_markdown")
+    return bot, role, is_chrome_58, line_spoof_reasons
+
+
+def _parse_log_record(s, sig_agent_key_truncated):
+    rec = None
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            obj = None
+        if isinstance(obj, dict):
+            proxy = obj.get("proxy") if isinstance(obj.get("proxy"), dict) else {}
+            ua = (
+                _first_present(obj, "user_agent", "userAgent", "requestUserAgent", "ClientRequestUserAgent")
+                or _first_present(proxy, "userAgent", "user_agent")
+                or _lookup_header(obj, "user-agent", strings_only=True)
+                or ""
+            )
+            status_raw = _first_present(obj, "status", "statusCode", "responseStatusCode", "EdgeResponseStatus")
+            if status_raw is None:
+                status_raw = _first_present(proxy, "statusCode", "status")
+            status = _parse_status_code(status_raw)
+            path_raw = (
+                _first_present(obj, "path", "requestPath", "url", "ClientRequestURI")
+                or _first_present(proxy, "path")
+            )
+            has_path = path_raw is not None and bool(str(path_raw).strip())
+            host_raw = (
+                _first_present(obj, "host", "hostname", "ClientRequestHost", "requestHost")
+                or _first_present(proxy, "host", "hostname")
+                or _lookup_header(obj, "host", strings_only=True)
+            )
+            ip_raw = _first_present(obj, "ip", "client_ip", "clientIp", "ClientIP", "remote_addr", "remoteAddr")
+            if ip_raw is None:
+                ip_raw = _first_present(proxy, "clientIp", "ip")
+            asn_raw = _first_present(obj, "asn", "client_asn", "clientAsn", "ClientASN", "asNumber", "as_number")
+            bot_score_raw = _first_present(obj, "bot_score", "botScore", "BotScore", "cf_bot_score")
+            cf_cat_raw = _first_present(
+                obj,
+                "cf_bot_category",
+                "cfBotCategory",
+                "bot_category",
+                "botCategory",
+                "verified_bot_category",
+                "VerifiedBotCategory",
+            )
+            accept_raw = _first_present(
+                obj, "accept", "Accept", "request_accept", "requestAccept"
+            ) or _lookup_header(obj, "accept", strings_only=True)
+            sig_agent_raw = _first_present(obj, *_SIGNATURE_AGENT_ALIASES)
+            if sig_agent_raw is None:
+                sig_agent_raw = _first_present(proxy, *_SIGNATURE_AGENT_ALIASES)
+            if sig_agent_raw is None:
+                sig_agent_raw = _lookup_header(obj, "signature-agent", strings_only=True)
+            ts_raw = _first_present(obj, *_TIMESTAMP_ALIASES)
+            if ts_raw is None:
+                ts_raw = _first_present(proxy, *_TIMESTAMP_ALIASES)
+            sig_cleaned, sig_trunc = _clean_signature_agent_checked(sig_agent_raw)
+            if sig_trunc:
+                sig_agent_key_truncated = True
+            rec = {
+                "path": _safe_log_path(path_raw) if has_path else "/",
+                "has_path": has_path,
+                "host": _extract_log_host(path_raw, explicit_host=host_raw),
+                "status": status,
+                "ua": str(ua),
+                "ip": str(ip_raw).strip() if ip_raw is not None and str(ip_raw).strip() else None,
+                "asn": _norm_asn(asn_raw),
+                "bot_score": _parse_bot_score(bot_score_raw),
+                "cf_bot_category": (
+                    str(cf_cat_raw).strip() if cf_cat_raw is not None and str(cf_cat_raw).strip() else None
+                ),
+                "accept": (
+                    str(accept_raw).strip() if accept_raw is not None and str(accept_raw).strip() else None
+                ),
+                "signature_agent": sig_cleaned,
+                "ts_ms": _parse_log_timestamp_ms(ts_raw),
+            }
+    else:
+        m = COMBINED_LOG_RE.search(s)
+        if m:
+            trailing = (m.group("trailing") or "").strip()
+            ip_val = (m.group("ip") or "").strip() or None
+            if ip_val == "-":
+                ip_val = None
+            raw_req_path = m.group("path")
+            has_path = bool((raw_req_path or "").strip())
+            rec = {
+                "path": _safe_log_path(raw_req_path),
+                "has_path": has_path,
+                "host": _extract_log_host(raw_req_path),
+                "status": _parse_status_code(m.group("status")),
+                "ua": m.group("ua"),
+                "ip": ip_val,
+                "asn": None,
+                "bot_score": None,
+                "cf_bot_category": None,
+                "accept": trailing if "/" in trailing else None,
+                "signature_agent": None,
+                "ts_ms": _parse_log_timestamp_ms(m.group("ts")),
+            }
+    return rec, sig_agent_key_truncated
+
+
 def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None, bundle_sessions_ms=500, *, max_lines=5_000):
     if len(lines) > max_lines:
         raise ValueError("Invalid list size for arguments.lines")
@@ -473,103 +678,7 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         if not s:
             continue
         total += 1
-        rec = None
-        if s.startswith("{"):
-            try:
-                obj = json.loads(s)
-            except json.JSONDecodeError:
-                obj = None
-            if isinstance(obj, dict):
-                proxy = obj.get("proxy") if isinstance(obj.get("proxy"), dict) else {}
-                ua = (
-                    _first_present(obj, "user_agent", "userAgent", "requestUserAgent", "ClientRequestUserAgent")
-                    or _first_present(proxy, "userAgent", "user_agent")
-                    or _lookup_header(obj, "user-agent", strings_only=True)
-                    or ""
-                )
-                status_raw = _first_present(obj, "status", "statusCode", "responseStatusCode", "EdgeResponseStatus")
-                if status_raw is None:
-                    status_raw = _first_present(proxy, "statusCode", "status")
-                status = _parse_status_code(status_raw)
-                path_raw = (
-                    _first_present(obj, "path", "requestPath", "url", "ClientRequestURI")
-                    or _first_present(proxy, "path")
-                )
-                has_path = path_raw is not None and bool(str(path_raw).strip())
-                host_raw = (
-                    _first_present(obj, "host", "hostname", "ClientRequestHost", "requestHost")
-                    or _first_present(proxy, "host", "hostname")
-                    or _lookup_header(obj, "host", strings_only=True)
-                )
-                ip_raw = _first_present(obj, "ip", "client_ip", "clientIp", "ClientIP", "remote_addr", "remoteAddr")
-                if ip_raw is None:
-                    ip_raw = _first_present(proxy, "clientIp", "ip")
-                asn_raw = _first_present(obj, "asn", "client_asn", "clientAsn", "ClientASN", "asNumber", "as_number")
-                bot_score_raw = _first_present(obj, "bot_score", "botScore", "BotScore", "cf_bot_score")
-                cf_cat_raw = _first_present(
-                    obj,
-                    "cf_bot_category",
-                    "cfBotCategory",
-                    "bot_category",
-                    "botCategory",
-                    "verified_bot_category",
-                    "VerifiedBotCategory",
-                )
-                accept_raw = _first_present(
-                    obj, "accept", "Accept", "request_accept", "requestAccept"
-                ) or _lookup_header(obj, "accept", strings_only=True)
-                sig_agent_raw = _first_present(obj, *_SIGNATURE_AGENT_ALIASES)
-                if sig_agent_raw is None:
-                    sig_agent_raw = _first_present(proxy, *_SIGNATURE_AGENT_ALIASES)
-                if sig_agent_raw is None:
-                    sig_agent_raw = _lookup_header(obj, "signature-agent", strings_only=True)
-                ts_raw = _first_present(obj, *_TIMESTAMP_ALIASES)
-                if ts_raw is None:
-                    ts_raw = _first_present(proxy, *_TIMESTAMP_ALIASES)
-                sig_cleaned, sig_trunc = _clean_signature_agent_checked(sig_agent_raw)
-                if sig_trunc:
-                    sig_agent_key_truncated = True
-                rec = {
-                    "path": _safe_log_path(path_raw) if has_path else "/",
-                    "has_path": has_path,
-                    "host": _extract_log_host(path_raw, explicit_host=host_raw),
-                    "status": status,
-                    "ua": str(ua),
-                    "ip": str(ip_raw).strip() if ip_raw is not None and str(ip_raw).strip() else None,
-                    "asn": _norm_asn(asn_raw),
-                    "bot_score": _parse_bot_score(bot_score_raw),
-                    "cf_bot_category": (
-                        str(cf_cat_raw).strip() if cf_cat_raw is not None and str(cf_cat_raw).strip() else None
-                    ),
-                    "accept": (
-                        str(accept_raw).strip() if accept_raw is not None and str(accept_raw).strip() else None
-                    ),
-                    "signature_agent": sig_cleaned,
-                    "ts_ms": _parse_log_timestamp_ms(ts_raw),
-                }
-        else:
-            m = COMBINED_LOG_RE.search(s)
-            if m:
-                trailing = (m.group("trailing") or "").strip()
-                ip_val = (m.group("ip") or "").strip() or None
-                if ip_val == "-":
-                    ip_val = None
-                raw_req_path = m.group("path")
-                has_path = bool((raw_req_path or "").strip())
-                rec = {
-                    "path": _safe_log_path(raw_req_path),
-                    "has_path": has_path,
-                    "host": _extract_log_host(raw_req_path),
-                    "status": _parse_status_code(m.group("status")),
-                    "ua": m.group("ua"),
-                    "ip": ip_val,
-                    "asn": None,
-                    "bot_score": None,
-                    "cf_bot_category": None,
-                    "accept": trailing if "/" in trailing else None,
-                    "signature_agent": None,
-                    "ts_ms": _parse_log_timestamp_ms(m.group("ts")),
-                }
+        rec, sig_agent_key_truncated = _parse_log_record(s, sig_agent_key_truncated)
         if rec is None:
             continue
         parsed += 1
@@ -593,23 +702,12 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         if cf_cat:
             cf_categories[cf_cat] += 1
 
-        bot, role = None, None
-        for bname, brole, pat in BOT_PATTERNS:
-            if pat.search(ua):
-                bot, role = bname, brole
-                break
-
-        is_chrome_58 = bool(SPOOFED_CHROME58_RE.search(ua))
-        line_spoof_reasons = []
-        if is_chrome_58:
-            line_spoof_reasons.append("chrome_58_spoofed_ua")
-        if not bot:
-            if cf_cat and CF_AI_CATEGORY_RE.search(cf_cat):
-                line_spoof_reasons.append("cf_ai_category_disguised_ua")
-            if bot_score is not None and bot_score < 30 and BROWSER_UA_RE.search(ua):
-                line_spoof_reasons.append("low_bot_score_browser_ua")
-            if accept_class == "explicit_markdown" and BROWSER_UA_RE.search(ua):
-                line_spoof_reasons.append("browser_ua_explicit_markdown")
+        bot, role, is_chrome_58, line_spoof_reasons = _classify_log_agent(
+            ua,
+            cf_cat,
+            bot_score,
+            accept_class,
+        )
 
         if line_spoof_reasons:
             spoofed_hits += 1
@@ -617,15 +715,18 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
                 chrome_58_hits += 1
             if any(r != "chrome_58_spoofed_ua" for r in line_spoof_reasons):
                 disguised_browser_hits += 1
-            for reason in line_spoof_reasons:
-                spoofed_reasons[reason] += 1
-            if asn:
-                spoofed_asns[asn] += 1
-            if ip:
-                spoofed_ips[ip] += 1
-            spoofed_paths[path] += 1
-            if ua:
-                spoofed_uas.add(ua)
+            _record_spoof_evidence(
+                line_spoof_reasons,
+                spoofed_reasons,
+                asn,
+                spoofed_asns,
+                ip,
+                spoofed_ips,
+                spoofed_paths,
+                path,
+                ua,
+                spoofed_uas,
+            )
 
         if not bot:
             continue
@@ -664,50 +765,18 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         e = stats[bot]
         e["role"] = role
         e["hits"] += 1
-        cov_path = _normalize_sitemap_path(path) if has_path else None
-        if cov_path is not None:
-            cov_any_paths[cov_path].add(rec_host)
-            e["cov_any_paths"][cov_path].add(rec_host)
-        if 200 <= status < 300:
-            e["s2xx"] += 1
-            if cov_path is not None:
-                cov_2xx_paths[cov_path].add(rec_host)
-                e["cov_2xx_paths"][cov_path].add(rec_host)
-        elif 300 <= status < 400:
-            e["s3xx"] += 1
-            if cov_path is not None:
-                cov_3xx_paths[cov_path].add(rec_host)
-                e["cov_3xx_paths"][cov_path].add(rec_host)
-        elif 400 <= status < 500:
-            e["s4xx"] += 1
-            if cov_path is not None:
-                cov_err_paths[cov_path].add(rec_host)
-                e["cov_err_paths"][cov_path].add(rec_host)
-        elif 500 <= status < 600:
-            e["s5xx"] += 1
-            if cov_path is not None:
-                cov_err_paths[cov_path].add(rec_host)
-                e["cov_err_paths"][cov_path].add(rec_host)
-        if status == 404:
-            hallucinated_404s[path] += 1
-        if status in BLOCK_STATUSES:
-            e["blocked"] += 1
-        e["paths"][path] += 1
-        if asn:
-            e["asns"][asn] += 1
-        if ip:
-            e["ips"].add(ip)
-
-        if accept_class == "explicit_markdown":
-            e["explicit_md"] += 1
-        elif accept_class == "wildcard_only":
-            e["wildcard_only"] += 1
-        elif accept_class == "other_with_wildcard":
-            e["other_with_wildcard"] += 1
-        elif accept_class == "other":
-            e["other_accept"] += 1
-        else:
-            e["missing_accept"] += 1
+        _record_status_coverage(
+            path,
+            has_path,
+            cov_any_paths,
+            rec_host,
+            e,
+            status,
+            cov_2xx_paths,
+            cov_3xx_paths,
+            cov_err_paths,
+        )
+        _record_request_details(status, hallucinated_404s, path, e, asn, ip, accept_class)
 
     bots_out, alerts = [], []
     total_explicit_md = total_wildcard_only = total_other_with_wildcard = 0

@@ -115,17 +115,7 @@ def _build_branded_summary(records):
     }
 
 
-def score_brand_audit(
-    brand,
-    answers,
-    brand_hosts=None,
-    canonical_boilerplate=None,
-    expected_prices=None,
-    forbidden_claims=None,
-    competitors=None,
-    brand_aliases=None,
-    brand_facts=None,
-):
+def _brand_inputs(brand_hosts, brand_aliases, competitors, brand, brand_facts):
     hosts = [h.strip().casefold() for h in (brand_hosts or []) if str(h).strip()]
     aliases = [str(a).strip() for a in (brand_aliases or []) if str(a).strip()]
     comps = list(competitors or [])
@@ -159,6 +149,27 @@ def score_brand_audit(
             if not isinstance(raw_bf_comps, (list, tuple)) or len(raw_bf_comps) > 64:
                 raise ValueError("brand_facts.competitors must be a list of at most 64 items")
             comps = list(raw_bf_comps)
+    return hosts, aliases, comps, brand_clean
+
+
+def score_brand_audit(
+    brand,
+    answers,
+    brand_hosts=None,
+    canonical_boilerplate=None,
+    expected_prices=None,
+    forbidden_claims=None,
+    competitors=None,
+    brand_aliases=None,
+    brand_facts=None,
+):
+    hosts, aliases, comps, brand_clean = _brand_inputs(
+        brand_hosts,
+        brand_aliases,
+        competitors,
+        brand,
+        brand_facts,
+    )
 
     brand_re = _mention_pattern(brand_clean) if brand_clean else None
     exp_prices = {_norm_price(p) for p in (expected_prices or []) if _norm_price(p)}

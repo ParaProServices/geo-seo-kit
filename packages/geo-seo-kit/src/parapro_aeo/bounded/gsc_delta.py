@@ -631,6 +631,65 @@ def _resolve_search_type(mapping, label=""):
     return v_snake if v_snake is not None else v_camel
 
 
+def _timeline_warnings(timeline, b_start, b_end, c_start, c_end):
+    warnings = []
+    overlapping_baseline = []
+    overlapping_compare = []
+    active_or_upcoming = []
+
+    rollout_intervals = []
+    for upd in timeline:
+        status = upd.get("status")
+        raw_start = upd.get("start_date")
+        if raw_start and status in ("completed", "rolling"):
+            u_start = date.fromisoformat(raw_start)
+            u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
+            rollout_intervals.append((u_start, u_end))
+
+    for upd in timeline:
+        status = upd.get("status")
+        if status in ("rolling", "preannounced"):
+            active_or_upcoming.append(upd)
+        raw_start = upd.get("start_date")
+        if not raw_start or status not in ("completed", "rolling"):
+            continue
+        u_start = date.fromisoformat(raw_start)
+        u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
+
+        if _window_overlaps_update(b_start, b_end, u_start, u_end):
+            overlapping_baseline.append(upd)
+            clean_cutoff = _find_clean_baseline_end(u_start - timedelta(days=1), rollout_intervals).isoformat()
+            end_label = upd.get("end_date") or "rolling"
+            if b_start is not None and b_end is not None:
+                base_label = f"Baseline window {b_start.isoformat()}..{b_end.isoformat()}"
+            elif b_end is not None:
+                base_label = f"Baseline end date {b_end.isoformat()}"
+            else:
+                base_label = f"Baseline start date {b_start.isoformat()}"
+            warnings.append(
+                {
+                    "code": "baseline_overlaps_update_window",
+                    "severity": "warning",
+                    "update_id": upd["id"],
+                    "update_name": upd["name"],
+                    "update_status": status,
+                    "update_start_date": raw_start,
+                    "update_end_date": upd.get("end_date"),
+                    "baseline_start": b_start.isoformat() if b_start else None,
+                    "baseline_end": b_end.isoformat() if b_end else None,
+                    "recommended_baseline_end": clean_cutoff,
+                    "message": (
+                        f"{base_label} falls inside or overlaps {upd['name']} ({raw_start}..{end_label}). "
+                        f"Re-export a clean pre-update baseline ending on or before {clean_cutoff}."
+                    ),
+                }
+            )
+
+        if _window_overlaps_update(c_start, c_end, u_start, u_end):
+            overlapping_compare.append(upd)
+    return active_or_upcoming, overlapping_baseline, overlapping_compare, warnings
+
+
 def classify_gsc_delta(
     rows=None,
     csv_text=None,
@@ -745,61 +804,13 @@ def classify_gsc_delta(
     supplied = _parse_incidents(incidents) if incidents else []
     timeline = _merge_timeline(supplied)
 
-    warnings = []
-    overlapping_baseline = []
-    overlapping_compare = []
-    active_or_upcoming = []
-
-    rollout_intervals = []
-    for upd in timeline:
-        status = upd.get("status")
-        raw_start = upd.get("start_date")
-        if raw_start and status in ("completed", "rolling"):
-            u_start = date.fromisoformat(raw_start)
-            u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
-            rollout_intervals.append((u_start, u_end))
-
-    for upd in timeline:
-        status = upd.get("status")
-        if status in ("rolling", "preannounced"):
-            active_or_upcoming.append(upd)
-        raw_start = upd.get("start_date")
-        if not raw_start or status not in ("completed", "rolling"):
-            continue
-        u_start = date.fromisoformat(raw_start)
-        u_end = date.fromisoformat(upd["end_date"]) if upd.get("end_date") else None
-
-        if _window_overlaps_update(b_start, b_end, u_start, u_end):
-            overlapping_baseline.append(upd)
-            clean_cutoff = _find_clean_baseline_end(u_start - timedelta(days=1), rollout_intervals).isoformat()
-            end_label = upd.get("end_date") or "rolling"
-            if b_start is not None and b_end is not None:
-                base_label = f"Baseline window {b_start.isoformat()}..{b_end.isoformat()}"
-            elif b_end is not None:
-                base_label = f"Baseline end date {b_end.isoformat()}"
-            else:
-                base_label = f"Baseline start date {b_start.isoformat()}"
-            warnings.append(
-                {
-                    "code": "baseline_overlaps_update_window",
-                    "severity": "warning",
-                    "update_id": upd["id"],
-                    "update_name": upd["name"],
-                    "update_status": status,
-                    "update_start_date": raw_start,
-                    "update_end_date": upd.get("end_date"),
-                    "baseline_start": b_start.isoformat() if b_start else None,
-                    "baseline_end": b_end.isoformat() if b_end else None,
-                    "recommended_baseline_end": clean_cutoff,
-                    "message": (
-                        f"{base_label} falls inside or overlaps {upd['name']} ({raw_start}..{end_label}). "
-                        f"Re-export a clean pre-update baseline ending on or before {clean_cutoff}."
-                    ),
-                }
-            )
-
-        if _window_overlaps_update(c_start, c_end, u_start, u_end):
-            overlapping_compare.append(upd)
+    active_or_upcoming, overlapping_baseline, overlapping_compare, warnings = _timeline_warnings(
+        timeline,
+        b_start,
+        b_end,
+        c_start,
+        c_end,
+    )
 
     ai_unavailable_windows = []
     ai_straddling_windows = []

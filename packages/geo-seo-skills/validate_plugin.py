@@ -322,21 +322,90 @@ def _split_tool_list(raw: str) -> list[str]:
     return [t.strip() for t in raw.split(",") if t.strip()]
 
 
-def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
-    root = root.resolve()
-    errors: list[str] = []
-    checks: dict[str, Any] = {}
+def _check_agents(root, errors, checks):
+    agent_dir = root / "agents"
+    actual_agents = sorted(p.relative_to(agent_dir).as_posix() for p in agent_dir.rglob("*.md")) if agent_dir.is_dir() else []
+    if actual_agents != EXPECTED_AGENTS:
+        errors.append(f"agents/ mismatch: expected {EXPECTED_AGENTS}, got {actual_agents}")
+    for fname in actual_agents:
+        agent_path = agent_dir / fname
+        try:
+            fm = _parse_frontmatter(agent_path)
+            expected_name = Path(fname).stem
+            if fm.get("name") != expected_name:
+                errors.append(f"agents/{fname}: frontmatter name {fm.get('name')!r} != {expected_name!r}")
+            if not fm.get("description"):
+                errors.append(f"agents/{fname}: missing frontmatter description")
+            tools_raw = fm.get("tools", "")
+            tool_list = _split_tool_list(tools_raw)
+            if not tool_list:
+                errors.append(f"agents/{fname}: missing read-only tools list")
+            # Validate both `tools` and optional `allowed-tools` against the strict allowlist
+            for field_name in ("tools", "allowed-tools"):
+                if field_name not in fm:
+                    continue
+                for t in _split_tool_list(fm[field_name]):
+                    base_tool = t.split("(", 1)[0].strip()
+                    if base_tool in FORBIDDEN_MUTATING_BUILTINS:
+                        errors.append(f"agents/{fname}: read-only agent must NOT allow mutating/shell tool {t!r}")
+                    elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
+                        errors.append(
+                            f"agents/{fname}: tool {t!r} in {field_name!r} is NOT in approved read-only "
+                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 29-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
+                        )
+            if fname == "ctr-cro-reviewer.md":
+                missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
+                if missing_v060:
+                    errors.append(f"agents/{fname}: missing new v0.6.0 MCP tools: {missing_v060}")
+        except ValueError as exc:
+            errors.append(str(exc))
+    checks["agents"] = actual_agents
 
-    # 1. Forbid repo-root .mcp.json
-    root_mcp = root / ".mcp.json"
-    if root_mcp.exists():
-        errors.append(
-            "Repo-root .mcp.json must NOT exist in the plugin layout "
-            "(triggers contributor trust prompts and conflicts with aeo_universal_setup.py doctor)."
-        )
-    checks["no_root_mcp_json"] = not root_mcp.exists()
 
-    # 2. Claude plugin.json
+def _check_commands(root, errors, checks):
+    cmd_dir = root / "commands"
+    actual_cmds = sorted(p.relative_to(cmd_dir).as_posix() for p in cmd_dir.rglob("*.md")) if cmd_dir.is_dir() else []
+    if actual_cmds != EXPECTED_COMMANDS:
+        errors.append(f"commands/ mismatch: expected {EXPECTED_COMMANDS}, got {actual_cmds}")
+    for fname in actual_cmds:
+        cmd_path = cmd_dir / fname
+        try:
+            fm = _parse_frontmatter(cmd_path)
+            if not fm.get("description"):
+                errors.append(f"commands/{fname}: missing frontmatter description")
+            tools_raw = fm.get("allowed-tools", "")
+            tool_list = _split_tool_list(tools_raw)
+            if not tool_list:
+                errors.append(f"commands/{fname}: missing frontmatter allowed-tools")
+            if fname != "geo-ship.md":
+                for t in tool_list:
+                    base_tool = t.split("(", 1)[0].strip()
+                    if base_tool in FORBIDDEN_MUTATING_BUILTINS:
+                        errors.append(f"commands/{fname}: read-only command must NOT declare mutating/shell tool {t!r}")
+                    elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
+                        errors.append(
+                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 29-tool MCP catalog"
+                        )
+                if fname in READONLY_COMMANDS:
+                    missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
+                    if missing_v060:
+                        errors.append(f"commands/{fname}: missing new v0.6.0 MCP tools: {missing_v060}")
+            else:
+                for t in tool_list:
+                    if t.startswith("mcp__") and t not in APPROVED_QUALIFIED_MCP_TOOLS_29:
+                        errors.append(f"commands/{fname}: unapproved MCP tool {t!r}")
+                body_text = cmd_path.read_text(encoding="utf-8")
+                if "scripts/pre-commit-geo-seo.py" in body_text or "geo-seo pre-commit --staged" not in body_text:
+                    errors.append(
+                        f"commands/{fname}: must invoke consumer-portable CLI (`geo-seo pre-commit --staged`), "
+                        "not repo-relative `scripts/pre-commit-geo-seo.py`"
+                    )
+        except ValueError as exc:
+            errors.append(str(exc))
+    checks["commands"] = actual_cmds
+
+
+def _check_plugin_manifests(root, errors, checks):
     c_plugin = _load_json(root / ".claude-plugin" / "plugin.json", errors)
     claude_mcp_ok = False
     if c_plugin is not None:
@@ -410,86 +479,29 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
     checks["codex_manifests"] = codex_plugin is not None and codex_mcp is not None
     checks["codex_mcp_contract_valid"] = codex_mcp_ok
 
+
+def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
+    root = root.resolve()
+    errors: list[str] = []
+    checks: dict[str, Any] = {}
+
+    # 1. Forbid repo-root .mcp.json
+    root_mcp = root / ".mcp.json"
+    if root_mcp.exists():
+        errors.append(
+            "Repo-root .mcp.json must NOT exist in the plugin layout "
+            "(triggers contributor trust prompts and conflicts with aeo_universal_setup.py doctor)."
+        )
+    checks["no_root_mcp_json"] = not root_mcp.exists()
+
+    # 2. Claude plugin.json
+    _check_plugin_manifests(root, errors, checks)
+
     # 5. Exact 4 commands scanned recursively (rglob) — strict read-only enforcement & portability on geo-ship
-    cmd_dir = root / "commands"
-    actual_cmds = sorted(p.relative_to(cmd_dir).as_posix() for p in cmd_dir.rglob("*.md")) if cmd_dir.is_dir() else []
-    if actual_cmds != EXPECTED_COMMANDS:
-        errors.append(f"commands/ mismatch: expected {EXPECTED_COMMANDS}, got {actual_cmds}")
-    for fname in actual_cmds:
-        cmd_path = cmd_dir / fname
-        try:
-            fm = _parse_frontmatter(cmd_path)
-            if not fm.get("description"):
-                errors.append(f"commands/{fname}: missing frontmatter description")
-            tools_raw = fm.get("allowed-tools", "")
-            tool_list = _split_tool_list(tools_raw)
-            if not tool_list:
-                errors.append(f"commands/{fname}: missing frontmatter allowed-tools")
-            if fname != "geo-ship.md":
-                for t in tool_list:
-                    base_tool = t.split("(", 1)[0].strip()
-                    if base_tool in FORBIDDEN_MUTATING_BUILTINS:
-                        errors.append(f"commands/{fname}: read-only command must NOT declare mutating/shell tool {t!r}")
-                    elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
-                        errors.append(
-                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 29-tool MCP catalog"
-                        )
-                if fname in READONLY_COMMANDS:
-                    missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
-                    if missing_v060:
-                        errors.append(f"commands/{fname}: missing new v0.6.0 MCP tools: {missing_v060}")
-            else:
-                for t in tool_list:
-                    if t.startswith("mcp__") and t not in APPROVED_QUALIFIED_MCP_TOOLS_29:
-                        errors.append(f"commands/{fname}: unapproved MCP tool {t!r}")
-                body_text = cmd_path.read_text(encoding="utf-8")
-                if "scripts/pre-commit-geo-seo.py" in body_text or "geo-seo pre-commit --staged" not in body_text:
-                    errors.append(
-                        f"commands/{fname}: must invoke consumer-portable CLI (`geo-seo pre-commit --staged`), "
-                        "not repo-relative `scripts/pre-commit-geo-seo.py`"
-                    )
-        except ValueError as exc:
-            errors.append(str(exc))
-    checks["commands"] = actual_cmds
+    _check_commands(root, errors, checks)
 
     # 6. Exact 4 read-only agents scanned recursively (rglob) — strict allowlist ONLY!
-    agent_dir = root / "agents"
-    actual_agents = sorted(p.relative_to(agent_dir).as_posix() for p in agent_dir.rglob("*.md")) if agent_dir.is_dir() else []
-    if actual_agents != EXPECTED_AGENTS:
-        errors.append(f"agents/ mismatch: expected {EXPECTED_AGENTS}, got {actual_agents}")
-    for fname in actual_agents:
-        agent_path = agent_dir / fname
-        try:
-            fm = _parse_frontmatter(agent_path)
-            expected_name = Path(fname).stem
-            if fm.get("name") != expected_name:
-                errors.append(f"agents/{fname}: frontmatter name {fm.get('name')!r} != {expected_name!r}")
-            if not fm.get("description"):
-                errors.append(f"agents/{fname}: missing frontmatter description")
-            tools_raw = fm.get("tools", "")
-            tool_list = _split_tool_list(tools_raw)
-            if not tool_list:
-                errors.append(f"agents/{fname}: missing read-only tools list")
-            # Validate both `tools` and optional `allowed-tools` against the strict allowlist
-            for field_name in ("tools", "allowed-tools"):
-                if field_name not in fm:
-                    continue
-                for t in _split_tool_list(fm[field_name]):
-                    base_tool = t.split("(", 1)[0].strip()
-                    if base_tool in FORBIDDEN_MUTATING_BUILTINS:
-                        errors.append(f"agents/{fname}: read-only agent must NOT allow mutating/shell tool {t!r}")
-                    elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
-                        errors.append(
-                            f"agents/{fname}: tool {t!r} in {field_name!r} is NOT in approved read-only "
-                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 29-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
-                        )
-            if fname == "ctr-cro-reviewer.md":
-                missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
-                if missing_v060:
-                    errors.append(f"agents/{fname}: missing new v0.6.0 MCP tools: {missing_v060}")
-        except ValueError as exc:
-            errors.append(str(exc))
-    checks["agents"] = actual_agents
+    _check_agents(root, errors, checks)
 
     # 7. hooks/hooks.json + hooks/geo_seo_guard.py
     hooks_json = _load_json(root / "hooks" / "hooks.json", errors)

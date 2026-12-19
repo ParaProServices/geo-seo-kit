@@ -15,10 +15,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install ruff
+      - run: python -m pip install ruff uv vulture==2.16 pytest ./packages/geo-seo-kit
       - run: ruff check --select E4,E7,E9,F,W packages
       - run: ruff check --select E4,E7,E9,F,W .
-      - run: ruff check --select C901 --config "lint.mccabe.max-complexity=35" packages/geo-seo-studio
+      - name: Enforce C901 and production Vulture gates
+        run: python scripts/check_v100_ci_guards.py
+      - run: python scripts/check_v100_duplication.py
+      - run: python -B -m pytest -q tests/test_v100_ci_guards.py tests/test_v100_golden_parity.py tests/test_v100_triage.py
       - run: python scripts/stage_codex_skills.py --check
       - run: python packages/geo-seo-skills/validate_plugin.py
 
@@ -85,15 +88,15 @@ jobs:
       - run: python -m pip install build uv
       - name: Build local distributions
         run: |
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-kit
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-mcp
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-cron
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-studio
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-kit
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-mcp
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-cron
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-studio
       - name: Build Python 3.12 distributions
         if: matrix.python == '3.12'
         run: |
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-setup
-          python -m build --wheel --outdir wheelhouse packages/geo-seo-site-verify
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-setup
+          python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-site-verify
       - name: Verify offline launchers and installed stdio
         env:
           UV_OFFLINE: "1"

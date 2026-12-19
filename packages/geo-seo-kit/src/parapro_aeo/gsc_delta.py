@@ -19,6 +19,8 @@ GOOGLE_STATUS_INCIDENTS_URL = "https://status.search.google.com/incidents.json"
 POSITION_DROP_THRESHOLD = 1.5
 _POSITION_DROP_THRESHOLD_DEC = Decimal("1.5")
 DEMAND_DROP_RATIO = -0.20
+# Preserve integer comparisons without rounding near the demand threshold.
+_DEMAND_NUM, _DEMAND_DEN = Decimal(str(DEMAND_DROP_RATIO)).as_integer_ratio()
 
 BUCKETS = ("POSITION", "DEMAND", "CTR_AIO", "GAIN", "FLAT", "MIXED")
 ALLOWED_SCOPES = ("overall", "generativeAi")
@@ -593,17 +595,6 @@ def _extract_totals_metrics(
     raise ValueError(f"{label} must be a dict or list")
 
 
-def _extract_totals_impressions(
-    payload: Any,
-    label: str,
-    *,
-    ai_scope: bool = False,
-) -> int:
-    """Validate and extract property-level impressions from a dimensionless totals payload."""
-    impr, _ = _extract_totals_metrics(payload, label, ai_scope=ai_scope)
-    return impr
-
-
 def _normalize_row(item: dict[str, Any], idx: int, *, scope: str = "overall") -> dict[str, Any]:
     require(isinstance(item, dict), f"Row {idx} must be a JSON object")
     url = str(item.get("url") or item.get("page") or item.get("Top pages") or "").strip()
@@ -843,7 +834,7 @@ def classify_page_delta(
         else None
     )
     ctr_declined = ib > 0 and ia > 0 and (ca * ib < cb * ia)
-    demand_dropped = ib > 0 and (impressions_delta * 5 <= -ib)
+    demand_dropped = ib > 0 and (impressions_delta * _DEMAND_DEN <= _DEMAND_NUM * ib)
 
     if scope == "generativeAi":
         if clicks_delta > 0:
@@ -879,7 +870,7 @@ def classify_page_delta(
                 )
         else:
             new_visibility = ib == 0 and ia > 0
-            large_imp_shift = ib > 0 and abs(impressions_delta) * 5 >= ib
+            large_imp_shift = ib > 0 and abs(impressions_delta) * _DEMAND_DEN >= -_DEMAND_NUM * ib
             if new_visibility:
                 bucket = "MIXED"
                 reason = (
@@ -968,7 +959,7 @@ def classify_page_delta(
             )
     else:
         new_visibility = ib == 0 and ia > 0
-        large_imp_shift = ib > 0 and abs(impressions_delta) * 5 >= ib
+        large_imp_shift = ib > 0 and abs(impressions_delta) * _DEMAND_DEN >= -_DEMAND_NUM * ib
         large_pos_shift = has_both_pos and abs(pos_delta_dec) >= _POSITION_DROP_THRESHOLD_DEC
         if new_visibility:
             bucket = "MIXED"

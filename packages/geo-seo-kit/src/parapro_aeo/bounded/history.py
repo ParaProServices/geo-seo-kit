@@ -248,7 +248,6 @@ def summarize_visibility_history(snapshots, brand=None):
         fam_base = {}
         fam_imp = 0
         fam_reg = 0
-        fam_stb = 0
         fam_obs_multi = 0
 
         for field_name, kind, higher_is_better in field_specs:
@@ -280,7 +279,6 @@ def summarize_visibility_history(snapshots, brand=None):
                     fam_reg += 1
                 else:
                     stable_metrics.append(metric_key)
-                    fam_stb += 1
             else:
                 prev_dt = None
                 prev_val = None

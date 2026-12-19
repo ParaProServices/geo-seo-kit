@@ -648,81 +648,6 @@ def _sparse_cosine(v1: dict[str, float], v2: dict[str, float]) -> float:
     return max(0.0, min(1.0, dot))
 
 
-def _bm25_raw_score(
-    query_terms: Counter[str],
-    doc_tf: Counter[str],
-    doc_len: int,
-    avgdl: float,
-    bm25_idf: dict[str, float],
-    *,
-    k1: float = 1.5,
-    b: float = 0.75,
-) -> float:
-    if not query_terms or not doc_tf or doc_len <= 0:
-        return 0.0
-    score = 0.0
-    denom_base = k1 * (1.0 - b + b * (doc_len / avgdl))
-    if len(query_terms) <= len(doc_tf):
-        for term, q_cnt in query_terms.items():
-            tf = doc_tf.get(term, 0)
-            if tf <= 0:
-                continue
-            idf = bm25_idf.get(term, 1.0)
-            q_weight = 1.0 + math.log(q_cnt)
-            score += q_weight * idf * (tf * (k1 + 1.0)) / (tf + denom_base)
-    else:
-        for term, tf in doc_tf.items():
-            q_cnt = query_terms.get(term, 0)
-            if q_cnt <= 0:
-                continue
-            idf = bm25_idf.get(term, 1.0)
-            q_weight = 1.0 + math.log(q_cnt)
-            score += q_weight * idf * (tf * (k1 + 1.0)) / (tf + denom_base)
-    return score
-
-
-def _symmetric_bm25_similarity(corpus: dict[str, Any], i: int, j: int) -> float:
-    bm25_self = corpus.get("bm25_self")
-    if bm25_self is not None:
-        self_i = bm25_self[i]
-        self_j = bm25_self[j]
-        if self_i <= 0.0 or self_j <= 0.0:
-            return 0.0
-        q_i = corpus["bm25_q_vecs"][i]
-        d_i = corpus["bm25_doc_vecs"][i]
-        q_j = corpus["bm25_q_vecs"][j]
-        d_j = corpus["bm25_doc_vecs"][j]
-        raw_ij = 0.0
-        raw_ji = 0.0
-        if len(q_i) <= len(q_j):
-            for term, qwi in q_i.items():
-                dwj = d_j.get(term)
-                if dwj is not None:
-                    raw_ij += qwi * dwj
-                    raw_ji += q_j[term] * d_i[term]
-        else:
-            for term, qwj in q_j.items():
-                dwi = d_i.get(term)
-                if dwi is not None:
-                    raw_ji += qwj * dwi
-                    raw_ij += q_i[term] * d_j[term]
-        return max(0.0, min(1.0, 0.5 * (raw_ij / self_i + raw_ji / self_j)))
-
-    tfs = corpus["tfs"]
-    doc_lens = corpus["doc_lens"]
-    avgdl = corpus["avgdl"]
-    bm25_idf = corpus["bm25_idf"]
-    if not tfs[i] or not tfs[j]:
-        return 0.0
-    self_i = _bm25_raw_score(tfs[i], tfs[i], doc_lens[i], avgdl, bm25_idf)
-    self_j = _bm25_raw_score(tfs[j], tfs[j], doc_lens[j], avgdl, bm25_idf)
-    if self_i <= 0.0 or self_j <= 0.0:
-        return 0.0
-    s_ij = _bm25_raw_score(tfs[i], tfs[j], doc_lens[j], avgdl, bm25_idf) / self_i
-    s_ji = _bm25_raw_score(tfs[j], tfs[i], doc_lens[i], avgdl, bm25_idf) / self_j
-    return max(0.0, min(1.0, 0.5 * (s_ij + s_ji)))
-
-
 def _lexical_pair_similarity(corpus: dict[str, Any], i: int, j: int) -> tuple[float, float, float]:
     """Compute (tfidf_cosine, symmetric_bm25_similarity, blended_lexical_sim) using C-level sumprod over shared terms."""
     v1 = corpus["tfidf_vecs"][i]
@@ -1131,6 +1056,61 @@ def _build_pca_feature_matrix(
     return mat, "bm25_tfidf"
 
 
+def _add_vector_candidates(model_names, vector_models, n, norm_urls, candidate_set):
+    for mname in model_names:
+        mmap = vector_models[mname]
+        dense_top: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+        dense_postings: dict[tuple[int, int], list[tuple[float, int]]] = defaultdict(list)
+        for i, u in enumerate(norm_urls):
+            vec = mmap.get(u)
+            if vec is None:
+                continue
+            dim = len(vec)
+            if dim <= _DENSE_INDEX_TOP_DIMS:
+                top_dims = [(d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0]
+            else:
+                top_dims = heapq.nlargest(
+                    _DENSE_INDEX_TOP_DIMS,
+                    ((d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0),
+                    key=lambda kv: abs(kv[1]),
+                )
+            dense_top[i] = top_dims
+            for d_idx, val in top_dims:
+                sign = 1 if val > 0.0 else -1
+                dense_postings[(d_idx, sign)].append((abs(val), i))
+
+        capped_dense: dict[tuple[int, int], list[tuple[float, int]]] = {}
+        for key, plist in dense_postings.items():
+            if len(plist) < 2:
+                continue
+            if len(plist) > _MAX_POSTING_LEN:
+                plist = heapq.nlargest(_MAX_POSTING_LEN, plist, key=itemgetter(0))
+            capped_dense[key] = plist
+
+        for i, top_dims in enumerate(dense_top):
+            if not top_dims:
+                continue
+            acc_d: dict[int, float] = {}
+            for d_idx, val in top_dims:
+                sign = 1 if val > 0.0 else -1
+                plist = capped_dense.get((d_idx, sign))
+                if plist is None:
+                    continue
+                abs_vi = abs(val)
+                for abs_vj, j in plist:
+                    if j != i:
+                        acc_d[j] = acc_d.get(j, 0.0) + abs_vi * abs_vj
+            if not acc_d:
+                continue
+            top_cands = (
+                heapq.nlargest(_MAX_CANDIDATES_PER_DOC, acc_d.items(), key=itemgetter(1))
+                if len(acc_d) > _MAX_CANDIDATES_PER_DOC
+                else list(acc_d.items())
+            )
+            for j, _score in top_cands:
+                candidate_set.add((i, j) if i < j else (j, i))
+
+
 def _generate_candidate_pairs(
     n: int,
     norm_urls: list[str],
@@ -1231,58 +1211,7 @@ def _generate_candidate_pairs(
         candidate_set.update(scored_candidates.keys())
 
     # 2. Dense vector inverted index over top signed coordinates (when dense embeddings supplied)
-    for mname in model_names:
-        mmap = vector_models[mname]
-        dense_top: list[list[tuple[int, float]]] = [[] for _ in range(n)]
-        dense_postings: dict[tuple[int, int], list[tuple[float, int]]] = defaultdict(list)
-        for i, u in enumerate(norm_urls):
-            vec = mmap.get(u)
-            if vec is None:
-                continue
-            dim = len(vec)
-            if dim <= _DENSE_INDEX_TOP_DIMS:
-                top_dims = [(d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0]
-            else:
-                top_dims = heapq.nlargest(
-                    _DENSE_INDEX_TOP_DIMS,
-                    ((d_idx, val) for d_idx, val in enumerate(vec) if val != 0.0),
-                    key=lambda kv: abs(kv[1]),
-                )
-            dense_top[i] = top_dims
-            for d_idx, val in top_dims:
-                sign = 1 if val > 0.0 else -1
-                dense_postings[(d_idx, sign)].append((abs(val), i))
-
-        capped_dense: dict[tuple[int, int], list[tuple[float, int]]] = {}
-        for key, plist in dense_postings.items():
-            if len(plist) < 2:
-                continue
-            if len(plist) > _MAX_POSTING_LEN:
-                plist = heapq.nlargest(_MAX_POSTING_LEN, plist, key=itemgetter(0))
-            capped_dense[key] = plist
-
-        for i, top_dims in enumerate(dense_top):
-            if not top_dims:
-                continue
-            acc_d: dict[int, float] = {}
-            for d_idx, val in top_dims:
-                sign = 1 if val > 0.0 else -1
-                plist = capped_dense.get((d_idx, sign))
-                if plist is None:
-                    continue
-                abs_vi = abs(val)
-                for abs_vj, j in plist:
-                    if j != i:
-                        acc_d[j] = acc_d.get(j, 0.0) + abs_vi * abs_vj
-            if not acc_d:
-                continue
-            top_cands = (
-                heapq.nlargest(_MAX_CANDIDATES_PER_DOC, acc_d.items(), key=itemgetter(1))
-                if len(acc_d) > _MAX_CANDIDATES_PER_DOC
-                else list(acc_d.items())
-            )
-            for j, _score in top_cands:
-                candidate_set.add((i, j) if i < j else (j, i))
+    _add_vector_candidates(model_names, vector_models, n, norm_urls, candidate_set)
 
     return sorted(candidate_set)
 
@@ -1324,6 +1253,20 @@ def _push_top_pair(
         heapq.heapreplace(heap, _PairHeapEntry(sim_rounded, url_a, url_b, build_payload()))
 
 
+def _lexical_pair_costs(tfidf_vecs, n):
+    df: Counter[str] = Counter()
+    for vec in tfidf_vecs:
+        for term in vec:
+            df[term] += 1
+
+    shared_list = [term for term, freq in df.items() if freq >= 2]
+    shared_set = set(shared_list)
+    total_pairs = n * (n - 1) // 2
+    sparse_posting_ops = sum(freq * (freq - 1) // 2 for freq in df.values() if freq >= 2)
+    dense_ops = total_pairs * len(shared_list)
+    return dense_ops, df, shared_list, shared_set, sparse_posting_ops, total_pairs
+
+
 def _try_exact_lexical_pairs(
     n: int,
     corpus: dict[str, Any],
@@ -1340,16 +1283,10 @@ def _try_exact_lexical_pairs(
     d_vecs = corpus["bm25_doc_vecs"]
     bm25_self = corpus["bm25_self"]
 
-    df: Counter[str] = Counter()
-    for vec in tfidf_vecs:
-        for term in vec:
-            df[term] += 1
-
-    shared_list = [term for term, freq in df.items() if freq >= 2]
-    shared_set = set(shared_list)
-    total_pairs = n * (n - 1) // 2
-    sparse_posting_ops = sum(freq * (freq - 1) // 2 for freq in df.values() if freq >= 2)
-    dense_ops = total_pairs * len(shared_list)
+    dense_ops, df, shared_list, shared_set, sparse_posting_ops, total_pairs = _lexical_pair_costs(
+        tfidf_vecs,
+        n,
+    )
 
     # Zero shared terms: if min_th > 0 no pair can reach threshold (exact in O(1))
     if not shared_list and min_th > 0.0:
@@ -1453,6 +1390,12 @@ def _try_exact_lexical_pairs(
             and bayardo_est_score_ops <= _EXACT_BAYARDO_SCORE_BUDGET
         )
         if within_sparse_budget:
+            # Bind once per document instead of building bound methods for
+            # every candidate pair. Keep the intersection and sum order intact.
+            u_keys = [row.keys() for row in u_shared]
+            u_get = [row.__getitem__ for row in u_shared]
+            q_get = [row.__getitem__ for row in q_shared]
+            d_get = [row.__getitem__ for row in d_shared]
             postings: dict[str, list[int]] = defaultdict(list)
             for i in range(n):
                 terms = doc_terms[i]
@@ -1464,28 +1407,22 @@ def _try_exact_lexical_pairs(
                     if plist:
                         seen.update(plist)
                 if seen:
-                    ui_map = u_shared[i]
-                    ui_keys = ui_map.keys()
-                    ui_get = ui_map.__getitem__
-                    qi_map = q_shared[i]
-                    di_map = d_shared[i]
-                    qi_get = qi_map.__getitem__
-                    di_get = di_map.__getitem__
+                    ui_keys = u_keys[i]
+                    ui_get, qi_get, di_get = u_get[i], q_get[i], d_get[i]
                     self_i = bm25_self[i]
                     for j in seen:
                         # j < i always because postings only contains earlier documents
-                        uj_map = u_shared[j]
-                        common = ui_keys & uj_map.keys()
+                        common = ui_keys & u_keys[j]
                         if not common:
                             continue
-                        dot = sumprod(map(ui_get, common), map(uj_map.__getitem__, common))
+                        dot = sumprod(map(ui_get, common), map(u_get[j], common))
                         tfidf_cos = 0.0 if dot <= 0.0 else (1.0 if dot >= 1.0 else dot)
                         if tfidf_cos < tfidf_floor:
                             continue
                         self_j = bm25_self[j]
                         if self_i > 0.0 and self_j > 0.0:
-                            raw_ji = sumprod(map(q_shared[j].__getitem__, common), map(di_get, common))
-                            raw_ij = sumprod(map(qi_get, common), map(d_shared[j].__getitem__, common))
+                            raw_ji = sumprod(map(q_get[j], common), map(di_get, common))
+                            raw_ij = sumprod(map(qi_get, common), map(d_get[j], common))
                             b_val = 0.5 * (raw_ji / self_j + raw_ij / self_i)
                             bm25_sim = 0.0 if b_val <= 0.0 else (1.0 if b_val >= 1.0 else b_val)
                         else:
@@ -1638,36 +1575,210 @@ def _compute_group_row_sums_fast(
     return total_sum, row_sums
 
 
-def run_semantic_audit(
-    pages: list[dict[str, Any]],
-    *,
-    max_pages: int = MAX_PAGES,
-    vectors: dict[str, dict[str, list[float]]] | None = None,
-    fanout: Any = None,
-    links: Any = None,
-    cannibal_threshold: float = DEFAULT_CANNIBAL_THRESHOLD,
-    link_gap_threshold: float = DEFAULT_LINK_GAP_THRESHOLD,
-    fanout_threshold: float = DEFAULT_FANOUT_THRESHOLD,
-    outlier_threshold: float | None = None,
-) -> dict[str, Any]:
-    """Run offline stdlib semantic clustering, cannibalization, link-gap, outlier, and passage fan-out audit."""
-    require(isinstance(pages, list) and len(pages) > 0, "pages must be a non-empty list")
-    require(len(pages) <= max_pages, f"pages count ({len(pages)}) exceeds maximum ({max_pages})")
+def _semantic_dispositions(
+    norm_pages,
+    fanout_by_url,
+    anaphora_by_url,
+    cannibal_urls,
+    outlier_urls,
+    link_gap_urls,
+    pca_res,
+    page_peer_metrics,
+):
+    pages_out: list[dict[str, Any]] = []
+    disposition_counts: Counter[str] = Counter()
 
-    cannibal_th = _validate_finite_float(cannibal_threshold, "cannibal_threshold", lo=0.0, hi=1.0)
-    link_gap_th = _validate_finite_float(link_gap_threshold, "link_gap_threshold", lo=0.0, hi=1.0)
-    fanout_th = _validate_finite_float(fanout_threshold, "fanout_threshold", lo=0.0, hi=1.0)
-    explicit_outlier_th = (
-        _validate_finite_float(outlier_threshold, "outlier_threshold", lo=0.0, hi=1.0)
-        if outlier_threshold is not None
-        else None
-    )
+    for idx, p in enumerate(norm_pages):
+        ui = p["url"]
+        fc = fanout_by_url[ui]
+        ana = anaphora_by_url.get(ui, [])
+        reasons: list[str] = []
 
-    vector_models = _load_and_validate_vectors(vectors)
-    ext_links = _parse_external_links(links)
-    global_fanout, per_url_fanout = _parse_external_fanout(fanout)
+        if ui in cannibal_urls:
+            reasons.append("cannibalization_pair")
+        if ui in outlier_urls:
+            reasons.append("semantic_outlier")
+        if fc["query_count"] > 0 and fc["coverage_pct"] is not None and fc["coverage_pct"] < 75.0:
+            reasons.append(f"fanout_coverage_low ({fc['coverage_pct']}%)")
+        if ana:
+            reasons.append(f"anaphora_weak_h2 ({len(ana)})")
+        if ui in link_gap_urls:
+            reasons.append("missing_internal_link_in_cluster")
 
-    # 1. Normalize pages, parse HTML/text safely, collect link graph and passages
+        if ui in cannibal_urls:
+            disposition = "MERGE_CANDIDATE"
+        elif ui in outlier_urls:
+            disposition = "ISOLATED_OUTLIER"
+        elif fc["query_count"] > 0 and fc["coverage_pct"] is not None and fc["coverage_pct"] < 75.0:
+            disposition = "EXPAND_FANOUT"
+        elif ana:
+            disposition = "REWRITE_PASSAGE"
+        elif ui in link_gap_urls:
+            disposition = "ADD_INTERNAL_LINKS"
+        else:
+            disposition = "KEEP"
+
+        disposition_counts[disposition] += 1
+        x_coord, y_coord = pca_res["coords"][idx]
+        peers_m = page_peer_metrics[ui]
+
+        pages_out.append(
+            {
+                "url": ui,
+                "title": p["title"],
+                "category": p["category"],
+                "target_query": p["target_query"] or None,
+                "disposition": disposition,
+                "reasons": reasons,
+                "passage_count": len(p["passages"]),
+                "fanout_coverage_pct": fc["coverage_pct"],
+                "anaphora_warning_count": len(ana),
+                "centroid_similarity": peers_m["centroid_similarity"],
+                "avg_site_similarity": peers_m["avg_site_similarity"],
+                "avg_category_similarity": peers_m["avg_category_similarity"],
+                "pca": {"x": x_coord, "y": y_coord},
+            }
+        )
+    return disposition_counts, pages_out
+
+
+def _semantic_peer_metrics(
+    norm_pages,
+    sim_matrix,
+    norm_urls,
+    corpus,
+    vector_models,
+    model_names,
+    n,
+    outlier_th,
+    stat_outlier_cap,
+):
+    cat_indices: dict[str, list[int]] = defaultdict(list)
+    for idx, p in enumerate(norm_pages):
+        cat_indices[p["category"].casefold()].append(idx)
+
+    # Precompute group kernel totals and row sums (exact matrix for small N, O(|G|*terms) for large N)
+    group_cache: dict[str, tuple[float, dict[int, float]]] = {}
+
+    def _get_group_sums(group_key: str, members: list[int]) -> tuple[float, dict[int, float]]:
+        cached = group_cache.get(group_key)
+        if cached is not None:
+            return cached
+        if sim_matrix is not None:
+            row_sums: dict[int, float] = {}
+            total_sum = 0.0
+            for a in members:
+                row_a = sim_matrix[a]
+                rs = sum(row_a[b] for b in members)
+                row_sums[a] = rs
+                total_sum += rs
+            res = (total_sum, row_sums)
+        else:
+            res = _compute_group_row_sums_fast(members, norm_urls, corpus, vector_models, model_names)
+        group_cache[group_key] = res
+        return res
+
+    site_members = list(range(n))
+    _site_total_sum, site_row_sums = _get_group_sums("site", site_members)
+    site_avgs: list[float] = []
+    for i in range(n):
+        if n > 1:
+            avg_site = (site_row_sums[i] - 1.0) / (n - 1)
+        else:
+            avg_site = 1.0
+        site_avgs.append(avg_site)
+
+    page_group_keys: list[tuple[str, str, list[int]]] = []
+    centroid_sims_raw: list[float] = []
+    avg_cats: list[float | None] = []
+
+    for i, p in enumerate(norm_pages):
+        cat_key = p["category"].casefold()
+        cat_members = cat_indices[cat_key]
+        if len(cat_members) > 1:
+            _cat_total, cat_row_sums = _get_group_sums(f"cat:{cat_key}", cat_members)
+            avg_cat: float | None = round((cat_row_sums[i] - 1.0) / (len(cat_members) - 1), 4)
+        else:
+            avg_cat = None
+        avg_cats.append(avg_cat)
+        if len(cat_members) >= 3:
+            g_key = f"cat:{cat_key}"
+            g_scope = "category"
+            g_members = cat_members
+        else:
+            g_key = "site"
+            g_scope = "site"
+            g_members = site_members
+        page_group_keys.append((g_key, g_scope, g_members))
+
+        if len(g_members) >= 2:
+            total_sum, row_sums = _get_group_sums(g_key, g_members)
+            r_i = row_sums[i]
+            s_ii = 1.0
+            num = r_i - s_ii
+            denom_sq = total_sum - 2.0 * r_i + s_ii
+            csim = (num / math.sqrt(denom_sq)) if denom_sq > 1e-12 else 0.0
+            csim = max(-1.0, min(1.0, csim))
+        else:
+            csim = 1.0
+        centroid_sims_raw.append(csim)
+
+    # Compute per-group mean and stddev of centroid similarities for statistical outlier detection
+    group_stats: dict[str, tuple[float, float]] = {}
+    for g_key, _g_scope, g_members in page_group_keys:
+        if g_key not in group_stats:
+            vals = [centroid_sims_raw[m] for m in g_members]
+            gmean = (sum(vals) / len(vals)) if vals else 0.0
+            gvar = (sum((v - gmean) ** 2 for v in vals) / len(vals)) if vals else 0.0
+            group_stats[g_key] = (gmean, math.sqrt(gvar))
+
+    semantic_outliers: list[dict[str, Any]] = []
+    outlier_urls: set[str] = set()
+    page_peer_metrics: dict[str, dict[str, Any]] = {}
+
+    for i, p in enumerate(norm_pages):
+        ui = p["url"]
+        avg_site = round(site_avgs[i], 4)
+        avg_cat = avg_cats[i]
+        g_key, g_scope, _g_members = page_group_keys[i]
+        csim_raw = centroid_sims_raw[i]
+        centroid_sim = round(csim_raw, 4)
+        gmean, gstd = group_stats[g_key]
+        z_score_raw = ((csim_raw - gmean) / gstd) if gstd > 1e-9 else 0.0
+        z_score = round(z_score_raw, 2)
+
+        page_peer_metrics[ui] = {
+            "avg_site_similarity": avg_site,
+            "avg_category_similarity": avg_cat,
+            "centroid_similarity": centroid_sim,
+            "z_score": z_score,
+        }
+
+        if n >= 3 and (
+            csim_raw < outlier_th
+            or (gstd > 0.05 and z_score_raw <= -1.25 and csim_raw < stat_outlier_cap)
+        ):
+            outlier_urls.add(ui)
+            semantic_outliers.append(
+                {
+                    "url": ui,
+                    "title": p["title"],
+                    "category": p["category"],
+                    "centroid_similarity": centroid_sim,
+                    "avg_site_similarity": avg_site,
+                    "avg_category_similarity": avg_cat,
+                    "z_score": z_score,
+                    "reason": (
+                        f"Low semantic cohesion with {g_scope} "
+                        f"centroid ({centroid_sim:.3f}, z={z_score:+.2f})."
+                    ),
+                }
+            )
+    semantic_outliers.sort(key=lambda r: (r["centroid_similarity"], r["url"]))
+    return outlier_urls, page_peer_metrics, semantic_outliers
+
+
+def _normalize_semantic_pages(ext_links, pages, per_url_fanout, global_fanout):
     norm_pages: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     link_graph: dict[str, set[str]] = defaultdict(set)
@@ -1754,6 +1865,40 @@ def run_semantic_audit(
                 "entity_tokens": entity_tokens,
             }
         )
+    return link_graph, norm_pages
+
+
+def run_semantic_audit(
+    pages: list[dict[str, Any]],
+    *,
+    max_pages: int = MAX_PAGES,
+    vectors: dict[str, dict[str, list[float]]] | None = None,
+    fanout: Any = None,
+    links: Any = None,
+    cannibal_threshold: float = DEFAULT_CANNIBAL_THRESHOLD,
+    link_gap_threshold: float = DEFAULT_LINK_GAP_THRESHOLD,
+    fanout_threshold: float = DEFAULT_FANOUT_THRESHOLD,
+    outlier_threshold: float | None = None,
+) -> dict[str, Any]:
+    """Run offline stdlib semantic clustering, cannibalization, link-gap, outlier, and passage fan-out audit."""
+    require(isinstance(pages, list) and len(pages) > 0, "pages must be a non-empty list")
+    require(len(pages) <= max_pages, f"pages count ({len(pages)}) exceeds maximum ({max_pages})")
+
+    cannibal_th = _validate_finite_float(cannibal_threshold, "cannibal_threshold", lo=0.0, hi=1.0)
+    link_gap_th = _validate_finite_float(link_gap_threshold, "link_gap_threshold", lo=0.0, hi=1.0)
+    fanout_th = _validate_finite_float(fanout_threshold, "fanout_threshold", lo=0.0, hi=1.0)
+    explicit_outlier_th = (
+        _validate_finite_float(outlier_threshold, "outlier_threshold", lo=0.0, hi=1.0)
+        if outlier_threshold is not None
+        else None
+    )
+
+    vector_models = _load_and_validate_vectors(vectors)
+    ext_links = _parse_external_links(links)
+    global_fanout, per_url_fanout = _parse_external_fanout(fanout)
+
+    # 1. Normalize pages, parse HTML/text safely, collect link graph and passages
+    link_graph, norm_pages = _normalize_semantic_pages(ext_links, pages, per_url_fanout, global_fanout)
 
     n = len(norm_pages)
     norm_urls = [p["url"] for p in norm_pages]
@@ -1982,128 +2127,17 @@ def run_semantic_audit(
     stat_outlier_cap = 0.45 if scoring_backend == "dense_vectors" else 0.25
 
     # 3. Diagnostic 3: Outlier / Siloed Pages (exact leave-one-out centroid cosine)
-    cat_indices: dict[str, list[int]] = defaultdict(list)
-    for idx, p in enumerate(norm_pages):
-        cat_indices[p["category"].casefold()].append(idx)
-
-    # Precompute group kernel totals and row sums (exact matrix for small N, O(|G|*terms) for large N)
-    group_cache: dict[str, tuple[float, dict[int, float]]] = {}
-
-    def _get_group_sums(group_key: str, members: list[int]) -> tuple[float, dict[int, float]]:
-        cached = group_cache.get(group_key)
-        if cached is not None:
-            return cached
-        if sim_matrix is not None:
-            row_sums: dict[int, float] = {}
-            total_sum = 0.0
-            for a in members:
-                row_a = sim_matrix[a]
-                rs = sum(row_a[b] for b in members)
-                row_sums[a] = rs
-                total_sum += rs
-            res = (total_sum, row_sums)
-        else:
-            res = _compute_group_row_sums_fast(members, norm_urls, corpus, vector_models, model_names)
-        group_cache[group_key] = res
-        return res
-
-    site_members = list(range(n))
-    _site_total_sum, site_row_sums = _get_group_sums("site", site_members)
-    site_avgs: list[float] = []
-    for i in range(n):
-        if n > 1:
-            avg_site = (site_row_sums[i] - 1.0) / (n - 1)
-        else:
-            avg_site = 1.0
-        site_avgs.append(avg_site)
-
-    page_group_keys: list[tuple[str, str, list[int]]] = []
-    centroid_sims_raw: list[float] = []
-    avg_cats: list[float | None] = []
-
-    for i, p in enumerate(norm_pages):
-        cat_key = p["category"].casefold()
-        cat_members = cat_indices[cat_key]
-        if len(cat_members) > 1:
-            _cat_total, cat_row_sums = _get_group_sums(f"cat:{cat_key}", cat_members)
-            avg_cat: float | None = round((cat_row_sums[i] - 1.0) / (len(cat_members) - 1), 4)
-        else:
-            avg_cat = None
-        avg_cats.append(avg_cat)
-        if len(cat_members) >= 3:
-            g_key = f"cat:{cat_key}"
-            g_scope = "category"
-            g_members = cat_members
-        else:
-            g_key = "site"
-            g_scope = "site"
-            g_members = site_members
-        page_group_keys.append((g_key, g_scope, g_members))
-
-        if len(g_members) >= 2:
-            total_sum, row_sums = _get_group_sums(g_key, g_members)
-            r_i = row_sums[i]
-            s_ii = 1.0
-            num = r_i - s_ii
-            denom_sq = total_sum - 2.0 * r_i + s_ii
-            csim = (num / math.sqrt(denom_sq)) if denom_sq > 1e-12 else 0.0
-            csim = max(-1.0, min(1.0, csim))
-        else:
-            csim = 1.0
-        centroid_sims_raw.append(csim)
-
-    # Compute per-group mean and stddev of centroid similarities for statistical outlier detection
-    group_stats: dict[str, tuple[float, float]] = {}
-    for g_key, _g_scope, g_members in page_group_keys:
-        if g_key not in group_stats:
-            vals = [centroid_sims_raw[m] for m in g_members]
-            gmean = (sum(vals) / len(vals)) if vals else 0.0
-            gvar = (sum((v - gmean) ** 2 for v in vals) / len(vals)) if vals else 0.0
-            group_stats[g_key] = (gmean, math.sqrt(gvar))
-
-    semantic_outliers: list[dict[str, Any]] = []
-    outlier_urls: set[str] = set()
-    page_peer_metrics: dict[str, dict[str, Any]] = {}
-
-    for i, p in enumerate(norm_pages):
-        ui = p["url"]
-        avg_site = round(site_avgs[i], 4)
-        avg_cat = avg_cats[i]
-        g_key, g_scope, _g_members = page_group_keys[i]
-        csim_raw = centroid_sims_raw[i]
-        centroid_sim = round(csim_raw, 4)
-        gmean, gstd = group_stats[g_key]
-        z_score_raw = ((csim_raw - gmean) / gstd) if gstd > 1e-9 else 0.0
-        z_score = round(z_score_raw, 2)
-
-        page_peer_metrics[ui] = {
-            "avg_site_similarity": avg_site,
-            "avg_category_similarity": avg_cat,
-            "centroid_similarity": centroid_sim,
-            "z_score": z_score,
-        }
-
-        if n >= 3 and (
-            csim_raw < outlier_th
-            or (gstd > 0.05 and z_score_raw <= -1.25 and csim_raw < stat_outlier_cap)
-        ):
-            outlier_urls.add(ui)
-            semantic_outliers.append(
-                {
-                    "url": ui,
-                    "title": p["title"],
-                    "category": p["category"],
-                    "centroid_similarity": centroid_sim,
-                    "avg_site_similarity": avg_site,
-                    "avg_category_similarity": avg_cat,
-                    "z_score": z_score,
-                    "reason": (
-                        f"Low semantic cohesion with {g_scope} "
-                        f"centroid ({centroid_sim:.3f}, z={z_score:+.2f})."
-                    ),
-                }
-            )
-    semantic_outliers.sort(key=lambda r: (r["centroid_similarity"], r["url"]))
+    outlier_urls, page_peer_metrics, semantic_outliers = _semantic_peer_metrics(
+        norm_pages=norm_pages,
+        sim_matrix=sim_matrix,
+        norm_urls=norm_urls,
+        corpus=corpus,
+        vector_models=vector_models,
+        model_names=model_names,
+        n=n,
+        outlier_th=outlier_th,
+        stat_outlier_cap=stat_outlier_cap,
+    )
 
     # 4. Diagnostic 4: Passage Fan-Out Coverage & Anaphora Check
     fanout_coverage: list[dict[str, Any]] = []
@@ -2135,60 +2169,16 @@ def run_semantic_audit(
     pca_matrix, pca_backend = _build_pca_feature_matrix(norm_urls, vector_models, corpus["tfidf_vecs"])
     pca_res = compute_pca_2d(pca_matrix)
 
-    pages_out: list[dict[str, Any]] = []
-    disposition_counts: Counter[str] = Counter()
-
-    for idx, p in enumerate(norm_pages):
-        ui = p["url"]
-        fc = fanout_by_url[ui]
-        ana = anaphora_by_url.get(ui, [])
-        reasons: list[str] = []
-
-        if ui in cannibal_urls:
-            reasons.append("cannibalization_pair")
-        if ui in outlier_urls:
-            reasons.append("semantic_outlier")
-        if fc["query_count"] > 0 and fc["coverage_pct"] is not None and fc["coverage_pct"] < 75.0:
-            reasons.append(f"fanout_coverage_low ({fc['coverage_pct']}%)")
-        if ana:
-            reasons.append(f"anaphora_weak_h2 ({len(ana)})")
-        if ui in link_gap_urls:
-            reasons.append("missing_internal_link_in_cluster")
-
-        if ui in cannibal_urls:
-            disposition = "MERGE_CANDIDATE"
-        elif ui in outlier_urls:
-            disposition = "ISOLATED_OUTLIER"
-        elif fc["query_count"] > 0 and fc["coverage_pct"] is not None and fc["coverage_pct"] < 75.0:
-            disposition = "EXPAND_FANOUT"
-        elif ana:
-            disposition = "REWRITE_PASSAGE"
-        elif ui in link_gap_urls:
-            disposition = "ADD_INTERNAL_LINKS"
-        else:
-            disposition = "KEEP"
-
-        disposition_counts[disposition] += 1
-        x_coord, y_coord = pca_res["coords"][idx]
-        peers_m = page_peer_metrics[ui]
-
-        pages_out.append(
-            {
-                "url": ui,
-                "title": p["title"],
-                "category": p["category"],
-                "target_query": p["target_query"] or None,
-                "disposition": disposition,
-                "reasons": reasons,
-                "passage_count": len(p["passages"]),
-                "fanout_coverage_pct": fc["coverage_pct"],
-                "anaphora_warning_count": len(ana),
-                "centroid_similarity": peers_m["centroid_similarity"],
-                "avg_site_similarity": peers_m["avg_site_similarity"],
-                "avg_category_similarity": peers_m["avg_category_similarity"],
-                "pca": {"x": x_coord, "y": y_coord},
-            }
-        )
+    disposition_counts, pages_out = _semantic_dispositions(
+        norm_pages=norm_pages,
+        fanout_by_url=fanout_by_url,
+        anaphora_by_url=anaphora_by_url,
+        cannibal_urls=cannibal_urls,
+        outlier_urls=outlier_urls,
+        link_gap_urls=link_gap_urls,
+        pca_res=pca_res,
+        page_peer_metrics=page_peer_metrics,
+    )
 
     total_fanout_queries = sum(fc["query_count"] for fc in fanout_by_url.values())
     total_fanout_covered = sum(len(fc["covered_queries"]) for fc in fanout_by_url.values())

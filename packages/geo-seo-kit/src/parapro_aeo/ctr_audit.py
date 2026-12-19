@@ -779,6 +779,195 @@ def audit_page_snippet(page: dict[str, Any], widths_cfg: dict[str, Any]) -> dict
     }
 
 
+def _evaluate_ctr_rows(
+    eligible_input_rows,
+    budget,
+    curve_cfg,
+    pages_by_canon,
+    min_impressions,
+    deficit_ratio,
+    min_missed_clicks,
+    include_snippet_issues,
+):
+    evaluated_rows: list[dict[str, Any]] = []
+    opportunities: list[dict[str, Any]] = []
+    joined_matches = 0
+    unmatched_gsc_urls = 0
+    below_impressions_skipped = 0
+    ctr_mismatch_warnings = 0
+
+    for r in eligible_input_rows:
+        if budget is not None:
+            budget.check("run_ctr_audit.evaluate")
+        pos = float(r["position"])
+        imp = int(r["impressions"])
+        clicks = int(r["clicks"])
+        actual_ctr, supplied_ctr, mismatch_warning = resolve_ctr_fraction(r.get("ctr"), clicks, imp)
+        if mismatch_warning is not None:
+            ctr_mismatch_warnings += 1
+
+        exp_ctr = expected_ctr_for_position(pos, curve_cfg)
+        ctr_gap = round(exp_ctr - actual_ctr, 6)
+        missed_clicks = round(max(0.0, (exp_ctr - actual_ctr) * imp), 2)
+
+        canon = r.get("canonical_url")
+        snippet = pages_by_canon.get(canon) if canon else None
+        if canon:
+            if snippet is not None:
+                joined_matches += 1
+            elif pages_by_canon:
+                unmatched_gsc_urls += 1
+
+        eligible_imp = imp >= min_impressions
+        if not eligible_imp:
+            below_impressions_skipped += 1
+
+        ctr_underperforming = (
+            eligible_imp
+            and actual_ctr < (exp_ctr * deficit_ratio)
+            and missed_clicks >= min_missed_clicks
+        )
+
+        snippet_issues = snippet["issues"] if snippet else []
+        snippet_actionable = bool(snippet and snippet["snippet_flagged"])
+        flagged = ctr_underperforming or (include_snippet_issues and eligible_imp and snippet_actionable)
+
+        reasons: list[str] = []
+        if ctr_underperforming:
+            reasons.append("ctr_below_curve")
+        if include_snippet_issues and eligible_imp and snippet_actionable:
+            reasons.extend(i["code"] for i in snippet_issues if i["severity"] in ("high", "medium"))
+
+        opportunity_score = round(
+            missed_clicks + (10.0 if (include_snippet_issues and eligible_imp and snippet_actionable) else 0.0),
+            4,
+        )
+
+        row_out = {
+            "url": r.get("url"),
+            "canonical_url": canon,
+            "query": r.get("query"),
+            "scope": r.get("scope") or "web",
+            "clicks": clicks,
+            "impressions": imp,
+            "actual_ctr": actual_ctr,
+            "supplied_ctr": supplied_ctr,
+            "expected_ctr": exp_ctr,
+            "ctr_gap": ctr_gap,
+            "ctr_mismatch_warning": mismatch_warning,
+            "estimated_missed_clicks": missed_clicks,
+            "opportunity_score": opportunity_score,
+            "position": pos,
+            "ctr_underperforming": ctr_underperforming,
+            "snippet_joined": snippet is not None,
+            "title": snippet["title"] if snippet else None,
+            "title_px": snippet["title_px"] if snippet else None,
+            "title_width_confidence": snippet["title_width_confidence"] if snippet else None,
+            "desc_px": snippet["desc_px"] if snippet else None,
+            "desc_width_confidence": snippet["desc_width_confidence"] if snippet else None,
+            "width_confidence": snippet["width_confidence"] if snippet else None,
+            "width_confidence_note": snippet["width_confidence_note"] if snippet else None,
+            "snippet_issues": snippet_issues,
+            "flagged": flagged,
+            "flag_reasons": reasons,
+        }
+        evaluated_rows.append(row_out)
+        if flagged:
+            opportunities.append(row_out)
+    return below_impressions_skipped, ctr_mismatch_warnings, evaluated_rows, joined_matches, opportunities, unmatched_gsc_urls
+
+
+def _ctr_join_mode(eligible_input_rows, pages_by_canon):
+    has_gsc_urls = any(bool(r.get("canonical_url")) for r in eligible_input_rows)
+    if has_gsc_urls and pages_by_canon:
+        join_mode = "joined_by_canonical_url"
+    elif has_gsc_urls:
+        join_mode = "gsc_only_with_urls"
+    elif pages_by_canon:
+        join_mode = "query_only_unjoined"
+    else:
+        join_mode = "query_only_no_pages"
+    return join_mode
+
+
+def _prepare_ctr_rows(normalized_input_rows, budget, max_position):
+    skipped_generative_ai_rows = 0
+    skipped_invalid_rows = 0
+    skipped_out_of_range_rows = 0
+    eligible_input_rows: list[dict[str, Any]] = []
+    for r in normalized_input_rows:
+        if budget is not None:
+            budget.check("run_ctr_audit.filter")
+        if str(r.get("scope") or "").strip() == "generativeAi":
+            skipped_generative_ai_rows += 1
+            continue
+        if r["impressions"] <= 0 or r["position"] is None:
+            skipped_invalid_rows += 1
+            continue
+        pos_raw = float(r["position"])
+        if pos_raw < 1.0 or pos_raw > max_position:
+            skipped_out_of_range_rows += 1
+            continue
+        eligible_input_rows.append(r)
+
+    # Deterministic, order-independent aggregation of duplicate (canonical_url, query) rows
+    grouped_rows: dict[tuple[str | None, str | None], list[dict[str, Any]]] = {}
+    for r in eligible_input_rows:
+        gkey = (r.get("canonical_url"), r.get("query"))
+        grouped_rows.setdefault(gkey, []).append(r)
+
+    deduped_input_rows: list[dict[str, Any]] = []
+    for gkey in sorted(grouped_rows.keys(), key=lambda k: (k[0] is None, k[0] or "", k[1] is None, k[1] or "")):
+        grp = grouped_rows[gkey]
+        if len(grp) == 1:
+            deduped_input_rows.append(grp[0])
+            continue
+        ordered_grp = sorted(
+            grp,
+            key=lambda x: (
+                str(x.get("url") or ""),
+                int(x["clicks"]),
+                int(x["impressions"]),
+                float(x["position"]),
+                str(x.get("scope") or ""),
+                "" if x.get("ctr") is None else str(x.get("ctr")),
+            ),
+        )
+        total_clicks = sum(int(x["clicks"]) for x in ordered_grp)
+        total_imp = sum(int(x["impressions"]) for x in ordered_grp)
+        # Eligible rows have positive impressions. Downstream missed-click
+        # estimates require a representable total even with normalized weights.
+        if total_imp > sys.float_info.max:
+            raise ValueError("Combined impressions exceed the supported numeric range")
+        weighted = sum(x["position"] * x["impressions"] for x in ordered_grp)
+        if math.isfinite(weighted):
+            merged_pos = weighted / total_imp
+        else:
+            merged_pos = math.fsum(x["position"] * (x["impressions"] / total_imp) for x in ordered_grp)
+        canon_u = gkey[0]
+        if canon_u is not None and any(x.get("url") == canon_u for x in ordered_grp):
+            merged_url: str | None = canon_u
+        else:
+            raw_urls = sorted(str(x["url"]) for x in ordered_grp if x.get("url"))
+            merged_url = raw_urls[0] if raw_urls else None
+        scopes = sorted({str(x.get("scope") or "web") for x in ordered_grp})
+        merged_scope = "web" if "web" in scopes else (scopes[0] if scopes else "web")
+        deduped_input_rows.append(
+            {
+                "url": merged_url,
+                "canonical_url": canon_u,
+                "query": gkey[1],
+                "scope": merged_scope,
+                "clicks": total_clicks,
+                "impressions": total_imp,
+                "ctr": None,
+                "position": merged_pos,
+            }
+        )
+    eligible_input_rows = deduped_input_rows
+    return eligible_input_rows, skipped_generative_ai_rows, skipped_invalid_rows, skipped_out_of_range_rows
+
+
 def run_ctr_audit(
     gsc_rows: list[dict[str, Any]],
     *,
@@ -870,176 +1059,36 @@ def run_ctr_audit(
         if warnings:
             diagnostics["query_warnings"] = warnings
 
-    skipped_generative_ai_rows = 0
-    skipped_invalid_rows = 0
-    skipped_out_of_range_rows = 0
-    eligible_input_rows: list[dict[str, Any]] = []
-    for r in normalized_input_rows:
-        if budget is not None:
-            budget.check("run_ctr_audit.filter")
-        if str(r.get("scope") or "").strip() == "generativeAi":
-            skipped_generative_ai_rows += 1
-            continue
-        if r["impressions"] <= 0 or r["position"] is None:
-            skipped_invalid_rows += 1
-            continue
-        pos_raw = float(r["position"])
-        if pos_raw < 1.0 or pos_raw > max_position:
-            skipped_out_of_range_rows += 1
-            continue
-        eligible_input_rows.append(r)
+    (
+        eligible_input_rows,
+        skipped_generative_ai_rows,
+        skipped_invalid_rows,
+        skipped_out_of_range_rows,
+    ) = _prepare_ctr_rows(
+        normalized_input_rows,
+        budget,
+        max_position,
+    )
 
-    # Deterministic, order-independent aggregation of duplicate (canonical_url, query) rows
-    grouped_rows: dict[tuple[str | None, str | None], list[dict[str, Any]]] = {}
-    for r in eligible_input_rows:
-        gkey = (r.get("canonical_url"), r.get("query"))
-        grouped_rows.setdefault(gkey, []).append(r)
+    join_mode = _ctr_join_mode(eligible_input_rows, pages_by_canon)
 
-    deduped_input_rows: list[dict[str, Any]] = []
-    for gkey in sorted(grouped_rows.keys(), key=lambda k: (k[0] is None, k[0] or "", k[1] is None, k[1] or "")):
-        grp = grouped_rows[gkey]
-        if len(grp) == 1:
-            deduped_input_rows.append(grp[0])
-            continue
-        ordered_grp = sorted(
-            grp,
-            key=lambda x: (
-                str(x.get("url") or ""),
-                int(x["clicks"]),
-                int(x["impressions"]),
-                float(x["position"]),
-                str(x.get("scope") or ""),
-                "" if x.get("ctr") is None else str(x.get("ctr")),
-            ),
-        )
-        total_clicks = sum(int(x["clicks"]) for x in ordered_grp)
-        total_imp = sum(int(x["impressions"]) for x in ordered_grp)
-        # Eligible rows have positive impressions. Downstream missed-click
-        # estimates require a representable total even with normalized weights.
-        if total_imp > sys.float_info.max:
-            raise ValueError("Combined impressions exceed the supported numeric range")
-        weighted = sum(x["position"] * x["impressions"] for x in ordered_grp)
-        if math.isfinite(weighted):
-            merged_pos = weighted / total_imp
-        else:
-            merged_pos = math.fsum(x["position"] * (x["impressions"] / total_imp) for x in ordered_grp)
-        canon_u = gkey[0]
-        if canon_u is not None and any(x.get("url") == canon_u for x in ordered_grp):
-            merged_url: str | None = canon_u
-        else:
-            raw_urls = sorted(str(x["url"]) for x in ordered_grp if x.get("url"))
-            merged_url = raw_urls[0] if raw_urls else None
-        scopes = sorted({str(x.get("scope") or "web") for x in ordered_grp})
-        merged_scope = "web" if "web" in scopes else (scopes[0] if scopes else "web")
-        deduped_input_rows.append(
-            {
-                "url": merged_url,
-                "canonical_url": canon_u,
-                "query": gkey[1],
-                "scope": merged_scope,
-                "clicks": total_clicks,
-                "impressions": total_imp,
-                "ctr": None,
-                "position": merged_pos,
-            }
-        )
-    eligible_input_rows = deduped_input_rows
-
-    has_gsc_urls = any(bool(r.get("canonical_url")) for r in eligible_input_rows)
-    if has_gsc_urls and pages_by_canon:
-        join_mode = "joined_by_canonical_url"
-    elif has_gsc_urls:
-        join_mode = "gsc_only_with_urls"
-    elif pages_by_canon:
-        join_mode = "query_only_unjoined"
-    else:
-        join_mode = "query_only_no_pages"
-
-    evaluated_rows: list[dict[str, Any]] = []
-    opportunities: list[dict[str, Any]] = []
-    joined_matches = 0
-    unmatched_gsc_urls = 0
-    below_impressions_skipped = 0
-    ctr_mismatch_warnings = 0
-
-    for r in eligible_input_rows:
-        if budget is not None:
-            budget.check("run_ctr_audit.evaluate")
-        pos = float(r["position"])
-        imp = int(r["impressions"])
-        clicks = int(r["clicks"])
-        actual_ctr, supplied_ctr, mismatch_warning = resolve_ctr_fraction(r.get("ctr"), clicks, imp)
-        if mismatch_warning is not None:
-            ctr_mismatch_warnings += 1
-
-        exp_ctr = expected_ctr_for_position(pos, curve_cfg)
-        ctr_gap = round(exp_ctr - actual_ctr, 6)
-        missed_clicks = round(max(0.0, (exp_ctr - actual_ctr) * imp), 2)
-
-        canon = r.get("canonical_url")
-        snippet = pages_by_canon.get(canon) if canon else None
-        if canon:
-            if snippet is not None:
-                joined_matches += 1
-            elif pages_by_canon:
-                unmatched_gsc_urls += 1
-
-        eligible_imp = imp >= min_impressions
-        if not eligible_imp:
-            below_impressions_skipped += 1
-
-        ctr_underperforming = (
-            eligible_imp
-            and actual_ctr < (exp_ctr * deficit_ratio)
-            and missed_clicks >= min_missed_clicks
-        )
-
-        snippet_issues = snippet["issues"] if snippet else []
-        snippet_actionable = bool(snippet and snippet["snippet_flagged"])
-        flagged = ctr_underperforming or (include_snippet_issues and eligible_imp and snippet_actionable)
-
-        reasons: list[str] = []
-        if ctr_underperforming:
-            reasons.append("ctr_below_curve")
-        if include_snippet_issues and eligible_imp and snippet_actionable:
-            reasons.extend(i["code"] for i in snippet_issues if i["severity"] in ("high", "medium"))
-
-        opportunity_score = round(
-            missed_clicks + (10.0 if (include_snippet_issues and eligible_imp and snippet_actionable) else 0.0),
-            4,
-        )
-
-        row_out = {
-            "url": r.get("url"),
-            "canonical_url": canon,
-            "query": r.get("query"),
-            "scope": r.get("scope") or "web",
-            "clicks": clicks,
-            "impressions": imp,
-            "actual_ctr": actual_ctr,
-            "supplied_ctr": supplied_ctr,
-            "expected_ctr": exp_ctr,
-            "ctr_gap": ctr_gap,
-            "ctr_mismatch_warning": mismatch_warning,
-            "estimated_missed_clicks": missed_clicks,
-            "opportunity_score": opportunity_score,
-            "position": pos,
-            "ctr_underperforming": ctr_underperforming,
-            "snippet_joined": snippet is not None,
-            "title": snippet["title"] if snippet else None,
-            "title_px": snippet["title_px"] if snippet else None,
-            "title_width_confidence": snippet["title_width_confidence"] if snippet else None,
-            "desc_px": snippet["desc_px"] if snippet else None,
-            "desc_width_confidence": snippet["desc_width_confidence"] if snippet else None,
-            "width_confidence": snippet["width_confidence"] if snippet else None,
-            "width_confidence_note": snippet["width_confidence_note"] if snippet else None,
-            "snippet_issues": snippet_issues,
-            "flagged": flagged,
-            "flag_reasons": reasons,
-        }
-        evaluated_rows.append(row_out)
-        if flagged:
-            opportunities.append(row_out)
+    (
+        below_impressions_skipped,
+        ctr_mismatch_warnings,
+        evaluated_rows,
+        joined_matches,
+        opportunities,
+        unmatched_gsc_urls,
+    ) = _evaluate_ctr_rows(
+        eligible_input_rows=eligible_input_rows,
+        budget=budget,
+        curve_cfg=curve_cfg,
+        pages_by_canon=pages_by_canon,
+        min_impressions=min_impressions,
+        deficit_ratio=deficit_ratio,
+        min_missed_clicks=min_missed_clicks,
+        include_snippet_issues=include_snippet_issues,
+    )
 
     def _sort_key(x: dict[str, Any]) -> tuple[Any, ...]:
         return (

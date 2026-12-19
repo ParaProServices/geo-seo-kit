@@ -75,27 +75,7 @@ def _is_high_intent(url: str) -> bool:
     return any(tok in p for tok in HIGH_INTENT_TOKENS)
 
 
-def analyze_link_graph(
-    pages: list[dict[str, Any]],
-    *,
-    root_url: str | None = None,
-    sitemap_urls: list[str] | None = None,
-    damping: float = 0.85,
-    iterations: int = 30,
-) -> dict[str, Any]:
-    """Compute click depth, inbound/outbound degrees, PageRank equity (0-100), orphans, and recommendations."""
-    if not pages:
-        raise ValueError("pages must be a non-empty list")
-
-    nodes: set[str] = set()
-    outbound: dict[str, set[str]] = defaultdict(set)
-    inbound: dict[str, set[str]] = defaultdict(set)
-
-    anchors: dict[str, set[str]] = defaultdict(set)
-    internal_links: set[tuple[str, str]] = set()
-    canonicals: dict[str, str] = {}
-    noindex: set[str] = set()
-    ordered_urls: list[str] = []
+def _collect_graph_links(pages, nodes, ordered_urls, noindex, canonicals, outbound, internal_links, anchors):
     for p in pages:
         if not isinstance(p, dict):
             continue
@@ -134,6 +114,30 @@ def analyze_link_graph(
             internal_links.add((source, t))
             if anchor and anchor not in GENERIC_ANCHORS:
                 anchors[anchor].add(t)
+
+
+def analyze_link_graph(
+    pages: list[dict[str, Any]],
+    *,
+    root_url: str | None = None,
+    sitemap_urls: list[str] | None = None,
+    damping: float = 0.85,
+    iterations: int = 30,
+) -> dict[str, Any]:
+    """Compute click depth, inbound/outbound degrees, PageRank equity (0-100), orphans, and recommendations."""
+    if not pages:
+        raise ValueError("pages must be a non-empty list")
+
+    nodes: set[str] = set()
+    outbound: dict[str, set[str]] = defaultdict(set)
+    inbound: dict[str, set[str]] = defaultdict(set)
+
+    anchors: dict[str, set[str]] = defaultdict(set)
+    internal_links: set[tuple[str, str]] = set()
+    canonicals: dict[str, str] = {}
+    noindex: set[str] = set()
+    ordered_urls: list[str] = []
+    _collect_graph_links(pages, nodes, ordered_urls, noindex, canonicals, outbound, internal_links, anchors)
 
     if not ordered_urls:
         raise ValueError("No valid page URLs found in input")

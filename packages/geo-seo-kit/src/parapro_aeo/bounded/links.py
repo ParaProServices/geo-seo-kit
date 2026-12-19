@@ -96,13 +96,7 @@ def _origin_to_base_url(origin):
     return f"{scheme}://{netloc}/"
 
 
-def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
-    """Compute BFS click depth, orphan pages, PageRank equity (0-100), and link recommendations offline."""
-    nodes = set()
-    outbound = defaultdict(set)
-    inbound = defaultdict(set)
-    ordered = []
-    warnings = []
+def _resolve_graph_origins(root_url, pages, warnings):
     explicit_root_raw = str(root_url or "").strip() if root_url else ""
     explicit_root_norm = _norm_graph_url(explicit_root_raw) if explicit_root_raw else ""
     explicit_root_origin = _url_origin(explicit_root_norm) if explicit_root_norm else None
@@ -155,6 +149,21 @@ def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
             ):
                 relative_base_url = cand_resolved
                 break
+    return base_origin_url, explicit_root_raw, internal_origins, relative_base_url
+
+
+def analyze_link_graph(pages, root_url=None, sitemap_urls=None):
+    """Compute BFS click depth, orphan pages, PageRank equity (0-100), and link recommendations offline."""
+    nodes = set()
+    outbound = defaultdict(set)
+    inbound = defaultdict(set)
+    ordered = []
+    warnings = []
+    base_origin_url, explicit_root_raw, internal_origins, relative_base_url = _resolve_graph_origins(
+        root_url,
+        pages,
+        warnings,
+    )
 
     page_records = []
     for p in pages:

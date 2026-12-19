@@ -165,9 +165,17 @@ def benchmark(args, root):
         args.baseline_dir / f"{name}-0.7.0-py3-none-any.whl"
         for name in ("geo_seo_kit", "geo_seo_kit_mcp")
     ]
-    candidate = [
-        build(args.repo, root, slug) for slug in ("geo-seo-kit", "geo-seo-mcp")
-    ]
+    if args.candidate_dir is None:
+        candidate = [
+            build(args.repo, root, slug) for slug in ("geo-seo-kit", "geo-seo-mcp")
+        ]
+    else:
+        candidate = []
+        for name in ("geo_seo_kit", "geo_seo_kit_mcp"):
+            wheel, = args.candidate_dir.glob(f"{name}-*-py3-none-any.whl")
+            candidate.append(wheel.resolve())
+    for wheel in (*release, *candidate):
+        print(wheel.name, hashlib.sha256(wheel.read_bytes()).hexdigest(), flush=True)
     with ExitStack() as stack:
         workers = []
         for i, wheels in enumerate((release, candidate)):
@@ -233,6 +241,7 @@ if __name__ == "__main__":
             "--repo", type=Path, default=Path(__file__).resolve().parents[1]
         )
         parser.add_argument("--baseline-dir", type=Path, required=True)
+        parser.add_argument("--candidate-dir", type=Path, help="Use prebuilt Kit and MCP wheels")
         with tempfile.TemporaryDirectory() as tmp:
             print(platform.python_version(), SEED, flush=True)
             benchmark(parser.parse_args(), Path(tmp))

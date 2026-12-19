@@ -333,6 +333,32 @@ class Page(HTMLParser):
             idx = len(self.hidden) - 1 - self.hidden[::-1].index("head")
             del self.hidden[idx:]
 
+    def _read_meta(self, tag, a):
+        if tag == "meta":
+            mname = a.get("name", "").lower()
+            mcontent = a.get("content", "").strip()
+            if mname == "robots":
+                self.noindex |= self.facade._has_noindex(mcontent, is_header=False)
+                na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
+                self.noarchive_meta |= na
+                if ag is not None and (
+                    self.ai_grounding_meta is None
+                    or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
+                ):
+                    self.ai_grounding_meta = ag
+            elif mname == "bingbot":
+                na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
+                self.noarchive_meta |= na
+                if ag is not None and (
+                    self.ai_grounding_meta is None
+                    or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
+                ):
+                    self.ai_grounding_meta = ag
+            elif mname == "description" and mcontent and not self.description:
+                self.description = " ".join(mcontent.split())
+            elif mname == "viewport" and mcontent:
+                self.has_viewport = True
+
     def handle_starttag(self, tag, attrs):
         if tag == "template":
             self.template_depth += 1
@@ -399,30 +425,7 @@ class Page(HTMLParser):
         ):
             self.blocks += 1
             self.script = []
-        if tag == "meta":
-            mname = a.get("name", "").lower()
-            mcontent = a.get("content", "").strip()
-            if mname == "robots":
-                self.noindex |= self.facade._has_noindex(mcontent, is_header=False)
-                na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
-                self.noarchive_meta |= na
-                if ag is not None and (
-                    self.ai_grounding_meta is None
-                    or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
-                ):
-                    self.ai_grounding_meta = ag
-            elif mname == "bingbot":
-                na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
-                self.noarchive_meta |= na
-                if ag is not None and (
-                    self.ai_grounding_meta is None
-                    or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
-                ):
-                    self.ai_grounding_meta = ag
-            elif mname == "description" and mcontent and not self.description:
-                self.description = " ".join(mcontent.split())
-            elif mname == "viewport" and mcontent:
-                self.has_viewport = True
+        self._read_meta(tag, a)
         if (
             tag in ("title", "meta", "link")
             and self.body

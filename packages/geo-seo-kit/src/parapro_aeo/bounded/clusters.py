@@ -6,7 +6,6 @@ import re
 import time
 from collections import Counter, defaultdict
 from html.parser import HTMLParser
-from operator import mul
 from urllib.parse import urljoin, urlsplit
 
 from parapro_aeo.bounded.brand import _WORD_RE
@@ -643,95 +642,6 @@ def _dense_dot(v1, v2, dot_seq):
     return max(-1.0, min(1.0, total))
 
 
-def _power_iteration_top2(gram):
-    """Deterministic pure-Python power iteration with deflation for top-2 eigenpairs of PSD Gram matrix."""
-    n = len(gram)
-    if n <= 1:
-        return [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
-
-    total_var = sum(gram[i][i] for i in range(n))
-    if total_var <= 1e-12:
-        return [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
-
-    def _matvec(mat, vec):
-        return [sum(map(mul, row, vec)) for row in mat]
-
-    def _orth_mean(vec):
-        mean_v = sum(vec) / n
-        return [v - mean_v for v in vec]
-
-    def _normalize(vec):
-        norm = math.sqrt(sum(v * v for v in vec))
-        if norm <= 1e-12:
-            return None
-        return [v / norm for v in vec]
-
-    def _canonical_sign(vec):
-        best_idx = max(range(n), key=lambda idx: abs(vec[idx]))
-        if vec[best_idx] < 0.0:
-            return [-v for v in vec]
-        return vec
-
-    def _find_eigenpair(mat, prev_vec=None):
-        seeds = (
-            [math.sin(i + 1.0) + 0.5 * math.cos(2.0 * i + 0.5) for i in range(n)],
-            [math.cos(1.7 * i + 0.3) - 0.3 * math.sin(3.1 * i + 1.1) for i in range(n)],
-            [(1.0 if i == 0 else (-1.0 if i == 1 else 0.0)) for i in range(n)],
-        )
-        for seed in seeds:
-            v = _orth_mean(seed)
-            if prev_vec is not None:
-                proj = sum(a * b for a, b in zip(v, prev_vec))
-                v = [a - proj * b for a, b in zip(v, prev_vec)]
-            v = _normalize(v)
-            if v is None:
-                continue
-            for _ in range(80):
-                w = _matvec(mat, v)
-                w = _orth_mean(w)
-                if prev_vec is not None:
-                    proj = sum(a * b for a, b in zip(w, prev_vec))
-                    w = [a - proj * b for a, b in zip(w, prev_vec)]
-                w_norm = _normalize(w)
-                if w_norm is None:
-                    v = None
-                    break
-                diff = sum((a - b) * (a - b) for a, b in zip(v, w_norm))
-                v = w_norm
-                if diff < 1e-16:
-                    break
-            if v is None:
-                continue
-            mv = _matvec(mat, v)
-            lam = sum(a * b for a, b in zip(v, mv))
-            if lam > 1e-12:
-                return lam, _canonical_sign(v)
-        return 0.0, [0.0] * n
-
-    lam1, u1 = _find_eigenpair(gram)
-    if lam1 <= 1e-12:
-        return [0.0] * n, [0.0] * n, 0.0, 0.0, 0.0
-
-    # Deflate Gram matrix for PC2
-    gram2 = [
-        [gram[i][j] - lam1 * u1[i] * u1[j] for j in range(n)]
-        for i in range(n)
-    ]
-    lam2, u2 = _find_eigenpair(gram2, prev_vec=u1)
-    if lam2 < 0.0:
-        lam2 = 0.0
-
-    s1 = math.sqrt(lam1)
-    s2 = math.sqrt(lam2)
-    xs = [s1 * val for val in u1]
-    ys = [s2 * val for val in u2]
-
-    pc1_pct = round(min(100.0, 100.0 * lam1 / total_var), 2)
-    pc2_pct = round(min(100.0 - pc1_pct, 100.0 * lam2 / total_var), 2) if lam2 > 0.0 else 0.0
-    var_pct = round(min(100.0, 100.0 * (lam1 + lam2) / total_var), 2)
-    return xs, ys, var_pct, pc1_pct, pc2_pct
-
-
 def _compute_pca_2d(pages, sim_matrix, dot_seq):
     """Compute deterministic 2D PCA over the implicitly double-centered similarity/kernel matrix."""
     n = len(pages)
@@ -878,25 +788,205 @@ def _score_query_against_passages(query, passages, passage_tokens, idf_map):
     return best_score, best_heading, best_excerpt
 
 
-def audit_semantic_clusters(
-    pages,
-    vectors=None,
-    cannibal_threshold=0.85,
-    link_gap_threshold=0.65,
-    fanout_threshold=0.25,
-    include_pca=True,
-    *, dot_seq, budget_seconds, max_pages, max_html_chars,
+def _cluster_fanout_coverage(parsed_pages, idf_map, fanout_t):
+    all_covered = []
+    all_missing = []
+    all_anaphora = []
+    fanout_pages = []
+    expand_fanout_indices = set()
+    anaphora_indices = set()
+
+    for idx, p in enumerate(parsed_pages):
+        p_anaphora = p["anaphora_warnings"]
+        if p_anaphora:
+            anaphora_indices.add(idx)
+            all_anaphora.extend(p_anaphora)
+
+        queries = list(p["fanout_queries"])
+        if not queries and p["target_query"]:
+            queries = [p["target_query"]]
+
+        passages = p["passages"]
+        passage_tokens = [_tokenize(psg["text"]) for psg in passages] if queries else []
+
+        page_cov = []
+        page_miss = []
+        for q in queries:
+            best_score, best_heading, best_excerpt = _score_query_against_passages(
+                q, passages, passage_tokens, idf_map
+            )
+            if best_score >= fanout_t:
+                rec = {
+                    "url": p["url"],
+                    "query": q,
+                    "best_score": round(best_score, 4),
+                    "best_heading": best_heading or None,
+                    "passage_excerpt": best_excerpt,
+                }
+                page_cov.append(rec)
+                all_covered.append(rec)
+            else:
+                rec = {
+                    "url": p["url"],
+                    "query": q,
+                    "best_score": round(best_score, 4),
+                }
+                page_miss.append(rec)
+                all_missing.append(rec)
+
+        if page_miss:
+            expand_fanout_indices.add(idx)
+
+        q_total = len(queries)
+        fanout_pages.append(
+            {
+                "url": p["url"],
+                "passage_count": len(passages),
+                "total_queries": q_total,
+                "covered_queries": page_cov,
+                "missing_queries": page_miss,
+                "coverage_pct": round(100.0 * len(page_cov) / q_total, 1) if q_total else None,
+                "anaphora_warnings": p_anaphora,
+            }
+        )
+
+    total_fq = len(all_covered) + len(all_missing)
+    overall_fanout_pct = round(100.0 * len(all_covered) / total_fq, 1) if total_fq else None
+
+    fanout_coverage = {
+        "total_queries": total_fq,
+        "covered_count": len(all_covered),
+        "missing_count": len(all_missing),
+        "coverage_pct": overall_fanout_pct,
+        "covered_queries": all_covered,
+        "missing_queries": all_missing,
+        "anaphora_warnings": all_anaphora,
+        "pages": fanout_pages,
+    }
+    return all_anaphora, anaphora_indices, expand_fanout_indices, fanout_coverage, overall_fanout_pct
+
+
+def _cluster_outliers(parsed_pages, n, sim_matrix, backend):
+    cat_groups = defaultdict(list)
+    for idx, p in enumerate(parsed_pages):
+        if p["category"]:
+            cat_groups[p["category"]].append(idx)
+
+    group_cache = {}
+    all_members = list(range(n))
+
+    def _get_group_sums(group_key, members):
+        cached = group_cache.get(group_key)
+        if cached is not None:
+            return cached
+        if group_key == ("site", None):
+            row_sums = {i: sum(sim_matrix[i]) for i in members}
+        else:
+            row_sums = {i: sum(sim_matrix[i][b] for b in members) for i in members}
+        total_sum = sum(row_sums.values())
+        cached = (total_sum, row_sums)
+        group_cache[group_key] = cached
+        return cached
+
+    centroid_sims = [None] * n
+    centroid_scopes = [None] * n
+    group_members_for_page = {}
+
+    for idx, p in enumerate(parsed_pages):
+        cat = p["category"]
+        if cat and len(cat_groups[cat]) >= 3:
+            members = cat_groups[cat]
+            scope = "category"
+            group_key = ("category", cat)
+        elif n >= 3:
+            members = all_members
+            scope = "site"
+            group_key = ("site", None)
+        else:
+            continue
+        # Cosine similarity to leave-one-out centroid using kernel identity in O(1) per page:
+        # num = sum_{k in G, k != i} M[i][k] = R_G[i] - M[i][i]
+        # denom_sq = sum_{a,b in G \ {i}} M[a][b] = S_G - 2 * R_G[i] + M[i][i]
+        total_sum, row_sums = _get_group_sums(group_key, members)
+        self_sim = sim_matrix[idx][idx]
+        row_sum = row_sums[idx]
+        num = row_sum - self_sim
+        denom_sq = total_sum - 2.0 * row_sum + self_sim
+        csim = (num / math.sqrt(denom_sq)) if denom_sq > 1e-12 else 0.0
+        csim = max(-1.0, min(1.0, csim))
+        centroid_sims[idx] = csim
+        centroid_scopes[idx] = scope
+        group_members_for_page[idx] = members
+
+    abs_outlier_floor = 0.15 if backend == "vectors" else 0.08
+    stat_outlier_cap = 0.45 if backend == "vectors" else 0.25
+    semantic_outliers = []
+    outlier_indices = set()
+    for idx, csim in enumerate(centroid_sims):
+        if csim is None:
+            continue
+        members = group_members_for_page[idx]
+        group_vals = [centroid_sims[m] for m in members if centroid_sims[m] is not None]
+        gmean = sum(group_vals) / len(group_vals) if group_vals else 0.0
+        gvar = sum((v - gmean) ** 2 for v in group_vals) / len(group_vals) if group_vals else 0.0
+        gstd = math.sqrt(gvar)
+        is_outlier = (csim < abs_outlier_floor) or (
+            gstd > 0.05 and csim < gmean - 1.25 * gstd and csim < stat_outlier_cap
+        )
+        if is_outlier:
+            outlier_indices.add(idx)
+            scope = centroid_scopes[idx]
+            semantic_outliers.append(
+                {
+                    "url": parsed_pages[idx]["url"],
+                    "title": parsed_pages[idx]["title"],
+                    "category": parsed_pages[idx]["category"],
+                    "centroid_scope": scope,
+                    "centroid_similarity": round(csim, 4),
+                    "group_mean_similarity": round(gmean, 4),
+                    "reason": (
+                        f"Low cosine similarity ({csim:.2f}) to {scope} centroid "
+                        f"(group mean {gmean:.2f})."
+                    ),
+                }
+            )
+    return centroid_sims, outlier_indices, semantic_outliers
+
+
+def _cluster_similarity_matrix(
+    backend,
+    n,
+    vector_models,
+    aligned_vectors,
+    dot_seq,
+    sparse_vecs,
+    budget_seconds,
 ):
-    """Audit site pages offline for semantic cannibalization, link gaps, outliers, fan-out coverage, and 2D PCA."""
-    if not isinstance(pages, list) or not pages or len(pages) > max_pages:
-        raise ValueError(f"pages must be a list of 1..{max_pages} page objects")
-    if not isinstance(include_pca, bool):
-        raise ValueError("include_pca must be a boolean")
+    pair_model_scores = {}
+    if backend == "vectors":
+        sim_matrix = [[0.0] * n for _ in range(n)]
+        for i in range(n):
+            sim_matrix[i][i] = 1.0
+            for j in range(i + 1, n):
+                m_scores = {}
+                for mname in vector_models:
+                    vi = aligned_vectors[mname][i]
+                    vj = aligned_vectors[mname][j]
+                    if vi is not None and vj is not None:
+                        m_scores[mname] = _dense_dot(vi, vj, dot_seq)
+                if m_scores:
+                    sim = sum(m_scores.values()) / len(m_scores)
+                else:
+                    sim = _sparse_dot(sparse_vecs[i], sparse_vecs[j])
+                pair_model_scores[(i, j)] = m_scores
+                sim_matrix[i][j] = sim
+                sim_matrix[j][i] = sim
+    else:
+        sim_matrix = _build_sparse_sim_matrix(sparse_vecs, dot_seq=dot_seq, budget_seconds=budget_seconds)
+    return pair_model_scores, sim_matrix
 
-    cannibal_t = _validate_threshold(cannibal_threshold, "cannibal_threshold")
-    link_gap_t = _validate_threshold(link_gap_threshold, "link_gap_threshold")
-    fanout_t = _validate_threshold(fanout_threshold, "fanout_threshold")
 
+def _parse_cluster_pages(pages, max_html_chars):
     total_content_chars = 0
     parsed_pages = []
     seen_url_norms = set()
@@ -1022,6 +1112,29 @@ def audit_semantic_clusters(
                 "tokens": doc_tokens,
             }
         )
+    return parsed_pages
+
+
+def audit_semantic_clusters(
+    pages,
+    vectors=None,
+    cannibal_threshold=0.85,
+    link_gap_threshold=0.65,
+    fanout_threshold=0.25,
+    include_pca=True,
+    *, dot_seq, budget_seconds, max_pages, max_html_chars,
+):
+    """Audit site pages offline for semantic cannibalization, link gaps, outliers, fan-out coverage, and 2D PCA."""
+    if not isinstance(pages, list) or not pages or len(pages) > max_pages:
+        raise ValueError(f"pages must be a list of 1..{max_pages} page objects")
+    if not isinstance(include_pca, bool):
+        raise ValueError("include_pca must be a boolean")
+
+    cannibal_t = _validate_threshold(cannibal_threshold, "cannibal_threshold")
+    link_gap_t = _validate_threshold(link_gap_threshold, "link_gap_threshold")
+    fanout_t = _validate_threshold(fanout_threshold, "fanout_threshold")
+
+    parsed_pages = _parse_cluster_pages(pages, max_html_chars)
 
     n = len(parsed_pages)
     sparse_vecs, idf_map = _build_bm25_tfidf_vectors(
@@ -1038,27 +1151,15 @@ def audit_semantic_clusters(
         backend = "tfidf_bm25"
 
     # Compute pairwise similarity matrix & per-model similarities
-    pair_model_scores = {}
-    if backend == "vectors":
-        sim_matrix = [[0.0] * n for _ in range(n)]
-        for i in range(n):
-            sim_matrix[i][i] = 1.0
-            for j in range(i + 1, n):
-                m_scores = {}
-                for mname in vector_models:
-                    vi = aligned_vectors[mname][i]
-                    vj = aligned_vectors[mname][j]
-                    if vi is not None and vj is not None:
-                        m_scores[mname] = _dense_dot(vi, vj, dot_seq)
-                if m_scores:
-                    sim = sum(m_scores.values()) / len(m_scores)
-                else:
-                    sim = _sparse_dot(sparse_vecs[i], sparse_vecs[j])
-                pair_model_scores[(i, j)] = m_scores
-                sim_matrix[i][j] = sim
-                sim_matrix[j][i] = sim
-    else:
-        sim_matrix = _build_sparse_sim_matrix(sparse_vecs, dot_seq=dot_seq, budget_seconds=budget_seconds)
+    pair_model_scores, sim_matrix = _cluster_similarity_matrix(
+        backend,
+        n,
+        vector_models,
+        aligned_vectors,
+        dot_seq,
+        sparse_vecs,
+        budget_seconds,
+    )
 
     url_norms = [p["url_norm"] for p in parsed_pages]
     link_norms_list = [p["link_norms"] for p in parsed_pages]
@@ -1172,166 +1273,26 @@ def audit_semantic_clusters(
     broken_cluster_link_gaps.sort(key=lambda r: (-r["similarity"], r["url_a"], r["url_b"]))
 
     # Leave-one-out centroid similarity for semantic outlier detection (O(N^2) precomputed group sums)
-    cat_groups = defaultdict(list)
-    for idx, p in enumerate(parsed_pages):
-        if p["category"]:
-            cat_groups[p["category"]].append(idx)
-
-    group_cache = {}
-    all_members = list(range(n))
-
-    def _get_group_sums(group_key, members):
-        cached = group_cache.get(group_key)
-        if cached is not None:
-            return cached
-        if group_key == ("site", None):
-            row_sums = {i: sum(sim_matrix[i]) for i in members}
-        else:
-            row_sums = {i: sum(sim_matrix[i][b] for b in members) for i in members}
-        total_sum = sum(row_sums.values())
-        cached = (total_sum, row_sums)
-        group_cache[group_key] = cached
-        return cached
-
-    centroid_sims = [None] * n
-    centroid_scopes = [None] * n
-    group_members_for_page = {}
-
-    for idx, p in enumerate(parsed_pages):
-        cat = p["category"]
-        if cat and len(cat_groups[cat]) >= 3:
-            members = cat_groups[cat]
-            scope = "category"
-            group_key = ("category", cat)
-        elif n >= 3:
-            members = all_members
-            scope = "site"
-            group_key = ("site", None)
-        else:
-            continue
-        # Cosine similarity to leave-one-out centroid using kernel identity in O(1) per page:
-        # num = sum_{k in G, k != i} M[i][k] = R_G[i] - M[i][i]
-        # denom_sq = sum_{a,b in G \ {i}} M[a][b] = S_G - 2 * R_G[i] + M[i][i]
-        total_sum, row_sums = _get_group_sums(group_key, members)
-        self_sim = sim_matrix[idx][idx]
-        row_sum = row_sums[idx]
-        num = row_sum - self_sim
-        denom_sq = total_sum - 2.0 * row_sum + self_sim
-        csim = (num / math.sqrt(denom_sq)) if denom_sq > 1e-12 else 0.0
-        csim = max(-1.0, min(1.0, csim))
-        centroid_sims[idx] = csim
-        centroid_scopes[idx] = scope
-        group_members_for_page[idx] = members
-
-    abs_outlier_floor = 0.15 if backend == "vectors" else 0.08
-    stat_outlier_cap = 0.45 if backend == "vectors" else 0.25
-    semantic_outliers = []
-    outlier_indices = set()
-    for idx, csim in enumerate(centroid_sims):
-        if csim is None:
-            continue
-        members = group_members_for_page[idx]
-        group_vals = [centroid_sims[m] for m in members if centroid_sims[m] is not None]
-        gmean = sum(group_vals) / len(group_vals) if group_vals else 0.0
-        gvar = sum((v - gmean) ** 2 for v in group_vals) / len(group_vals) if group_vals else 0.0
-        gstd = math.sqrt(gvar)
-        is_outlier = (csim < abs_outlier_floor) or (
-            gstd > 0.05 and csim < gmean - 1.25 * gstd and csim < stat_outlier_cap
-        )
-        if is_outlier:
-            outlier_indices.add(idx)
-            scope = centroid_scopes[idx]
-            semantic_outliers.append(
-                {
-                    "url": parsed_pages[idx]["url"],
-                    "title": parsed_pages[idx]["title"],
-                    "category": parsed_pages[idx]["category"],
-                    "centroid_scope": scope,
-                    "centroid_similarity": round(csim, 4),
-                    "group_mean_similarity": round(gmean, 4),
-                    "reason": (
-                        f"Low cosine similarity ({csim:.2f}) to {scope} centroid "
-                        f"(group mean {gmean:.2f})."
-                    ),
-                }
-            )
+    centroid_sims, outlier_indices, semantic_outliers = _cluster_outliers(
+        parsed_pages,
+        n,
+        sim_matrix,
+        backend,
+    )
     semantic_outliers.sort(key=lambda r: (r["centroid_similarity"], r["url"]))
 
     # Fan-out passage coverage & H2 anaphora warnings
-    all_covered = []
-    all_missing = []
-    all_anaphora = []
-    fanout_pages = []
-    expand_fanout_indices = set()
-    anaphora_indices = set()
-
-    for idx, p in enumerate(parsed_pages):
-        p_anaphora = p["anaphora_warnings"]
-        if p_anaphora:
-            anaphora_indices.add(idx)
-            all_anaphora.extend(p_anaphora)
-
-        queries = list(p["fanout_queries"])
-        if not queries and p["target_query"]:
-            queries = [p["target_query"]]
-
-        passages = p["passages"]
-        passage_tokens = [_tokenize(psg["text"]) for psg in passages] if queries else []
-
-        page_cov = []
-        page_miss = []
-        for q in queries:
-            best_score, best_heading, best_excerpt = _score_query_against_passages(
-                q, passages, passage_tokens, idf_map
-            )
-            if best_score >= fanout_t:
-                rec = {
-                    "url": p["url"],
-                    "query": q,
-                    "best_score": round(best_score, 4),
-                    "best_heading": best_heading or None,
-                    "passage_excerpt": best_excerpt,
-                }
-                page_cov.append(rec)
-                all_covered.append(rec)
-            else:
-                rec = {
-                    "url": p["url"],
-                    "query": q,
-                    "best_score": round(best_score, 4),
-                }
-                page_miss.append(rec)
-                all_missing.append(rec)
-
-        if page_miss:
-            expand_fanout_indices.add(idx)
-
-        q_total = len(queries)
-        fanout_pages.append(
-            {
-                "url": p["url"],
-                "passage_count": len(passages),
-                "total_queries": q_total,
-                "covered_queries": page_cov,
-                "missing_queries": page_miss,
-                "coverage_pct": round(100.0 * len(page_cov) / q_total, 1) if q_total else None,
-                "anaphora_warnings": p_anaphora,
-            }
-        )
-
-    total_fq = len(all_covered) + len(all_missing)
-    overall_fanout_pct = round(100.0 * len(all_covered) / total_fq, 1) if total_fq else None
-
-    fanout_coverage = {
-        "total_queries": total_fq,
-        "covered_count": len(all_covered),
-        "missing_count": len(all_missing),
-        "coverage_pct": overall_fanout_pct,
-        "covered_queries": all_covered,
-        "missing_queries": all_missing,
-        "anaphora_warnings": all_anaphora,
-        "pages": fanout_pages,
-    }
+    (
+        all_anaphora,
+        anaphora_indices,
+        expand_fanout_indices,
+        fanout_coverage,
+        overall_fanout_pct,
+    ) = _cluster_fanout_coverage(
+        parsed_pages,
+        idf_map,
+        fanout_t,
+    )
 
     pca_2d = _compute_pca_2d(parsed_pages, sim_matrix, dot_seq) if include_pca else None
 

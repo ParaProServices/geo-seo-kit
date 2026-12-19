@@ -583,7 +583,7 @@ The network and semantic shims forward calls under their legacy names. The other
 | `parapro_aeo_mcp.semantic_audit._sparse_dot@547` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._sparse_dot` |
 | `parapro_aeo_mcp.semantic_audit._build_sparse_sim_matrix@560` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._build_sparse_sim_matrix` |
 | `parapro_aeo_mcp.semantic_audit._dense_dot@657` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._dense_dot` |
-| `parapro_aeo_mcp.semantic_audit._power_iteration_top2@664` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._power_iteration_top2` |
+| `parapro_aeo_mcp.semantic_audit._power_iteration_top2@664` | function | Only in MCP | Remove unused Gram solver, retain active PCA | `parapro_aeo.bounded.clusters._compute_pca_2d` |
 | `parapro_aeo_mcp.semantic_audit._compute_pca_2d@753` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._compute_pca_2d` |
 | `parapro_aeo_mcp.semantic_audit._score_query_against_passages@864` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters._score_query_against_passages` |
 | `parapro_aeo_mcp.semantic_audit.audit_semantic_clusters@899` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.clusters.audit_semantic_clusters` |

@@ -1247,6 +1247,157 @@ def _snapshot_brand_meta(snapshot: Any) -> tuple[str, list[str], list[str]]:
     return brand, hosts, aliases
 
 
+def _surface_votes(
+    row,
+    snap_brand,
+    eff_hosts,
+    eff_aliases,
+    competitors,
+    row_brands,
+    mention_hits_total,
+    rec_hits_total,
+    weight_total,
+    target_names_cf,
+    row_rec_brands,
+):
+    if "link_rate_pct" in row:
+        _parse_finite_pct(row["link_rate_pct"], "snapshot.link_rate_pct")
+
+    # Determine mention/recommendation on this row (supporting weighted consensus rows + answer_text + fanout traces).
+    answer_val = row.get("answer") if "answer" in row else row.get("answer_text")
+    is_aggregated = (
+        answer_val is None
+        and isinstance(row.get("runs"), int)
+        and not isinstance(row.get("runs"), bool)
+        and row["runs"] > 0
+        and (
+            "mention_hits" in row
+            or "mention_rate_pct" in row
+            or "recommended_hits" in row
+            or "recommended_rate_pct" in row
+        )
+    )
+
+    if answer_val is not None and snap_brand:
+        sigs = extract_entity_signals(
+            str(answer_val or ""),
+            brand=snap_brand,
+            brand_hosts=eff_hosts,
+            brand_aliases=eff_aliases,
+            competitors=competitors,
+            strict_single_word_case=True,
+        )
+        target_sig = sigs[0]
+        m_val = bool(row["mentioned"]) if isinstance(row.get("mentioned"), bool) else target_sig["mentioned"]
+        r_val = (
+            bool(row["recommended"]) if isinstance(row.get("recommended"), bool) else target_sig["recommended"]
+        )
+        for sig in sigs:
+            if sig["mentioned"]:
+                row_brands.add(sig["name"].casefold())
+        mention_hits_total += 1.0 if m_val else 0.0
+        rec_hits_total += 1.0 if r_val else 0.0
+        weight_total += 1
+    elif is_aggregated:
+        w = int(row["runs"])
+        if isinstance(row.get("mention_hits"), int) and not isinstance(row.get("mention_hits"), bool):
+            m_hits = float(row["mention_hits"])
+        elif "mention_rate_pct" in row:
+            m_hits = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") * w / 100.0
+        else:
+            m_hits = float(w) if bool(row_brands & target_names_cf) else 0.0
+
+        if isinstance(row.get("recommended_hits"), int) and not isinstance(row.get("recommended_hits"), bool):
+            r_hits = float(row["recommended_hits"])
+        elif "recommended_rate_pct" in row:
+            r_hits = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") * w / 100.0
+        else:
+            r_hits = float(w) if bool(row_rec_brands & target_names_cf) else 0.0
+
+        if m_hits > 0 and snap_brand:
+            row_brands.add(snap_brand.casefold())
+        mention_hits_total += m_hits
+        rec_hits_total += r_hits
+        weight_total += w
+    else:
+        if isinstance(row.get("mentioned"), bool):
+            m_val = row["mentioned"]
+        elif isinstance(row.get("brand_mentioned"), bool):
+            m_val = row["brand_mentioned"]
+        elif "mention_rate_pct" in row:
+            m_val = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") >= 50.0
+        elif "bucket" in row and ("brand_cited_count" in row or "brand_in_fanout" in row):
+            m_val = bool(int(row.get("brand_cited_count") or 0) > 0 or row.get("bucket") == "CITED")
+        else:
+            m_val = bool(row_brands & target_names_cf)
+
+        if isinstance(row.get("recommended"), bool):
+            r_val = row["recommended"]
+        elif isinstance(row.get("brand_recommended"), bool):
+            r_val = row["brand_recommended"]
+        elif "recommended_rate_pct" in row:
+            r_val = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") >= 50.0
+        elif row_rec_brands:
+            r_val = bool(row_rec_brands & target_names_cf)
+        elif "bucket" in row and "cited_but_not_top_ranked" in row:
+            r_val = bool(m_val and not row.get("cited_but_not_top_ranked"))
+        else:
+            r_val = False
+
+        if m_val and snap_brand:
+            row_brands.add(snap_brand.casefold())
+        mention_hits_total += 1.0 if m_val else 0.0
+        rec_hits_total += 1.0 if r_val else 0.0
+        weight_total += 1
+    return mention_hits_total, rec_hits_total, weight_total
+
+
+def _surface_entities(row, citations_set, funnel_cited_urls, grouped):
+    row_brands: set[str] = set()
+    row_rec_brands: set[str] = set()
+    row_has_cites = False
+    # Collect cited URLs from multiple common shapes (brand_audit, fanout, consumer capture).
+    for url_field in ("cited_urls", "citations", "urls", "sources"):
+        raw_urls = row.get(url_field)
+        if isinstance(raw_urls, list):
+            for u in raw_urls:
+                if isinstance(u, str):
+                    nu = _normalize_citation_url(u)
+                    if nu:
+                        citations_set.add(nu)
+                        row_has_cites = True
+                elif isinstance(u, dict) and u.get("url"):
+                    nu = _normalize_citation_url(str(u["url"]))
+                    if nu:
+                        citations_set.add(nu)
+                        row_has_cites = True
+
+    # Fallback for native single-prompt analyze_fanout() reports where URLs live under funnel.cited_urls.
+    if not row_has_cites and funnel_cited_urls and len(grouped) == 1:
+        for u in funnel_cited_urls:
+            nu = _normalize_citation_url(u)
+            if nu:
+                citations_set.add(nu)
+
+    # Collect explicit brand lists for the current row only (order-independent consensus).
+    for bfield in ("brands", "mentioned_brands", "recommended_brands", "entities"):
+        raw_b = row.get(bfield)
+        if isinstance(raw_b, list):
+            for b in raw_b:
+                if isinstance(b, str) and b.strip():
+                    bcf = b.strip().casefold()
+                    row_brands.add(bcf)
+                    if bfield == "recommended_brands":
+                        row_rec_brands.add(bcf)
+                elif isinstance(b, dict) and b.get("name"):
+                    bcf = str(b["name"]).strip().casefold()
+                    if b.get("mentioned", True):
+                        row_brands.add(bcf)
+                    if b.get("recommended") is True or bfield == "recommended_brands":
+                        row_rec_brands.add(bcf)
+    return row_brands, row_rec_brands
+
+
 def _extract_surface_rows(
     snapshot: Any,
     *,
@@ -1325,138 +1476,21 @@ def _extract_surface_rows(
         citations_set: set[str] = set()
 
         for row in items:
-            row_brands: set[str] = set()
-            row_rec_brands: set[str] = set()
-            row_has_cites = False
-            # Collect cited URLs from multiple common shapes (brand_audit, fanout, consumer capture).
-            for url_field in ("cited_urls", "citations", "urls", "sources"):
-                raw_urls = row.get(url_field)
-                if isinstance(raw_urls, list):
-                    for u in raw_urls:
-                        if isinstance(u, str):
-                            nu = _normalize_citation_url(u)
-                            if nu:
-                                citations_set.add(nu)
-                                row_has_cites = True
-                        elif isinstance(u, dict) and u.get("url"):
-                            nu = _normalize_citation_url(str(u["url"]))
-                            if nu:
-                                citations_set.add(nu)
-                                row_has_cites = True
+            row_brands, row_rec_brands = _surface_entities(row, citations_set, funnel_cited_urls, grouped)
 
-            # Fallback for native single-prompt analyze_fanout() reports where URLs live under funnel.cited_urls.
-            if not row_has_cites and funnel_cited_urls and len(grouped) == 1:
-                for u in funnel_cited_urls:
-                    nu = _normalize_citation_url(u)
-                    if nu:
-                        citations_set.add(nu)
-
-            # Collect explicit brand lists for the current row only (order-independent consensus).
-            for bfield in ("brands", "mentioned_brands", "recommended_brands", "entities"):
-                raw_b = row.get(bfield)
-                if isinstance(raw_b, list):
-                    for b in raw_b:
-                        if isinstance(b, str) and b.strip():
-                            bcf = b.strip().casefold()
-                            row_brands.add(bcf)
-                            if bfield == "recommended_brands":
-                                row_rec_brands.add(bcf)
-                        elif isinstance(b, dict) and b.get("name"):
-                            bcf = str(b["name"]).strip().casefold()
-                            if b.get("mentioned", True):
-                                row_brands.add(bcf)
-                            if b.get("recommended") is True or bfield == "recommended_brands":
-                                row_rec_brands.add(bcf)
-
-            if "link_rate_pct" in row:
-                _parse_finite_pct(row["link_rate_pct"], "snapshot.link_rate_pct")
-
-            # Determine mention/recommendation on this row (supporting weighted consensus rows + answer_text + fanout traces).
-            answer_val = row.get("answer") if "answer" in row else row.get("answer_text")
-            is_aggregated = (
-                answer_val is None
-                and isinstance(row.get("runs"), int)
-                and not isinstance(row.get("runs"), bool)
-                and row["runs"] > 0
-                and (
-                    "mention_hits" in row
-                    or "mention_rate_pct" in row
-                    or "recommended_hits" in row
-                    or "recommended_rate_pct" in row
-                )
+            mention_hits_total, rec_hits_total, weight_total = _surface_votes(
+                row=row,
+                snap_brand=snap_brand,
+                eff_hosts=eff_hosts,
+                eff_aliases=eff_aliases,
+                competitors=competitors,
+                row_brands=row_brands,
+                mention_hits_total=mention_hits_total,
+                rec_hits_total=rec_hits_total,
+                weight_total=weight_total,
+                target_names_cf=target_names_cf,
+                row_rec_brands=row_rec_brands,
             )
-
-            if answer_val is not None and snap_brand:
-                sigs = extract_entity_signals(
-                    str(answer_val or ""),
-                    brand=snap_brand,
-                    brand_hosts=eff_hosts,
-                    brand_aliases=eff_aliases,
-                    competitors=competitors,
-                    strict_single_word_case=True,
-                )
-                target_sig = sigs[0]
-                m_val = bool(row["mentioned"]) if isinstance(row.get("mentioned"), bool) else target_sig["mentioned"]
-                r_val = (
-                    bool(row["recommended"]) if isinstance(row.get("recommended"), bool) else target_sig["recommended"]
-                )
-                for sig in sigs:
-                    if sig["mentioned"]:
-                        row_brands.add(sig["name"].casefold())
-                mention_hits_total += 1.0 if m_val else 0.0
-                rec_hits_total += 1.0 if r_val else 0.0
-                weight_total += 1
-            elif is_aggregated:
-                w = int(row["runs"])
-                if isinstance(row.get("mention_hits"), int) and not isinstance(row.get("mention_hits"), bool):
-                    m_hits = float(row["mention_hits"])
-                elif "mention_rate_pct" in row:
-                    m_hits = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") * w / 100.0
-                else:
-                    m_hits = float(w) if bool(row_brands & target_names_cf) else 0.0
-
-                if isinstance(row.get("recommended_hits"), int) and not isinstance(row.get("recommended_hits"), bool):
-                    r_hits = float(row["recommended_hits"])
-                elif "recommended_rate_pct" in row:
-                    r_hits = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") * w / 100.0
-                else:
-                    r_hits = float(w) if bool(row_rec_brands & target_names_cf) else 0.0
-
-                if m_hits > 0 and snap_brand:
-                    row_brands.add(snap_brand.casefold())
-                mention_hits_total += m_hits
-                rec_hits_total += r_hits
-                weight_total += w
-            else:
-                if isinstance(row.get("mentioned"), bool):
-                    m_val = row["mentioned"]
-                elif isinstance(row.get("brand_mentioned"), bool):
-                    m_val = row["brand_mentioned"]
-                elif "mention_rate_pct" in row:
-                    m_val = _parse_finite_pct(row["mention_rate_pct"], "snapshot.mention_rate_pct") >= 50.0
-                elif "bucket" in row and ("brand_cited_count" in row or "brand_in_fanout" in row):
-                    m_val = bool(int(row.get("brand_cited_count") or 0) > 0 or row.get("bucket") == "CITED")
-                else:
-                    m_val = bool(row_brands & target_names_cf)
-
-                if isinstance(row.get("recommended"), bool):
-                    r_val = row["recommended"]
-                elif isinstance(row.get("brand_recommended"), bool):
-                    r_val = row["brand_recommended"]
-                elif "recommended_rate_pct" in row:
-                    r_val = _parse_finite_pct(row["recommended_rate_pct"], "snapshot.recommended_rate_pct") >= 50.0
-                elif row_rec_brands:
-                    r_val = bool(row_rec_brands & target_names_cf)
-                elif "bucket" in row and "cited_but_not_top_ranked" in row:
-                    r_val = bool(m_val and not row.get("cited_but_not_top_ranked"))
-                else:
-                    r_val = False
-
-                if m_val and snap_brand:
-                    row_brands.add(snap_brand.casefold())
-                mention_hits_total += 1.0 if m_val else 0.0
-                rec_hits_total += 1.0 if r_val else 0.0
-                weight_total += 1
 
             brands_set.update(row_brands)
 

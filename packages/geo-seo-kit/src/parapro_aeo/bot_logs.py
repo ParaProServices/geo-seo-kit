@@ -931,6 +931,148 @@ def _bundle_fanout_sessions(
     }
 
 
+def _record_spoof_evidence(
+    line_spoof_reasons,
+    spoofed_reasons,
+    asn,
+    spoofed_asns,
+    ip,
+    spoofed_ips,
+    has_path,
+    path,
+    spoofed_paths,
+    ua,
+    spoofed_uas,
+):
+    for reason in line_spoof_reasons:
+        spoofed_reasons[reason] += 1
+    if asn:
+        spoofed_asns[asn] += 1
+    if ip:
+        spoofed_ips[ip] += 1
+    if has_path and path is not None:
+        spoofed_paths[path] += 1
+    if ua:
+        spoofed_uas.add(ua)
+
+
+def _cached_ip_verdict(bot, ip, ip_verify_cache, bot_index):
+    cache_key = (bot, ip)
+    verdict = ip_verify_cache.get(cache_key)
+    if verdict is None:
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            verdict = "unverified"
+        else:
+            verdict = "verified" if bot_index.contains(addr) else "spoofed"
+        ip_verify_cache[cache_key] = verdict
+    return verdict
+
+
+def _record_request_details(
+    status,
+    has_path,
+    path,
+    hallucinated_404s,
+    entry,
+    asn,
+    ip,
+    accept_class,
+    global_paths,
+):
+    if status == 404 and has_path and path is not None:
+        hallucinated_404s[path] += 1
+    if status in BLOCK_STATUSES:
+        entry["blocked"] += 1
+    if has_path and path is not None:
+        entry["paths"][path] += 1
+    if asn:
+        entry["asns"][asn] += 1
+    if ip:
+        entry["ips"].add(ip)
+
+    if accept_class == "explicit_markdown":
+        entry["explicit_md"] += 1
+    elif accept_class == "wildcard_only":
+        entry["wildcard_only"] += 1
+    elif accept_class == "other_with_wildcard":
+        entry["other_with_wildcard"] += 1
+    elif accept_class == "other":
+        entry["other_accept"] += 1
+    else:
+        entry["missing_accept"] += 1
+
+    if has_path and path is not None:
+        global_paths[path] += 1
+
+
+def _record_status_coverage(
+    path,
+    has_path,
+    req_host,
+    sitemap_hosts,
+    sitemap_path_hosts,
+    cov_any_paths,
+    entry,
+    status,
+    cov_2xx_paths,
+    cov_3xx_paths,
+    cov_err_paths,
+):
+    cov_path = normalize_sitemap_path(path) if (has_path and path is not None) else None
+    host_matches_sitemap = True
+    if cov_path is not None and req_host is not None and sitemap_hosts:
+        allowed_hosts = sitemap_path_hosts.get(cov_path) or sitemap_hosts
+        host_matches_sitemap = req_host in allowed_hosts
+    count_for_cov = cov_path is not None and host_matches_sitemap
+    if count_for_cov:
+        cov_any_paths.add(cov_path)
+        entry["cov_any_paths"].add(cov_path)
+    if 200 <= status < 300:
+        entry["s2xx"] += 1
+        if count_for_cov:
+            cov_2xx_paths.add(cov_path)
+            entry["cov_2xx_paths"].add(cov_path)
+    elif 300 <= status < 400:
+        entry["s3xx"] += 1
+        if count_for_cov:
+            cov_3xx_paths.add(cov_path)
+            entry["cov_3xx_paths"].add(cov_path)
+    elif 400 <= status < 500:
+        entry["s4xx"] += 1
+        if count_for_cov:
+            cov_err_paths.add(cov_path)
+            entry["cov_err_paths"].add(cov_path)
+    elif 500 <= status < 600:
+        entry["s5xx"] += 1
+        if count_for_cov:
+            cov_err_paths.add(cov_path)
+            entry["cov_err_paths"].add(cov_path)
+
+
+def _classify_log_agent(ua, agents, cf_cat, bot_score, accept_class):
+    if ua in agents:
+        bot, role = agents[ua]
+    else:
+        bot, role = identify_bot(ua)
+        if len(agents) < 256 and len(ua) <= 1024:
+            agents[ua] = (bot, role)
+
+    is_chrome_58 = bool(SPOOFED_CHROME58_RE.search(ua))
+    line_spoof_reasons = []
+    if is_chrome_58:
+        line_spoof_reasons.append("chrome_58_spoofed_ua")
+    if not bot:
+        if cf_cat and CF_AI_CATEGORY_RE.search(cf_cat):
+            line_spoof_reasons.append("cf_ai_category_disguised_ua")
+        if bot_score is not None and bot_score < 30 and BROWSER_UA_RE.search(ua):
+            line_spoof_reasons.append("low_bot_score_browser_ua")
+        if accept_class == "explicit_markdown" and BROWSER_UA_RE.search(ua):
+            line_spoof_reasons.append("browser_ua_explicit_markdown")
+    return bot, role, is_chrome_58, line_spoof_reasons
+
+
 def analyze_bot_logs(
     lines,
     *,
@@ -1060,24 +1202,13 @@ def analyze_bot_logs(
         if cf_cat:
             cf_categories[cf_cat] += 1
 
-        if ua in agents:
-            bot, role = agents[ua]
-        else:
-            bot, role = identify_bot(ua)
-            if len(agents) < 256 and len(ua) <= 1024:
-                agents[ua] = (bot, role)
-
-        is_chrome_58 = bool(SPOOFED_CHROME58_RE.search(ua))
-        line_spoof_reasons = []
-        if is_chrome_58:
-            line_spoof_reasons.append("chrome_58_spoofed_ua")
-        if not bot:
-            if cf_cat and CF_AI_CATEGORY_RE.search(cf_cat):
-                line_spoof_reasons.append("cf_ai_category_disguised_ua")
-            if bot_score is not None and bot_score < 30 and BROWSER_UA_RE.search(ua):
-                line_spoof_reasons.append("low_bot_score_browser_ua")
-            if accept_class == "explicit_markdown" and BROWSER_UA_RE.search(ua):
-                line_spoof_reasons.append("browser_ua_explicit_markdown")
+        bot, role, is_chrome_58, line_spoof_reasons = _classify_log_agent(
+            ua,
+            agents,
+            cf_cat,
+            bot_score,
+            accept_class,
+        )
 
         if line_spoof_reasons:
             spoofed_hits += 1
@@ -1085,16 +1216,19 @@ def analyze_bot_logs(
                 chrome_58_hits += 1
             if any(r != "chrome_58_spoofed_ua" for r in line_spoof_reasons):
                 disguised_browser_hits += 1
-            for reason in line_spoof_reasons:
-                spoofed_reasons[reason] += 1
-            if asn:
-                spoofed_asns[asn] += 1
-            if ip:
-                spoofed_ips[ip] += 1
-            if has_path and path is not None:
-                spoofed_paths[path] += 1
-            if ua:
-                spoofed_uas.add(ua)
+            _record_spoof_evidence(
+                line_spoof_reasons,
+                spoofed_reasons,
+                asn,
+                spoofed_asns,
+                ip,
+                spoofed_ips,
+                has_path,
+                path,
+                spoofed_paths,
+                ua,
+                spoofed_uas,
+            )
 
         if not bot:
             continue
@@ -1103,59 +1237,30 @@ def analyze_bot_logs(
         entry = stats[bot]
         entry["role"] = role
         entry["hits"] += 1
-        cov_path = normalize_sitemap_path(path) if (has_path and path is not None) else None
-        host_matches_sitemap = True
-        if cov_path is not None and req_host is not None and sitemap_hosts:
-            allowed_hosts = sitemap_path_hosts.get(cov_path) or sitemap_hosts
-            host_matches_sitemap = req_host in allowed_hosts
-        count_for_cov = cov_path is not None and host_matches_sitemap
-        if count_for_cov:
-            cov_any_paths.add(cov_path)
-            entry["cov_any_paths"].add(cov_path)
-        if 200 <= status < 300:
-            entry["s2xx"] += 1
-            if count_for_cov:
-                cov_2xx_paths.add(cov_path)
-                entry["cov_2xx_paths"].add(cov_path)
-        elif 300 <= status < 400:
-            entry["s3xx"] += 1
-            if count_for_cov:
-                cov_3xx_paths.add(cov_path)
-                entry["cov_3xx_paths"].add(cov_path)
-        elif 400 <= status < 500:
-            entry["s4xx"] += 1
-            if count_for_cov:
-                cov_err_paths.add(cov_path)
-                entry["cov_err_paths"].add(cov_path)
-        elif 500 <= status < 600:
-            entry["s5xx"] += 1
-            if count_for_cov:
-                cov_err_paths.add(cov_path)
-                entry["cov_err_paths"].add(cov_path)
-        if status == 404 and has_path and path is not None:
-            hallucinated_404s[path] += 1
-        if status in BLOCK_STATUSES:
-            entry["blocked"] += 1
-        if has_path and path is not None:
-            entry["paths"][path] += 1
-        if asn:
-            entry["asns"][asn] += 1
-        if ip:
-            entry["ips"].add(ip)
-
-        if accept_class == "explicit_markdown":
-            entry["explicit_md"] += 1
-        elif accept_class == "wildcard_only":
-            entry["wildcard_only"] += 1
-        elif accept_class == "other_with_wildcard":
-            entry["other_with_wildcard"] += 1
-        elif accept_class == "other":
-            entry["other_accept"] += 1
-        else:
-            entry["missing_accept"] += 1
-
-        if has_path and path is not None:
-            global_paths[path] += 1
+        _record_status_coverage(
+            path,
+            has_path,
+            req_host,
+            sitemap_hosts,
+            sitemap_path_hosts,
+            cov_any_paths,
+            entry,
+            status,
+            cov_2xx_paths,
+            cov_3xx_paths,
+            cov_err_paths,
+        )
+        _record_request_details(
+            status,
+            has_path,
+            path,
+            hallucinated_404s,
+            entry,
+            asn,
+            ip,
+            accept_class,
+            global_paths,
+        )
 
         if bot in LIVE_FETCHER_BOTS and ip and ts_ms is not None and has_path and path is not None:
             live_events[(bot, ip)].append((ts_ms, path))
@@ -1173,16 +1278,7 @@ def analyze_bot_logs(
                 ip_unverified_hits += 1
                 pb["unverified_hits"] += 1
             else:
-                cache_key = (bot, ip)
-                verdict = ip_verify_cache.get(cache_key)
-                if verdict is None:
-                    try:
-                        addr = ipaddress.ip_address(ip)
-                    except ValueError:
-                        verdict = "unverified"
-                    else:
-                        verdict = "verified" if bot_index.contains(addr) else "spoofed"
-                    ip_verify_cache[cache_key] = verdict
+                verdict = _cached_ip_verdict(bot, ip, ip_verify_cache, bot_index)
                 if verdict == "verified":
                     ip_verified_hits += 1
                     pb["verified_hits"] += 1

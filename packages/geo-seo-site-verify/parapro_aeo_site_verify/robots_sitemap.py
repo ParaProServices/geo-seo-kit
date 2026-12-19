@@ -400,6 +400,279 @@ def _expand_sitemap_urls(facade,
     return urls, complete
 
 
+def _probe_sitemap(
+    facade,
+    check_orphans,
+    check_sitemap_urls,
+    site,
+    crawl_truncated,
+    linked_targets,
+    robots_skipped,
+    status_by_url,
+    error_by_url,
+):
+    orphan_sitemap_urls = []
+    broken_sitemap_urls = []
+    sitemap_robots_disallowed = []
+    sitemap_complete = True
+    listed_urls = set()
+    sitemap_probes = []
+    sitemap_lastmod_by_url = {}
+    sitemap_reports = []
+    sitemap_errors = []
+    if (check_orphans or check_sitemap_urls) and not site.stopped:
+        declared_sitemaps = (
+            list(site.policy.sitemap_urls)
+            if site.policy and site.policy.sitemap_urls
+            else [site.root + "/sitemap.xml"]
+        )
+        if site.policy and site.policy.sitemap_urls_truncated:
+            sitemap_complete = False
+            sitemap_errors.append(
+                {
+                    "url": site.root + "/robots.txt",
+                    "error": "robots.txt declared more same-host sitemaps than the bounded audit limit",
+                    "missing_locations": 0,
+                    "rejected_locations": 0,
+                }
+            )
+        if site.policy and site.policy.rejected_sitemap_declarations:
+            sitemap_complete = False
+            sitemap_errors.append(
+                {
+                    "url": site.root + "/robots.txt",
+                    "error": f"rejected {site.policy.rejected_sitemap_declarations} invalid or off-host Sitemap declaration(s) in robots.txt",
+                    "missing_locations": 0,
+                    "rejected_locations": site.policy.rejected_sitemap_declarations,
+                }
+            )
+        sm_urls = []
+        children_used = [0]
+        for sm_decl in declared_sitemaps:
+            if site.stopped or len(sm_urls) >= 500:
+                sitemap_complete = False
+                sitemap_errors.append(
+                    {
+                        "url": sm_decl,
+                        "error": "unprocessed sitemap declaration (shared crawl limit reached)",
+                        "missing_locations": 0,
+                        "rejected_locations": 0,
+                    }
+                )
+                continue
+            part_urls, part_ok = facade._expand_sitemap_urls(
+                site,
+                sm_decl,
+                max_children=10,
+                max_urls=500 - len(sm_urls),
+                lastmod_by_url=sitemap_lastmod_by_url,
+                sitemap_reports=sitemap_reports,
+                sitemap_errors=sitemap_errors,
+                children_used=children_used,
+            )
+            sm_urls.extend(part_urls)
+            if not part_ok:
+                sitemap_complete = False
+        listed_urls.update(sm_urls)
+        unique_sm = sorted(listed_urls)
+        if check_orphans and not crawl_truncated:
+            orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
+        probed = 0
+        for sm_u in unique_sm:
+            if site.policy is not None and not site.policy.allows(facade._url_path_query(sm_u)):
+                sitemap_robots_disallowed.append(sm_u)
+                robots_skipped.add(sm_u.partition("?")[0])
+                continue
+            if sm_u in status_by_url:
+                st = status_by_url[sm_u]
+                err = error_by_url.get(sm_u, "")
+                if (400 <= st < 600) or err:
+                    broken_sitemap_urls.append(
+                        {"url": sm_u, "status": st or None, **({"error": err} if err else {})}
+                    )
+                continue
+            if not check_sitemap_urls or probed >= 50 or site.stopped:
+                if check_sitemap_urls:
+                    sitemap_complete = False
+                continue
+            probed += 1
+            r_sm = site.fetch(sm_u)
+            if r_sm.url == sm_u and r_sm.ok:
+                probe, _ = facade.read_page(r_sm, allow_private=site.allow_private)
+                sitemap_probes.append(probe)
+            status_by_url[sm_u] = r_sm.status
+            error_by_url[sm_u] = r_sm.error
+            if r_sm.error == "robots denied":
+                sitemap_robots_disallowed.append(sm_u)
+                robots_skipped.add(r_sm.url.partition("?")[0])
+                continue
+            if (400 <= r_sm.status < 600) or r_sm.error:
+                broken_sitemap_urls.append(
+                    {"url": sm_u, "status": r_sm.status or None, "error": r_sm.error or None}
+                )
+    elif (check_orphans or check_sitemap_urls) and site.stopped:
+        sitemap_complete = False
+    return broken_sitemap_urls, listed_urls, orphan_sitemap_urls, sitemap_complete, sitemap_errors, sitemap_lastmod_by_url, sitemap_probes, sitemap_reports, sitemap_robots_disallowed
+
+
+def _check_hreflang(facade, pages, hreflang_targets, site, status_by_url, error_by_url, robots_skipped):
+    broken_hreflang_links = []
+    non_reciprocal_hreflang = []
+    hreflang_declared_by_url = {}
+    redirect_alias_by_norm = {}
+
+    _extract_declared_hreflang_targets, _record_hreflang_aliases = _hreflang_handlers(
+        facade,
+        hreflang_declared_by_url,
+        redirect_alias_by_norm,
+    )
+
+    for p_info in pages:
+        p_url = p_info.get("url")
+        if not p_url or p_info.get("status") != 200 or p_info.get("error"):
+            continue
+        _record_hreflang_aliases(
+            p_url,
+            _extract_declared_hreflang_targets(p_info),
+            requested_u=p_info.get("requested_url"),
+            chain=p_info.get("redirect_chain") or (),
+        )
+
+    checked_hreflang = set()
+    hreflang_truncated = False
+    for target, lang, found_on in hreflang_targets:
+        try:
+            cleaned = facade.clean_url(
+                target,
+                site.host,
+                allow_private=site.allow_private,
+                expected_scheme=site.scheme,
+            )
+        except facade.Refused:
+            continue
+        if (cleaned, lang, found_on) in checked_hreflang:
+            continue
+        if len(checked_hreflang) >= 30 or site.stopped:
+            hreflang_truncated = True
+            break
+        checked_hreflang.add((cleaned, lang, found_on))
+        if cleaned in status_by_url:
+            st = status_by_url[cleaned]
+            err = error_by_url.get(cleaned, "")
+        else:
+            if site.policy is not None and not site.policy.allows(facade._url_path_query(cleaned)):
+                robots_skipped.add(cleaned.partition("?")[0])
+                continue
+            r_hl = site.fetch(cleaned)
+            st = r_hl.status
+            err = r_hl.error
+            status_by_url[cleaned] = st
+            error_by_url[cleaned] = err
+            if r_hl.url:
+                status_by_url[r_hl.url] = st
+                error_by_url[r_hl.url] = err
+            for hop in r_hl.redirect_chain or ():
+                hop_from = hop.get("from") if isinstance(hop, dict) else None
+                if hop_from:
+                    status_by_url[hop_from] = st
+                    error_by_url[hop_from] = err
+            if err == "robots denied":
+                robots_skipped.add(r_hl.url.partition("?")[0])
+                continue
+            if r_hl.ok:
+                hl_info, _ = facade.read_page(r_hl, allow_private=site.allow_private)
+                _record_hreflang_aliases(
+                    r_hl.url or cleaned,
+                    _extract_declared_hreflang_targets(hl_info),
+                    requested_u=cleaned,
+                    chain=r_hl.redirect_chain or (),
+                )
+        if (400 <= st < 600) or err:
+            broken_hreflang_links.append(
+                {
+                    "url": cleaned,
+                    "hreflang": lang,
+                    "found_on": found_on,
+                    "status": st or None,
+                    "error": err or None,
+                }
+            )
+        elif st == 200 and not err and found_on:
+            try:
+                norm_src = facade._norm_canonical_url(found_on)
+                norm_tgt = facade._norm_canonical_url(cleaned)
+            except ValueError:
+                continue
+            resolved_src = redirect_alias_by_norm.get(norm_src, norm_src)
+            resolved_tgt = redirect_alias_by_norm.get(norm_tgt, norm_tgt)
+            declared_on_tgt = (
+                hreflang_declared_by_url[resolved_tgt]
+                if resolved_tgt in hreflang_declared_by_url
+                else hreflang_declared_by_url.get(norm_tgt)
+            )
+            if resolved_src != resolved_tgt and declared_on_tgt is not None:
+                resolved_declared = {
+                    redirect_alias_by_norm.get(u, u) for u in declared_on_tgt
+                }
+                if resolved_src not in resolved_declared and norm_src not in declared_on_tgt:
+                    non_reciprocal_hreflang.append(
+                        {
+                            "source": found_on,
+                            "target": cleaned,
+                            "hreflang": lang,
+                        }
+                    )
+    return broken_hreflang_links, hreflang_truncated, non_reciprocal_hreflang
+
+
+def _hreflang_handlers(facade, hreflang_declared_by_url, redirect_alias_by_norm):
+    def _extract_declared_hreflang_targets(page_info):
+        alts = set()
+        for alt in page_info.get("alternate") or ():
+            if alt.get("hreflang") and alt.get("href") and alt.get("valid", True) is not False:
+                try:
+                    alts.add(facade._norm_canonical_url(alt["href"]))
+                except ValueError:
+                    pass
+        for d in page_info.get("discovery_links") or ():
+            if (
+                "alternate" in d.get("rel", "").lower().split()
+                and d.get("hreflang")
+                and d.get("url")
+                and d.get("valid", True) is not False
+            ):
+                try:
+                    alts.add(facade._norm_canonical_url(d["url"]))
+                except ValueError:
+                    pass
+        return alts
+
+    def _record_hreflang_aliases(final_u, alts, *, requested_u=None, chain=()):
+        try:
+            norm_final = facade._norm_canonical_url(final_u)
+        except ValueError:
+            return
+        hreflang_declared_by_url[norm_final] = alts
+        alias_candidates = []
+        if requested_u:
+            alias_candidates.append(requested_u)
+        for hop in chain or ():
+            if isinstance(hop, dict):
+                if hop.get("from"):
+                    alias_candidates.append(hop["from"])
+                if hop.get("to"):
+                    alias_candidates.append(hop["to"])
+        for alias_u in alias_candidates:
+            try:
+                norm_alias = facade._norm_canonical_url(alias_u)
+            except ValueError:
+                continue
+            hreflang_declared_by_url[norm_alias] = alts
+            if norm_alias != norm_final:
+                redirect_alias_by_norm[norm_alias] = norm_final
+    return _extract_declared_hreflang_targets, _record_hreflang_aliases
+
+
 def crawl(facade,
     url,
     max_pages=10,
@@ -504,253 +777,37 @@ def crawl(facade,
     crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit or links_truncated
 
     # Verify unique same-host hreflang targets for broken (4xx/5xx) responses and reciprocity (#21 #4)
-    broken_hreflang_links = []
-    non_reciprocal_hreflang = []
-    hreflang_declared_by_url = {}
-    redirect_alias_by_norm = {}
+    broken_hreflang_links, hreflang_truncated, non_reciprocal_hreflang = _check_hreflang(
+        facade,
+        pages,
+        hreflang_targets,
+        site,
+        status_by_url,
+        error_by_url,
+        robots_skipped,
+    )
 
-    def _extract_declared_hreflang_targets(page_info):
-        alts = set()
-        for alt in page_info.get("alternate") or ():
-            if alt.get("hreflang") and alt.get("href") and alt.get("valid", True) is not False:
-                try:
-                    alts.add(facade._norm_canonical_url(alt["href"]))
-                except ValueError:
-                    pass
-        for d in page_info.get("discovery_links") or ():
-            if (
-                "alternate" in d.get("rel", "").lower().split()
-                and d.get("hreflang")
-                and d.get("url")
-                and d.get("valid", True) is not False
-            ):
-                try:
-                    alts.add(facade._norm_canonical_url(d["url"]))
-                except ValueError:
-                    pass
-        return alts
-
-    def _record_hreflang_aliases(final_u, alts, *, requested_u=None, chain=()):
-        try:
-            norm_final = facade._norm_canonical_url(final_u)
-        except ValueError:
-            return
-        hreflang_declared_by_url[norm_final] = alts
-        alias_candidates = []
-        if requested_u:
-            alias_candidates.append(requested_u)
-        for hop in chain or ():
-            if isinstance(hop, dict):
-                if hop.get("from"):
-                    alias_candidates.append(hop["from"])
-                if hop.get("to"):
-                    alias_candidates.append(hop["to"])
-        for alias_u in alias_candidates:
-            try:
-                norm_alias = facade._norm_canonical_url(alias_u)
-            except ValueError:
-                continue
-            hreflang_declared_by_url[norm_alias] = alts
-            if norm_alias != norm_final:
-                redirect_alias_by_norm[norm_alias] = norm_final
-
-    for p_info in pages:
-        p_url = p_info.get("url")
-        if not p_url or p_info.get("status") != 200 or p_info.get("error"):
-            continue
-        _record_hreflang_aliases(
-            p_url,
-            _extract_declared_hreflang_targets(p_info),
-            requested_u=p_info.get("requested_url"),
-            chain=p_info.get("redirect_chain") or (),
-        )
-
-    checked_hreflang = set()
-    hreflang_truncated = False
-    for target, lang, found_on in hreflang_targets:
-        try:
-            cleaned = facade.clean_url(
-                target,
-                site.host,
-                allow_private=site.allow_private,
-                expected_scheme=site.scheme,
-            )
-        except facade.Refused:
-            continue
-        if (cleaned, lang, found_on) in checked_hreflang:
-            continue
-        if len(checked_hreflang) >= 30 or site.stopped:
-            hreflang_truncated = True
-            break
-        checked_hreflang.add((cleaned, lang, found_on))
-        if cleaned in status_by_url:
-            st = status_by_url[cleaned]
-            err = error_by_url.get(cleaned, "")
-        else:
-            if site.policy is not None and not site.policy.allows(facade._url_path_query(cleaned)):
-                robots_skipped.add(cleaned.partition("?")[0])
-                continue
-            r_hl = site.fetch(cleaned)
-            st = r_hl.status
-            err = r_hl.error
-            status_by_url[cleaned] = st
-            error_by_url[cleaned] = err
-            if r_hl.url:
-                status_by_url[r_hl.url] = st
-                error_by_url[r_hl.url] = err
-            for hop in r_hl.redirect_chain or ():
-                hop_from = hop.get("from") if isinstance(hop, dict) else None
-                if hop_from:
-                    status_by_url[hop_from] = st
-                    error_by_url[hop_from] = err
-            if err == "robots denied":
-                robots_skipped.add(r_hl.url.partition("?")[0])
-                continue
-            if r_hl.ok:
-                hl_info, _ = facade.read_page(r_hl, allow_private=site.allow_private)
-                _record_hreflang_aliases(
-                    r_hl.url or cleaned,
-                    _extract_declared_hreflang_targets(hl_info),
-                    requested_u=cleaned,
-                    chain=r_hl.redirect_chain or (),
-                )
-        if (400 <= st < 600) or err:
-            broken_hreflang_links.append(
-                {
-                    "url": cleaned,
-                    "hreflang": lang,
-                    "found_on": found_on,
-                    "status": st or None,
-                    "error": err or None,
-                }
-            )
-        elif st == 200 and not err and found_on:
-            try:
-                norm_src = facade._norm_canonical_url(found_on)
-                norm_tgt = facade._norm_canonical_url(cleaned)
-            except ValueError:
-                continue
-            resolved_src = redirect_alias_by_norm.get(norm_src, norm_src)
-            resolved_tgt = redirect_alias_by_norm.get(norm_tgt, norm_tgt)
-            declared_on_tgt = (
-                hreflang_declared_by_url[resolved_tgt]
-                if resolved_tgt in hreflang_declared_by_url
-                else hreflang_declared_by_url.get(norm_tgt)
-            )
-            if resolved_src != resolved_tgt and declared_on_tgt is not None:
-                resolved_declared = {
-                    redirect_alias_by_norm.get(u, u) for u in declared_on_tgt
-                }
-                if resolved_src not in resolved_declared and norm_src not in declared_on_tgt:
-                    non_reciprocal_hreflang.append(
-                        {
-                            "source": found_on,
-                            "target": cleaned,
-                            "hreflang": lang,
-                        }
-                    )
-
-    orphan_sitemap_urls = []
-    broken_sitemap_urls = []
-    sitemap_robots_disallowed = []
-    sitemap_complete = True
-    listed_urls = set()
-    sitemap_probes = []
-    sitemap_lastmod_by_url = {}
-    sitemap_reports = []
-    sitemap_errors = []
-    if (check_orphans or check_sitemap_urls) and not site.stopped:
-        declared_sitemaps = (
-            list(site.policy.sitemap_urls)
-            if site.policy and site.policy.sitemap_urls
-            else [site.root + "/sitemap.xml"]
-        )
-        if site.policy and site.policy.sitemap_urls_truncated:
-            sitemap_complete = False
-            sitemap_errors.append(
-                {
-                    "url": site.root + "/robots.txt",
-                    "error": "robots.txt declared more same-host sitemaps than the bounded audit limit",
-                    "missing_locations": 0,
-                    "rejected_locations": 0,
-                }
-            )
-        if site.policy and site.policy.rejected_sitemap_declarations:
-            sitemap_complete = False
-            sitemap_errors.append(
-                {
-                    "url": site.root + "/robots.txt",
-                    "error": f"rejected {site.policy.rejected_sitemap_declarations} invalid or off-host Sitemap declaration(s) in robots.txt",
-                    "missing_locations": 0,
-                    "rejected_locations": site.policy.rejected_sitemap_declarations,
-                }
-            )
-        sm_urls = []
-        children_used = [0]
-        for sm_decl in declared_sitemaps:
-            if site.stopped or len(sm_urls) >= 500:
-                sitemap_complete = False
-                sitemap_errors.append(
-                    {
-                        "url": sm_decl,
-                        "error": "unprocessed sitemap declaration (shared crawl limit reached)",
-                        "missing_locations": 0,
-                        "rejected_locations": 0,
-                    }
-                )
-                continue
-            part_urls, part_ok = facade._expand_sitemap_urls(
-                site,
-                sm_decl,
-                max_children=10,
-                max_urls=500 - len(sm_urls),
-                lastmod_by_url=sitemap_lastmod_by_url,
-                sitemap_reports=sitemap_reports,
-                sitemap_errors=sitemap_errors,
-                children_used=children_used,
-            )
-            sm_urls.extend(part_urls)
-            if not part_ok:
-                sitemap_complete = False
-        listed_urls.update(sm_urls)
-        unique_sm = sorted(listed_urls)
-        if check_orphans and not crawl_truncated:
-            orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
-        probed = 0
-        for sm_u in unique_sm:
-            if site.policy is not None and not site.policy.allows(facade._url_path_query(sm_u)):
-                sitemap_robots_disallowed.append(sm_u)
-                robots_skipped.add(sm_u.partition("?")[0])
-                continue
-            if sm_u in status_by_url:
-                st = status_by_url[sm_u]
-                err = error_by_url.get(sm_u, "")
-                if (400 <= st < 600) or err:
-                    broken_sitemap_urls.append(
-                        {"url": sm_u, "status": st or None, **({"error": err} if err else {})}
-                    )
-                continue
-            if not check_sitemap_urls or probed >= 50 or site.stopped:
-                if check_sitemap_urls:
-                    sitemap_complete = False
-                continue
-            probed += 1
-            r_sm = site.fetch(sm_u)
-            if r_sm.url == sm_u and r_sm.ok:
-                probe, _ = facade.read_page(r_sm, allow_private=site.allow_private)
-                sitemap_probes.append(probe)
-            status_by_url[sm_u] = r_sm.status
-            error_by_url[sm_u] = r_sm.error
-            if r_sm.error == "robots denied":
-                sitemap_robots_disallowed.append(sm_u)
-                robots_skipped.add(r_sm.url.partition("?")[0])
-                continue
-            if (400 <= r_sm.status < 600) or r_sm.error:
-                broken_sitemap_urls.append(
-                    {"url": sm_u, "status": r_sm.status or None, "error": r_sm.error or None}
-                )
-    elif (check_orphans or check_sitemap_urls) and site.stopped:
-        sitemap_complete = False
+    (
+        broken_sitemap_urls,
+        listed_urls,
+        orphan_sitemap_urls,
+        sitemap_complete,
+        sitemap_errors,
+        sitemap_lastmod_by_url,
+        sitemap_probes,
+        sitemap_reports,
+        sitemap_robots_disallowed,
+    ) = _probe_sitemap(
+        facade=facade,
+        check_orphans=check_orphans,
+        check_sitemap_urls=check_sitemap_urls,
+        site=site,
+        crawl_truncated=crawl_truncated,
+        linked_targets=linked_targets,
+        robots_skipped=robots_skipped,
+        status_by_url=status_by_url,
+        error_by_url=error_by_url,
+    )
 
     not_audited = sorted(robots_skipped)[:200]
     incomplete_reasons = []

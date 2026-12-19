@@ -192,11 +192,6 @@ def _extract_findings_split(report: Any) -> tuple[list[dict[str, Any]], list[dic
     return items, tech_items, has_technical
 
 
-def _extract_findings(report: Any) -> list[dict[str, Any]]:
-    items, _, _ = _extract_findings_split(report)
-    return items
-
-
 def _severity_bucket(sev: str) -> str:
     s = sev.strip().lower()
     if s in (

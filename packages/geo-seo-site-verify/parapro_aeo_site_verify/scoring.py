@@ -85,39 +85,7 @@ def _removal_findings(facade, page):
              "message": f"Review HTTP {status} against the intended page state.", "fix": fix}]
 
 
-def _crawl_findings(facade, report):
-    findings = []
-    allowed = report.get("robots", {}).get("allowed_at_seed") or {}
-    for bot in facade.AI_BOTS:
-        if allowed.get(bot) is False:
-            findings.append(
-                {
-                    "code": "robots_blocks_ai_bot",
-                    "severity": "high",
-                    "message": f"{bot} is disallowed at the seed path by robots.txt.",
-                    "fix": f"Remove the Disallow rule or add an explicit Allow for {bot} if public indexing is intended.",
-                }
-            )
-    rob_cs = report.get("robots", {}).get("content_signals") or {}
-    rob_cu = report.get("robots", {}).get("content_usage") or {}
-    if rob_cs.get("ai-input") == "no" or rob_cu.get("ai-use") == "n":
-        findings.append(
-            {
-                "code": "content_signal_blocks_ai_input",
-                "severity": "high",
-                "message": "robots.txt Content-Signal/Content-Usage disables live AI grounding (ai-input=no or ai-use=n).",
-                "fix": "Set ai-input=yes (and ai-use=y) for public pages if you want AI search citations.",
-            }
-        )
-    elif rob_cs and "ai-input" not in rob_cs:
-        findings.append(
-            {
-                "code": "content_signal_missing_ai_input",
-                "severity": "low",
-                "message": "robots.txt declares Content-Signal without an explicit ai-input value (scanner blank-switch trap).",
-                "fix": "Explicitly declare ai-input=yes alongside search=yes in Content-Signal.",
-            }
-        )
+def _page_findings(facade, report, findings):
     titles_by_norm = {}
     descs_by_norm = {}
     seen_final_urls = set()
@@ -240,73 +208,7 @@ def _crawl_findings(facade, report):
                     "fix": "Confirm whether restricting extended Bing AI grounding for this page is intentional.",
                 }
             )
-        canon_decls = list(page.get("canonical_declarations") or [])
-        if not canon_decls:
-            for c_url in page.get("canonical") or []:
-                canon_decls.append({"href": c_url, "source": "html", "valid": True})
-            for d in page.get("discovery_links") or []:
-                if "canonical" in d.get("rel", "").lower().split():
-                    canon_decls.append(
-                        {
-                            "href": d.get("url", ""),
-                            "source": "http_link",
-                            "valid": d.get("valid", True),
-                            **({"error": d["error"]} if d.get("error") else {}),
-                        }
-                    )
-        if canon_decls and final_url:
-            norm_self = facade._norm_canonical_url(final_url)
-            invalid_canonicals = []
-            comparable_targets = []
-            seen_norm_targets = {}
-            for decl in canon_decls:
-                href = (decl.get("href") or "").strip()
-                parts = urlsplit(href) if href else None
-                if not href or not parts or parts.scheme not in ("http", "https") or not parts.netloc:
-                    invalid_canonicals.append(decl)
-                    continue
-                norm_t = facade._norm_canonical_url(href)
-                if norm_t not in seen_norm_targets:
-                    seen_norm_targets[norm_t] = href
-                    comparable_targets.append((norm_t, href, decl))
-            if invalid_canonicals:
-                findings.append(
-                    {
-                        "code": "canonical_invalid",
-                        "severity": "medium",
-                        "url": final_url,
-                        "declarations": invalid_canonicals[:10],
-                        "message": f"{final_url} declares {len(invalid_canonicals)} invalid canonical target(s).",
-                        "fix": "Use a single absolute HTTPS URL for rel='canonical' across HTML and HTTP Link headers.",
-                    }
-                )
-            if len(comparable_targets) > 1:
-                findings.append(
-                    {
-                        "code": "canonical_conflict",
-                        "severity": "medium",
-                        "url": final_url,
-                        "canonicals": [href for _, href, _ in comparable_targets],
-                        "message": (
-                            f"{final_url} declares conflicting canonical targets: "
-                            f"{', '.join(href for _, href, _ in comparable_targets[:5])}."
-                        ),
-                        "fix": "Emit a single consistent canonical URL across HTML <link rel='canonical'> and HTTP Link headers.",
-                    }
-                )
-            elif len(comparable_targets) == 1:
-                norm_t, href, decl = comparable_targets[0]
-                if norm_t != norm_self or decl.get("valid") is False:
-                    findings.append(
-                        {
-                            "code": "canonical_mismatch",
-                            "severity": "medium",
-                            "url": final_url,
-                            "canonical": href,
-                            "message": f"{final_url} declares canonical {href} instead of self.",
-                            "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
-                        }
-                    )
+        _canonical_findings(facade, page, final_url, findings)
         if "title" in page and not (page.get("title") or "").strip():
             findings.append(
                 {
@@ -386,6 +288,113 @@ def _crawl_findings(facade, report):
         d_norm = " ".join((page.get("description") or "").split()).casefold()
         if d_norm and final_url:
             descs_by_norm.setdefault(d_norm, []).append(final_url)
+    return titles_by_norm, descs_by_norm
+
+
+def _canonical_findings(facade, page, final_url, findings):
+    canon_decls = list(page.get("canonical_declarations") or [])
+    if not canon_decls:
+        for c_url in page.get("canonical") or []:
+            canon_decls.append({"href": c_url, "source": "html", "valid": True})
+        for d in page.get("discovery_links") or []:
+            if "canonical" in d.get("rel", "").lower().split():
+                canon_decls.append(
+                    {
+                        "href": d.get("url", ""),
+                        "source": "http_link",
+                        "valid": d.get("valid", True),
+                        **({"error": d["error"]} if d.get("error") else {}),
+                    }
+                )
+    if canon_decls and final_url:
+        norm_self = facade._norm_canonical_url(final_url)
+        invalid_canonicals = []
+        comparable_targets = []
+        seen_norm_targets = {}
+        for decl in canon_decls:
+            href = (decl.get("href") or "").strip()
+            parts = urlsplit(href) if href else None
+            if not href or not parts or parts.scheme not in ("http", "https") or not parts.netloc:
+                invalid_canonicals.append(decl)
+                continue
+            norm_t = facade._norm_canonical_url(href)
+            if norm_t not in seen_norm_targets:
+                seen_norm_targets[norm_t] = href
+                comparable_targets.append((norm_t, href, decl))
+        if invalid_canonicals:
+            findings.append(
+                {
+                    "code": "canonical_invalid",
+                    "severity": "medium",
+                    "url": final_url,
+                    "declarations": invalid_canonicals[:10],
+                    "message": f"{final_url} declares {len(invalid_canonicals)} invalid canonical target(s).",
+                    "fix": "Use a single absolute HTTPS URL for rel='canonical' across HTML and HTTP Link headers.",
+                }
+            )
+        if len(comparable_targets) > 1:
+            findings.append(
+                {
+                    "code": "canonical_conflict",
+                    "severity": "medium",
+                    "url": final_url,
+                    "canonicals": [href for _, href, _ in comparable_targets],
+                    "message": (
+                        f"{final_url} declares conflicting canonical targets: "
+                        f"{', '.join(href for _, href, _ in comparable_targets[:5])}."
+                    ),
+                    "fix": "Emit a single consistent canonical URL across HTML <link rel='canonical'> and HTTP Link headers.",
+                }
+            )
+        elif len(comparable_targets) == 1:
+            norm_t, href, decl = comparable_targets[0]
+            if norm_t != norm_self or decl.get("valid") is False:
+                findings.append(
+                    {
+                        "code": "canonical_mismatch",
+                        "severity": "medium",
+                        "url": final_url,
+                        "canonical": href,
+                        "message": f"{final_url} declares canonical {href} instead of self.",
+                        "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
+                    }
+                )
+
+
+def _crawl_findings(facade, report):
+    findings = []
+    allowed = report.get("robots", {}).get("allowed_at_seed") or {}
+    for bot in facade.AI_BOTS:
+        if allowed.get(bot) is False:
+            findings.append(
+                {
+                    "code": "robots_blocks_ai_bot",
+                    "severity": "high",
+                    "message": f"{bot} is disallowed at the seed path by robots.txt.",
+                    "fix": f"Remove the Disallow rule or add an explicit Allow for {bot} if public indexing is intended.",
+                }
+            )
+    rob_cs = report.get("robots", {}).get("content_signals") or {}
+    rob_cu = report.get("robots", {}).get("content_usage") or {}
+    if rob_cs.get("ai-input") == "no" or rob_cu.get("ai-use") == "n":
+        findings.append(
+            {
+                "code": "content_signal_blocks_ai_input",
+                "severity": "high",
+                "message": "robots.txt Content-Signal/Content-Usage disables live AI grounding (ai-input=no or ai-use=n).",
+                "fix": "Set ai-input=yes (and ai-use=y) for public pages if you want AI search citations.",
+            }
+        )
+    elif rob_cs and "ai-input" not in rob_cs:
+        findings.append(
+            {
+                "code": "content_signal_missing_ai_input",
+                "severity": "low",
+                "message": "robots.txt declares Content-Signal without an explicit ai-input value (scanner blank-switch trap).",
+                "fix": "Explicitly declare ai-input=yes alongside search=yes in Content-Signal.",
+            }
+        )
+    titles_by_norm, descs_by_norm = _page_findings(facade, report, findings)
     for t_norm, urls in sorted(titles_by_norm.items()):
         if len(urls) > 1:
             findings.append(
@@ -830,6 +839,40 @@ def _setup_findings(facade, report):
     return findings
 
 
+def _check_agent_endpoints(facade, check_agent_ready, site):
+    agent_readiness = {"checked": False}
+    if check_agent_ready and not site.stopped:
+        probes = {}
+        skills_verification = None
+        for probe_path in (
+            "/index.md",
+            "/.well-known/agent-skills/index.json",
+            "/.well-known/api-catalog",
+            "/.well-known/mcp.json",
+        ):
+            if site.stopped:
+                break
+            r_p = site.fetch(site.root + probe_path)
+            probes[probe_path] = {"status": r_p.status or None, "ok": r_p.ok, "mime": r_p.mime or None}
+            if probe_path == "/.well-known/agent-skills/index.json" and r_p.ok:
+                skills_verification = facade._verify_agent_skills_v020(site, r_p)
+        guessed = {}
+        for gp in facade.AGENT_GUESS_PATHS:
+            if site.stopped:
+                break
+            r_g = site.fetch(site.root + gp)
+            guessed[gp] = {"status": r_g.status or None, "ok": r_g.ok, "final_url": r_g.url}
+        agent_readiness = {
+            "checked": True,
+            "well_known_and_markdown": probes,
+            "agent_url_guesses": guessed,
+            "guessed_404_paths": [p for p, info in guessed.items() if info["status"] == 404],
+        }
+        if skills_verification is not None:
+            agent_readiness["agent_skills_verification"] = skills_verification
+    return agent_readiness
+
+
 def verify_setup(facade,
     url,
     indexnow_key=None,
@@ -864,36 +907,7 @@ def verify_setup(facade,
             "content_signal_header": facade._parse_policy_kv(md_resp.content_signal),
             "content_usage_header": facade._parse_policy_kv(md_resp.content_usage),
         }
-    agent_readiness = {"checked": False}
-    if check_agent_ready and not site.stopped:
-        probes = {}
-        skills_verification = None
-        for probe_path in (
-            "/index.md",
-            "/.well-known/agent-skills/index.json",
-            "/.well-known/api-catalog",
-            "/.well-known/mcp.json",
-        ):
-            if site.stopped:
-                break
-            r_p = site.fetch(site.root + probe_path)
-            probes[probe_path] = {"status": r_p.status or None, "ok": r_p.ok, "mime": r_p.mime or None}
-            if probe_path == "/.well-known/agent-skills/index.json" and r_p.ok:
-                skills_verification = facade._verify_agent_skills_v020(site, r_p)
-        guessed = {}
-        for gp in facade.AGENT_GUESS_PATHS:
-            if site.stopped:
-                break
-            r_g = site.fetch(site.root + gp)
-            guessed[gp] = {"status": r_g.status or None, "ok": r_g.ok, "final_url": r_g.url}
-        agent_readiness = {
-            "checked": True,
-            "well_known_and_markdown": probes,
-            "agent_url_guesses": guessed,
-            "guessed_404_paths": [p for p, info in guessed.items() if info["status"] == 404],
-        }
-        if skills_verification is not None:
-            agent_readiness["agent_skills_verification"] = skills_verification
+    agent_readiness = _check_agent_endpoints(facade, check_agent_ready, site)
     ai_reachability = {"checked": False}
     if check_ai_reachability and not site.stopped:
         baseline_status = page.get("status")

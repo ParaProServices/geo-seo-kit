@@ -889,7 +889,6 @@ class _ScopeAccumulator:
         "h2_count",
         "has_cite_or_table",
         "has_trust_attr",
-        "has_code_block",
         "excluded_unusable_cta_count",
         "ctas",
         "forms",
@@ -903,7 +902,6 @@ class _ScopeAccumulator:
         self.h2_count: int = 0
         self.has_cite_or_table: bool = False
         self.has_trust_attr: bool = False
-        self.has_code_block: bool = False
         self.excluded_unusable_cta_count: int = 0
         self.ctas: list[_CTAItem] = []
         self.forms: list[_FormInfo] = []
@@ -935,6 +933,39 @@ class _ScopeAccumulator:
 
     def full_text(self) -> str:
         return "".join(self.text_parts)
+
+
+def _element_flags(
+    elem_ignored,
+    elem_chrome,
+    elem_hidden,
+    elem_disabled,
+    elem_main,
+    elem_head,
+    elem_body,
+    elem_consent,
+    t,
+):
+    base_flags = 0
+    if elem_ignored:
+        base_flags |= _F_IGNORED
+    if elem_chrome:
+        base_flags |= _F_CHROME
+    if elem_hidden:
+        base_flags |= _F_HIDDEN
+    if elem_disabled:
+        base_flags |= _F_DISABLED
+    if elem_main:
+        base_flags |= _F_MAIN
+    if elem_head:
+        base_flags |= _F_HEAD
+    if elem_body:
+        base_flags |= _F_BODY
+    if elem_consent:
+        base_flags |= _F_CONSENT
+    if t == "svg":
+        base_flags |= _F_SVG
+    return base_flags
 
 
 class _StaticDOMExtractor(HTMLParser):
@@ -970,7 +1001,6 @@ class _StaticDOMExtractor(HTMLParser):
 
         self.has_real_main = False
         self.has_seen_body = False
-        self.has_seen_head = False
 
         # O(1) barrier-scoped optional end-tag stacks
         self._p_scope: list[int] = [0]
@@ -1260,100 +1290,249 @@ class _StaticDOMExtractor(HTMLParser):
         else:
             self.handle_starttag(tag, attrs)
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._tick_budget()
-        t = tag.lower()
-
-        # Fast-path inside raw/embedded content (<script>, <style>, <textarea>, <iframe>, <noscript>, <template>, <svg>, <title>)
-        if self.ignored_depth > 0:
-            if t not in VOID_HTML_TAGS:
-                flags = _F_WAS_IGNORED
-                if t in self.IGNORED_TEXT_TAGS:
-                    flags |= _F_IGNORED
-                if t == "svg":
-                    flags |= _F_SVG
-                self._push_frame(t, flags)
+    def _start_interactive(
+        self,
+        amap,
+        t,
+        base_flags,
+        elem_aria_label,
+        elem_id,
+        elem_class,
+        elem_name,
+        in_b,
+        in_m,
+    ):
+        btype = amap.get("type", "").strip().lower() if t == "button" else ""
+        if t == "button" and btype == "reset":
+            self._push_frame(t, base_flags)
             return
+        bf_cur, mf_cur = self._form_stack[-1] if self._form_stack else (None, None)
+        btn_has_form_attr = t == "button" and ("form" in amap)
+        btn_form_attr = amap.get("form", "") if btn_has_form_attr else None
+        self._interactive_stack.append(
+            {
+                "tag": t,
+                "href": amap.get("href") if "href" in amap else None,
+                "formaction": (amap.get("formaction") or "").strip() if (t == "button" and "formaction" in amap) else None,
+                "has_form_attr": btn_has_form_attr,
+                "form_attr": btn_form_attr,
+                "role": amap.get("role", "").strip().lower(),
+                "data_cta": amap.get("data-cta") if "data-cta" in amap else None,
+                "aria_label": elem_aria_label,
+                "elem_id": elem_id,
+                "elem_class": elem_class,
+                "elem_name": elem_name,
+                "in_consent_context": self.consent_depth > 0,
+                "type": btype,
+                "started_in_body": in_b,
+                "body_offset": self._body_state.visible_chars,
+                "body_h2": self._body_state.h2_count,
+                "body_form": bf_cur,
+                "started_in_main": in_m,
+                "main_offset": self._main_state.visible_chars,
+                "main_h2": self._main_state.h2_count,
+                "main_form": mf_cur,
+                "text_parts": [],
+            }
+        )
+        self._push_frame(t, base_flags | _F_INTERACTIVE)
 
-        # HTML5: <body> implicitly closes unclosed <head>
-        if t == "body" and self.head_depth > 0:
-            self._pop_frame_to("head")
-
-        # Apply O(1)-amortized HTML5 optional end-tag auto-closing BEFORE pushing
-        self._auto_close_optional_tags(t)
-
-        amap = {k.lower(): (v if v is not None else "") for k, v in attrs} if attrs else {}
-
-        elem_ignored = t in self.IGNORED_TEXT_TAGS
-        elem_chrome = t in self.CHROME_TAGS
-        elem_hidden = _is_hidden_element(amap) if amap else False
-        elem_disabled = _is_disabled_element(amap) if amap else False
-        elem_head = t == "head"
-        elem_body = t == "body"
-        elem_main = (t == "main") and (self.head_depth == 0)
-
-        if elem_head:
-            self.has_seen_head = True
-        if elem_body:
-            self.has_seen_body = True
-        if elem_main:
-            self.has_real_main = True
-
-        elem_id = amap.get("id", "")
-        elem_class = amap.get("class", "")
-        elem_aria_label = amap.get("aria-label", "").strip()
-        elem_name = amap.get("name", "")
-
-        elem_consent = False
-        if t in _CONSENT_CONTAINER_TAGS and (elem_id or elem_class or elem_aria_label or amap.get("data-testid")):
-            combined_attr = f"{elem_id} {elem_class} {elem_aria_label} {amap.get('data-testid', '')}"
-            if CONSENT_ATTR_TOKEN_RE.search(combined_attr):
-                elem_consent = True
-
-        # Emit block boundary BEFORE text inside this block element
-        if t in BLOCK_BOUNDARY_TAGS and not elem_head and not elem_ignored and not elem_chrome and not elem_hidden:
-            for st in self._active_scopes():
-                st.on_block_boundary()
-
-        # Count visible <textarea> as a form input field BEFORE marking its inner text as ignored
-        if t == "textarea" and self._form_stack and not elem_hidden:
+    def _start_select(self, amap, t, in_b, in_m, base_flags):
+        has_form_attr = "form" in amap
+        form_attr = amap.get("form", "") if has_form_attr else None
+        if has_form_attr:
+            if form_attr:
+                self._external_inputs.append((form_attr, t, True))
+        elif self._form_stack:
             bf, mf = self._form_stack[-1]
-            if bf is not None and self._in_body_visible():
+            if in_b and bf is not None:
                 bf.visible_input_count += 1
-                bf.input_types.append("textarea")
-            if mf is not None and self._in_main_visible():
+                bf.input_types.append(t)
+            if in_m and mf is not None:
                 mf.visible_input_count += 1
-                mf.input_types.append("textarea")
+                mf.input_types.append(t)
+            if self._doc_form_stack:
+                self._doc_form_stack[-1].visible_input_count += 1
+                self._doc_form_stack[-1].input_types.append(t)
+        self._push_frame(t, base_flags)
 
-        # Check primary content area BEFORE pushing frame (for void vs non-void unusable CTA counting)
-        in_body_primary = self.head_depth == 0 and self.ignored_depth == 0 and self.chrome_depth == 0 and (
-            self.body_depth > 0 or not self.has_seen_body
+    def _start_input(self, amap, elem_aria_label, in_b, elem_id, elem_class, elem_name, in_m):
+        bf, mf = self._form_stack[-1] if self._form_stack else (None, None)
+        has_form_attr = "form" in amap
+        form_attr = amap.get("form", "") if has_form_attr else None
+        itype = (amap.get("type") or "text").strip().lower()
+        if itype in ("submit", "image"):
+            if self._form_stack or has_form_attr:
+                raw_formaction = (amap.get("formaction") or "").strip() or None
+                if itype == "submit":
+                    label = (amap.get("value") or elem_aria_label or "Submit").strip()
+                    cta_tag = "input[submit]"
+                else:
+                    label = (amap.get("alt") or elem_aria_label or amap.get("value") or "").strip()
+                    cta_tag = "input[image]"
+                in_consent = self.consent_depth > 0
+                if itype == "submit" or label or ("data-cta" in amap):
+                    if in_b and (bf is not None or has_form_attr):
+                        if not has_form_attr and bf is not None and label:
+                            bf.submit_texts.append(label)
+                        eff_dest_b = (
+                            raw_formaction
+                            or ("" if has_form_attr else ((bf.action or "").strip() if bf is not None else ""))
+                            or None
+                        )
+                        self._body_state.ctas.append(
+                            _CTAItem(
+                                tag=cta_tag,
+                                text=label,
+                                href=eff_dest_b,
+                                role=amap.get("role", "").strip().lower(),
+                                data_cta=amap.get("data-cta") if "data-cta" in amap else None,
+                                char_offset=self._body_state.visible_chars,
+                                h2_count_before=self._body_state.h2_count,
+                                in_form=bf is not None,
+                                form_index=bf.index if bf is not None else None,
+                                button_type="submit",
+                                broken_href=False,
+                                aria_label=elem_aria_label,
+                                elem_id=elem_id,
+                                elem_class=elem_class,
+                                elem_name=elem_name,
+                                in_consent_context=in_consent,
+                                formaction=raw_formaction,
+                                has_form_attr=has_form_attr,
+                                form_attr=form_attr,
+                            )
+                        )
+                    if in_m and (mf is not None or has_form_attr):
+                        if not has_form_attr and mf is not None and label:
+                            mf.submit_texts.append(label)
+                        eff_dest_m = (
+                            raw_formaction
+                            or ("" if has_form_attr else ((mf.action or "").strip() if mf is not None else ""))
+                            or None
+                        )
+                        self._main_state.ctas.append(
+                            _CTAItem(
+                                tag=cta_tag,
+                                text=label,
+                                href=eff_dest_m,
+                                role=amap.get("role", "").strip().lower(),
+                                data_cta=amap.get("data-cta") if "data-cta" in amap else None,
+                                char_offset=self._main_state.visible_chars,
+                                h2_count_before=self._main_state.h2_count,
+                                in_form=mf is not None,
+                                form_index=mf.index if mf is not None else None,
+                                button_type="submit",
+                                broken_href=False,
+                                aria_label=elem_aria_label,
+                                elem_id=elem_id,
+                                elem_class=elem_class,
+                                elem_name=elem_name,
+                                in_consent_context=in_consent,
+                                formaction=raw_formaction,
+                                has_form_attr=has_form_attr,
+                                form_attr=form_attr,
+                            )
+                        )
+        elif itype not in self.NON_USER_INPUT_TYPES:
+            if has_form_attr:
+                if form_attr:
+                    self._external_inputs.append((form_attr, itype, True))
+            elif self._form_stack:
+                if in_b and bf is not None:
+                    bf.visible_input_count += 1
+                    bf.input_types.append(itype)
+                if in_m and mf is not None:
+                    mf.visible_input_count += 1
+                    mf.input_types.append(itype)
+                if self._doc_form_stack:
+                    self._doc_form_stack[-1].visible_input_count += 1
+                    self._doc_form_stack[-1].input_types.append(itype)
+
+    def _start_form(
+        self,
+        amap,
+        elem_id,
+        elem_class,
+        elem_name,
+        elem_consent,
+        in_b,
+        in_m,
+        doc_form,
+        t,
+        base_flags,
+    ):
+        form_role = amap.get("role", "").strip().lower()
+        form_action = amap.get("action", "")
+        form_meta_blob = f"{elem_id} {elem_class} {elem_name}"
+        is_search = _is_structural_search_form(form_role, elem_id, elem_class, elem_name)
+        is_structural_non_conv = (
+            is_search
+            or elem_consent
+            or self.consent_depth > 0
+            or bool(NON_CONVERSION_FORM_TOKEN_RE.search(form_meta_blob))
         )
-        in_main_primary = (
-            self.main_depth > 0 and self.head_depth == 0 and self.ignored_depth == 0 and self.chrome_depth == 0
-        )
+        is_non_conv = is_structural_non_conv or _is_excluded_destination_path(form_action)
+        bf: _FormInfo | None = None
+        mf: _FormInfo | None = None
+        if in_b:
+            bf = _FormInfo(
+                index=len(self._body_state.forms),
+                action=form_action,
+                role=form_role,
+                char_offset=self._body_state.visible_chars,
+                h2_count_before=self._body_state.h2_count,
+                is_search_form=is_search,
+                is_non_conversion_form=is_non_conv,
+                is_structural_non_conversion_form=is_structural_non_conv,
+                elem_id=elem_id,
+            )
+            self._body_state.forms.append(bf)
+        if in_m:
+            mf = _FormInfo(
+                index=len(self._main_state.forms),
+                action=form_action,
+                role=form_role,
+                char_offset=self._main_state.visible_chars,
+                h2_count_before=self._main_state.h2_count,
+                is_search_form=is_search,
+                is_non_conversion_form=is_non_conv,
+                is_structural_non_conversion_form=is_structural_non_conv,
+                elem_id=elem_id,
+            )
+            self._main_state.forms.append(mf)
+        if doc_form is not None:
+            peers = [f for f in (bf, mf) if f is not None]
+            if peers:
+                self._doc_form_peers[id(doc_form)] = peers
+        self._form_stack.append((bf, mf))
+        self._push_frame(t, base_flags | _F_FORM)
 
-        base_flags = 0
-        if elem_ignored:
-            base_flags |= _F_IGNORED
-        if elem_chrome:
-            base_flags |= _F_CHROME
-        if elem_hidden:
-            base_flags |= _F_HIDDEN
-        if elem_disabled:
-            base_flags |= _F_DISABLED
-        if elem_main:
-            base_flags |= _F_MAIN
-        if elem_head:
-            base_flags |= _F_HEAD
-        if elem_body:
-            base_flags |= _F_BODY
-        if elem_consent:
-            base_flags |= _F_CONSENT
-        if t == "svg":
-            base_flags |= _F_SVG
+    def _record_visible_elements(self, elem_class, amap, in_b, in_m, t):
+        cls_low = elem_class.lower()
+        if "data-trust" in amap or any(tok in cls_low for tok in ("testimonial", "trust-badge", "social-proof")):
+            if in_b:
+                self._body_state.has_trust_attr = True
+            if in_m:
+                self._main_state.has_trust_attr = True
+        if t in ("cite", "table"):
+            if in_b:
+                self._body_state.has_cite_or_table = True
+            if in_m:
+                self._main_state.has_cite_or_table = True
 
-        # Document-wide HTML5 id & <form id="..."> tracking (active document tree outside ignored tags)
+    def _track_document_form(
+        self,
+        elem_ignored,
+        elem_head,
+        t,
+        amap,
+        elem_id,
+        elem_class,
+        elem_name,
+        elem_consent,
+        base_flags,
+    ):
         doc_form: _FormInfo | None = None
         if self.ignored_depth == 0 and not elem_ignored and self.head_depth == 0 and not elem_head:
             if t == "form":
@@ -1401,6 +1580,103 @@ class _StaticDOMExtractor(HTMLParser):
                             tf.is_search_form = True
                             tf.is_non_conversion_form = True
                             tf.is_structural_non_conversion_form = True
+        return doc_form, base_flags
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._tick_budget()
+        t = tag.lower()
+
+        # Fast-path inside raw/embedded content (<script>, <style>, <textarea>, <iframe>, <noscript>, <template>, <svg>, <title>)
+        if self.ignored_depth > 0:
+            if t not in VOID_HTML_TAGS:
+                flags = _F_WAS_IGNORED
+                if t in self.IGNORED_TEXT_TAGS:
+                    flags |= _F_IGNORED
+                if t == "svg":
+                    flags |= _F_SVG
+                self._push_frame(t, flags)
+            return
+
+        # HTML5: <body> implicitly closes unclosed <head>
+        if t == "body" and self.head_depth > 0:
+            self._pop_frame_to("head")
+
+        # Apply O(1)-amortized HTML5 optional end-tag auto-closing BEFORE pushing
+        self._auto_close_optional_tags(t)
+
+        amap = {k.lower(): (v if v is not None else "") for k, v in attrs} if attrs else {}
+
+        elem_ignored = t in self.IGNORED_TEXT_TAGS
+        elem_chrome = t in self.CHROME_TAGS
+        elem_hidden = _is_hidden_element(amap) if amap else False
+        elem_disabled = _is_disabled_element(amap) if amap else False
+        elem_head = t == "head"
+        elem_body = t == "body"
+        elem_main = (t == "main") and (self.head_depth == 0)
+
+        if elem_body:
+            self.has_seen_body = True
+        if elem_main:
+            self.has_real_main = True
+
+        elem_id = amap.get("id", "")
+        elem_class = amap.get("class", "")
+        elem_aria_label = amap.get("aria-label", "").strip()
+        elem_name = amap.get("name", "")
+
+        elem_consent = False
+        if t in _CONSENT_CONTAINER_TAGS and (elem_id or elem_class or elem_aria_label or amap.get("data-testid")):
+            combined_attr = f"{elem_id} {elem_class} {elem_aria_label} {amap.get('data-testid', '')}"
+            if CONSENT_ATTR_TOKEN_RE.search(combined_attr):
+                elem_consent = True
+
+        # Emit block boundary BEFORE text inside this block element
+        if t in BLOCK_BOUNDARY_TAGS and not elem_head and not elem_ignored and not elem_chrome and not elem_hidden:
+            for st in self._active_scopes():
+                st.on_block_boundary()
+
+        # Count visible <textarea> as a form input field BEFORE marking its inner text as ignored
+        if t == "textarea" and self._form_stack and not elem_hidden:
+            bf, mf = self._form_stack[-1]
+            if bf is not None and self._in_body_visible():
+                bf.visible_input_count += 1
+                bf.input_types.append("textarea")
+            if mf is not None and self._in_main_visible():
+                mf.visible_input_count += 1
+                mf.input_types.append("textarea")
+
+        # Check primary content area BEFORE pushing frame (for void vs non-void unusable CTA counting)
+        in_body_primary = self.head_depth == 0 and self.ignored_depth == 0 and self.chrome_depth == 0 and (
+            self.body_depth > 0 or not self.has_seen_body
+        )
+        in_main_primary = (
+            self.main_depth > 0 and self.head_depth == 0 and self.ignored_depth == 0 and self.chrome_depth == 0
+        )
+
+        base_flags = _element_flags(
+            elem_ignored=elem_ignored,
+            elem_chrome=elem_chrome,
+            elem_hidden=elem_hidden,
+            elem_disabled=elem_disabled,
+            elem_main=elem_main,
+            elem_head=elem_head,
+            elem_body=elem_body,
+            elem_consent=elem_consent,
+            t=t,
+        )
+
+        # Document-wide HTML5 id & <form id="..."> tracking (active document tree outside ignored tags)
+        doc_form, base_flags = self._track_document_form(
+            elem_ignored=elem_ignored,
+            elem_head=elem_head,
+            t=t,
+            amap=amap,
+            elem_id=elem_id,
+            elem_class=elem_class,
+            elem_name=elem_name,
+            elem_consent=elem_consent,
+            base_flags=base_flags,
+        )
 
         if elem_ignored or elem_chrome or elem_main or elem_head or elem_body:
             if t not in VOID_HTML_TAGS:
@@ -1430,22 +1706,7 @@ class _StaticDOMExtractor(HTMLParser):
                 self._push_frame(t, base_flags)
             return
 
-        cls_low = elem_class.lower()
-        if "data-trust" in amap or any(tok in cls_low for tok in ("testimonial", "trust-badge", "social-proof")):
-            if in_b:
-                self._body_state.has_trust_attr = True
-            if in_m:
-                self._main_state.has_trust_attr = True
-        if t in ("cite", "table"):
-            if in_b:
-                self._body_state.has_cite_or_table = True
-            if in_m:
-                self._main_state.has_cite_or_table = True
-        if t in ("pre", "code"):
-            if in_b:
-                self._body_state.has_code_block = True
-            if in_m:
-                self._main_state.has_code_block = True
+        self._record_visible_elements(elem_class, amap, in_b, in_m, t)
 
         if t == "h2":
             if in_b:
@@ -1456,202 +1717,40 @@ class _StaticDOMExtractor(HTMLParser):
             return
 
         if t == "form":
-            form_role = amap.get("role", "").strip().lower()
-            form_action = amap.get("action", "")
-            form_meta_blob = f"{elem_id} {elem_class} {elem_name}"
-            is_search = _is_structural_search_form(form_role, elem_id, elem_class, elem_name)
-            is_structural_non_conv = (
-                is_search
-                or elem_consent
-                or self.consent_depth > 0
-                or bool(NON_CONVERSION_FORM_TOKEN_RE.search(form_meta_blob))
+            self._start_form(
+                amap=amap,
+                elem_id=elem_id,
+                elem_class=elem_class,
+                elem_name=elem_name,
+                elem_consent=elem_consent,
+                in_b=in_b,
+                in_m=in_m,
+                doc_form=doc_form,
+                t=t,
+                base_flags=base_flags,
             )
-            is_non_conv = is_structural_non_conv or _is_excluded_destination_path(form_action)
-            bf: _FormInfo | None = None
-            mf: _FormInfo | None = None
-            if in_b:
-                bf = _FormInfo(
-                    index=len(self._body_state.forms),
-                    action=form_action,
-                    role=form_role,
-                    char_offset=self._body_state.visible_chars,
-                    h2_count_before=self._body_state.h2_count,
-                    is_search_form=is_search,
-                    is_non_conversion_form=is_non_conv,
-                    is_structural_non_conversion_form=is_structural_non_conv,
-                    elem_id=elem_id,
-                )
-                self._body_state.forms.append(bf)
-            if in_m:
-                mf = _FormInfo(
-                    index=len(self._main_state.forms),
-                    action=form_action,
-                    role=form_role,
-                    char_offset=self._main_state.visible_chars,
-                    h2_count_before=self._main_state.h2_count,
-                    is_search_form=is_search,
-                    is_non_conversion_form=is_non_conv,
-                    is_structural_non_conversion_form=is_structural_non_conv,
-                    elem_id=elem_id,
-                )
-                self._main_state.forms.append(mf)
-            if doc_form is not None:
-                peers = [f for f in (bf, mf) if f is not None]
-                if peers:
-                    self._doc_form_peers[id(doc_form)] = peers
-            self._form_stack.append((bf, mf))
-            self._push_frame(t, base_flags | _F_FORM)
             return
 
         if t == "input":
-            bf, mf = self._form_stack[-1] if self._form_stack else (None, None)
-            has_form_attr = "form" in amap
-            form_attr = amap.get("form", "") if has_form_attr else None
-            itype = (amap.get("type") or "text").strip().lower()
-            if itype in ("submit", "image"):
-                if self._form_stack or has_form_attr:
-                    raw_formaction = (amap.get("formaction") or "").strip() or None
-                    if itype == "submit":
-                        label = (amap.get("value") or elem_aria_label or "Submit").strip()
-                        cta_tag = "input[submit]"
-                    else:
-                        label = (amap.get("alt") or elem_aria_label or amap.get("value") or "").strip()
-                        cta_tag = "input[image]"
-                    in_consent = self.consent_depth > 0
-                    if itype == "submit" or label or ("data-cta" in amap):
-                        if in_b and (bf is not None or has_form_attr):
-                            if not has_form_attr and bf is not None and label:
-                                bf.submit_texts.append(label)
-                            eff_dest_b = (
-                                raw_formaction
-                                or ("" if has_form_attr else ((bf.action or "").strip() if bf is not None else ""))
-                                or None
-                            )
-                            self._body_state.ctas.append(
-                                _CTAItem(
-                                    tag=cta_tag,
-                                    text=label,
-                                    href=eff_dest_b,
-                                    role=amap.get("role", "").strip().lower(),
-                                    data_cta=amap.get("data-cta") if "data-cta" in amap else None,
-                                    char_offset=self._body_state.visible_chars,
-                                    h2_count_before=self._body_state.h2_count,
-                                    in_form=bf is not None,
-                                    form_index=bf.index if bf is not None else None,
-                                    button_type="submit",
-                                    broken_href=False,
-                                    aria_label=elem_aria_label,
-                                    elem_id=elem_id,
-                                    elem_class=elem_class,
-                                    elem_name=elem_name,
-                                    in_consent_context=in_consent,
-                                    formaction=raw_formaction,
-                                    has_form_attr=has_form_attr,
-                                    form_attr=form_attr,
-                                )
-                            )
-                        if in_m and (mf is not None or has_form_attr):
-                            if not has_form_attr and mf is not None and label:
-                                mf.submit_texts.append(label)
-                            eff_dest_m = (
-                                raw_formaction
-                                or ("" if has_form_attr else ((mf.action or "").strip() if mf is not None else ""))
-                                or None
-                            )
-                            self._main_state.ctas.append(
-                                _CTAItem(
-                                    tag=cta_tag,
-                                    text=label,
-                                    href=eff_dest_m,
-                                    role=amap.get("role", "").strip().lower(),
-                                    data_cta=amap.get("data-cta") if "data-cta" in amap else None,
-                                    char_offset=self._main_state.visible_chars,
-                                    h2_count_before=self._main_state.h2_count,
-                                    in_form=mf is not None,
-                                    form_index=mf.index if mf is not None else None,
-                                    button_type="submit",
-                                    broken_href=False,
-                                    aria_label=elem_aria_label,
-                                    elem_id=elem_id,
-                                    elem_class=elem_class,
-                                    elem_name=elem_name,
-                                    in_consent_context=in_consent,
-                                    formaction=raw_formaction,
-                                    has_form_attr=has_form_attr,
-                                    form_attr=form_attr,
-                                )
-                            )
-            elif itype not in self.NON_USER_INPUT_TYPES:
-                if has_form_attr:
-                    if form_attr:
-                        self._external_inputs.append((form_attr, itype, True))
-                elif self._form_stack:
-                    if in_b and bf is not None:
-                        bf.visible_input_count += 1
-                        bf.input_types.append(itype)
-                    if in_m and mf is not None:
-                        mf.visible_input_count += 1
-                        mf.input_types.append(itype)
-                    if self._doc_form_stack:
-                        self._doc_form_stack[-1].visible_input_count += 1
-                        self._doc_form_stack[-1].input_types.append(itype)
+            self._start_input(amap, elem_aria_label, in_b, elem_id, elem_class, elem_name, in_m)
             return
 
         if t == "select":
-            has_form_attr = "form" in amap
-            form_attr = amap.get("form", "") if has_form_attr else None
-            if has_form_attr:
-                if form_attr:
-                    self._external_inputs.append((form_attr, t, True))
-            elif self._form_stack:
-                bf, mf = self._form_stack[-1]
-                if in_b and bf is not None:
-                    bf.visible_input_count += 1
-                    bf.input_types.append(t)
-                if in_m and mf is not None:
-                    mf.visible_input_count += 1
-                    mf.input_types.append(t)
-                if self._doc_form_stack:
-                    self._doc_form_stack[-1].visible_input_count += 1
-                    self._doc_form_stack[-1].input_types.append(t)
-            self._push_frame(t, base_flags)
+            self._start_select(amap, t, in_b, in_m, base_flags)
             return
 
         if t in ("a", "button"):
-            btype = amap.get("type", "").strip().lower() if t == "button" else ""
-            if t == "button" and btype == "reset":
-                self._push_frame(t, base_flags)
-                return
-            bf_cur, mf_cur = self._form_stack[-1] if self._form_stack else (None, None)
-            btn_has_form_attr = t == "button" and ("form" in amap)
-            btn_form_attr = amap.get("form", "") if btn_has_form_attr else None
-            self._interactive_stack.append(
-                {
-                    "tag": t,
-                    "href": amap.get("href") if "href" in amap else None,
-                    "formaction": (amap.get("formaction") or "").strip() if (t == "button" and "formaction" in amap) else None,
-                    "has_form_attr": btn_has_form_attr,
-                    "form_attr": btn_form_attr,
-                    "role": amap.get("role", "").strip().lower(),
-                    "data_cta": amap.get("data-cta") if "data-cta" in amap else None,
-                    "aria_label": elem_aria_label,
-                    "elem_id": elem_id,
-                    "elem_class": elem_class,
-                    "elem_name": elem_name,
-                    "in_consent_context": self.consent_depth > 0,
-                    "type": btype,
-                    "started_in_body": in_b,
-                    "body_offset": self._body_state.visible_chars,
-                    "body_h2": self._body_state.h2_count,
-                    "body_form": bf_cur,
-                    "started_in_main": in_m,
-                    "main_offset": self._main_state.visible_chars,
-                    "main_h2": self._main_state.h2_count,
-                    "main_form": mf_cur,
-                    "text_parts": [],
-                }
+            self._start_interactive(
+                amap=amap,
+                t=t,
+                base_flags=base_flags,
+                elem_aria_label=elem_aria_label,
+                elem_id=elem_id,
+                elem_class=elem_class,
+                elem_name=elem_name,
+                in_b=in_b,
+                in_m=in_m,
             )
-            self._push_frame(t, base_flags | _F_INTERACTIVE)
             return
 
         if t not in VOID_HTML_TAGS:
@@ -1813,6 +1912,48 @@ def _feed_html_bounded(
     parser.close()
 
 
+def _classify_ctas(state, parser):
+    forms_by_idx: dict[int, _FormInfo] = {f.index: f for f in state.forms}
+    state_form_ids = {id(f): f.index for f in state.forms}
+    next_ext_idx = -1
+    ext_idx_by_doc_form: dict[int, int] = {}
+
+    for c in state.ctas:
+        if not c.has_form_attr:
+            continue
+        if c.tag not in ("input[submit]", "input[image]", "button"):
+            continue
+        owner_df = parser.doc_forms_by_id.get(c.form_attr or "") if c.form_attr else None
+        is_submit_ctrl = c.tag in ("input[submit]", "input[image]") or (
+            c.tag == "button" and c.button_type in ("", "submit")
+        )
+        if owner_df is None:
+            c.in_form = False
+            c.form_index = None
+            if is_submit_ctrl:
+                c.href = None
+            continue
+        owner_idx: int | None = None
+        for peer in parser._doc_form_peers.get(id(owner_df), ()):
+            if id(peer) in state_form_ids:
+                owner_idx = state_form_ids[id(peer)]
+                break
+        if owner_idx is None:
+            if id(owner_df) not in ext_idx_by_doc_form:
+                ext_idx_by_doc_form[id(owner_df)] = next_ext_idx
+                forms_by_idx[next_ext_idx] = owner_df
+                next_ext_idx -= 1
+            owner_idx = ext_idx_by_doc_form[id(owner_df)]
+        owner_form = forms_by_idx[owner_idx]
+        c.in_form = True
+        c.form_index = owner_idx
+        if is_submit_ctrl:
+            c.href = (c.formaction or "").strip() or (owner_form.action or "").strip() or None
+            if c.text:
+                owner_form.submit_texts.append(c.text)
+    return forms_by_idx
+
+
 def audit_html_cro(
     raw_html: str,
     *,
@@ -1868,44 +2009,7 @@ def audit_html_cro(
                 tf.is_non_conversion_form = True
                 tf.is_structural_non_conversion_form = True
 
-    forms_by_idx: dict[int, _FormInfo] = {f.index: f for f in state.forms}
-    state_form_ids = {id(f): f.index for f in state.forms}
-    next_ext_idx = -1
-    ext_idx_by_doc_form: dict[int, int] = {}
-
-    for c in state.ctas:
-        if not c.has_form_attr:
-            continue
-        if c.tag not in ("input[submit]", "input[image]", "button"):
-            continue
-        owner_df = parser.doc_forms_by_id.get(c.form_attr or "") if c.form_attr else None
-        is_submit_ctrl = c.tag in ("input[submit]", "input[image]") or (
-            c.tag == "button" and c.button_type in ("", "submit")
-        )
-        if owner_df is None:
-            c.in_form = False
-            c.form_index = None
-            if is_submit_ctrl:
-                c.href = None
-            continue
-        owner_idx: int | None = None
-        for peer in parser._doc_form_peers.get(id(owner_df), ()):
-            if id(peer) in state_form_ids:
-                owner_idx = state_form_ids[id(peer)]
-                break
-        if owner_idx is None:
-            if id(owner_df) not in ext_idx_by_doc_form:
-                ext_idx_by_doc_form[id(owner_df)] = next_ext_idx
-                forms_by_idx[next_ext_idx] = owner_df
-                next_ext_idx -= 1
-            owner_idx = ext_idx_by_doc_form[id(owner_df)]
-        owner_form = forms_by_idx[owner_idx]
-        c.in_form = True
-        c.form_index = owner_idx
-        if is_submit_ctrl:
-            c.href = (c.formaction or "").strip() or (owner_form.action or "").strip() or None
-            if c.text:
-                owner_form.submit_texts.append(c.text)
+    forms_by_idx = _classify_ctas(state, parser)
 
     conversion_forms = [f for f in state.forms if not f.is_search_form and not f.is_non_conversion_form]
 
