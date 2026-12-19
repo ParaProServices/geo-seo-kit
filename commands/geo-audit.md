@@ -1,0 +1,18 @@
+---
+description: Run a deterministic offline or public-URL SEO/AEO/GEO audit via read-only geo-seo-kit MCP tools
+argument-hint: '<url-or-html-path> [--offline] [--schema] [--logs <path>]'
+allowed-tools: Read, Glob, Grep, mcp__geo_seo__aeo_lint_html, mcp__geo_seo__aeo_lint_url, mcp__geo_seo__aeo_audit_schema, mcp__geo_seo__aeo_check_md_parity, mcp__geo_seo__aeo_analyze_bot_logs, mcp__geo_seo__aeo_compute_seo_scoreboard, mcp__geo_seo__aeo_audit_serp_ctr, mcp__geo_seo__aeo_audit_conversion_readiness, mcp__geo_seo__aeo_analyze_cohort_retention
+---
+
+# `/geo-seo-kit:geo-audit`
+
+Run a structured SEO, AEO, GEO, Schema.org JSON-LD, SERP CTR, conversion-readiness, and retention audit for the target supplied in `$ARGUMENTS`.
+
+## Workflow
+
+1. Determine whether `$ARGUMENTS` is a local HTML/TSX file path, a server log file, analytics/cohort dataset, or a public `https://` URL.
+2. For local HTML files, invoke `mcp__geo_seo__aeo_lint_html`, `mcp__geo_seo__aeo_audit_schema`, and `mcp__geo_seo__aeo_audit_conversion_readiness` offline (no network requests).
+3. For public URLs (only when `--offline` is not set), invoke `mcp__geo_seo__aeo_lint_url` (respects `robots.txt` and SSRF guardrails).
+4. When Markdown mirrors, server logs, SERP CTR exports, or cohort tables are provided, invoke `mcp__geo_seo__aeo_check_md_parity`, `mcp__geo_seo__aeo_analyze_bot_logs`, `mcp__geo_seo__aeo_audit_serp_ctr`, and `mcp__geo_seo__aeo_analyze_cohort_retention`.
+5. Summarize findings grouped by severity (`high`, `medium`, `low`, `info`) with concrete evidence and remediation steps.
+6. Operate strictly read-only — never modify repository files, invoke shell commands, or dispatch outbound submissions.

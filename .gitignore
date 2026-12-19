@@ -15,3 +15,7 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Temporary directories used when swapping the Codex skill mirror
+.skills.staging.*
+.skills.backup.*

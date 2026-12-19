@@ -1,0 +1,17 @@
+{
+  "description": "Opt-in Claude Code PostToolUse (Write|Edit) guard checking HTML/TSX files for accidental noindex, invalid JSON-LD, and missing canonical tags. Uses Claude Code's command-string hook schema (NOT exec-form); shell-injection safety is enforced by reading tool_input.file_path strictly from stdin JSON with zero filename interpolation. Portable Python note: command uses `python` (avoids the WindowsApps python3.exe Store stub on Windows and works in POSIX virtualenvs); POSIX hosts without `python` on PATH should use `python3` or an explicit `sys.executable` wrapper.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/geo_seo_guard.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

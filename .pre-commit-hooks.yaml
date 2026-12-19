@@ -1,0 +1,19 @@
+# Standard consumer pre-commit hook catalog for geo-seo-kit (v0.6.0)
+# Consumers add to their own `.pre-commit-config.yaml`:
+#   - repo: https://github.com/ParaProServices/geo-seo-kit
+#     rev: v0.6.0
+#     hooks:
+#       - id: geo-seo-pre-commit
+- id: geo-seo-pre-commit
+  name: geo-seo staged SEO/AEO regression guard
+  description: >-
+    Inspects staged Git blobs or passed files for accidental noindex (HTML/MDX/Astro/Vue
+    meta robots including unquoted content=noindex, Next.js robots.index=false, and
+    X-Robots-Tag rules in vercel.json, next.config.*, _headers, netlify.toml), invalid
+    JSON-LD, and oversized files (> 512 KiB).
+  entry: geo-seo-pre-commit
+  language: python
+  pass_filenames: true
+  types_or: [html, tsx, jsx, ts, mdx, markdown, astro, vue, json, toml, javascript, text]
+  files: '(\.(html|htm|tsx|jsx|ts|mdx|astro|vue)$|(^|/)(vercel\.json|_headers|netlify\.toml|next\.config\.(js|mjs|ts))$)'
+  stages: [pre-commit]

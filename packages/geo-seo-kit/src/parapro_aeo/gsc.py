@@ -1,25 +1,33 @@
-"""Google Search Console query mining (conversational & question regexes) and >16-month archiving."""
+"""Google Search Console query mining and query or non-brand page archives.
 
+Archive writers coordinate via the shared kernel lock. Stop older writers
+before migrating an archive since the snapshot check only detects changes
+that precede the final comparison.
+"""
+
+import argparse
 import csv
 import io
 import math
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 from .common import (
     MAX_BYTES,
-    decode_json,
+    distinct,
     emit,
     md,
     pretty,
-    publish,
-    read_bytes,
+    locked_atomic_json_update,
     read_json,
     read_text,
     report_options,
     require,
     string,
+    validate_no_linked_ancestors,
 )
 
 # Verified GSC regexes for long AI-style conversational searches and buyer questions.
@@ -433,65 +441,744 @@ def archive_gsc_snapshot(
     date.fromisoformat(snapshot_date)
     require(isinstance(max_bytes, int) and max_bytes > 0, "max_bytes must be a positive integer")
 
-    if archive_path.exists():
-        archive = decode_json(
-            read_bytes(archive_path, limit=max_bytes).decode("utf-8-sig"),
-            archive_path,
-        )
-        require(isinstance(archive, dict) and isinstance(archive.get("records"), list), "Invalid archive file")
+    added = updated = 0
+
+    def merge(archive):
+        nonlocal added, updated
+        if archive is None:
+            archive = {"site": site_clean, "snapshots": [], "records": []}
+        require(isinstance(archive.get("records"), list), "Invalid archive file")
         require(archive.get("site") == site_clean, "Archive belongs to a different site")
-    else:
-        archive = {"site": site_clean, "snapshots": [], "records": []}
+        existing = {(rec["snapshot_date"], rec["query"].casefold()): rec for rec in archive["records"]}
+        for row in rows:
+            q = string(row.get("query"), "query").strip()
+            key = (snapshot_date, q.casefold())
+            rec = {
+                "snapshot_date": snapshot_date,
+                "site": site_clean,
+                **_query_row(
+                    q, row.get("clicks"), row.get("impressions"), row.get("ctr"), row.get("position")
+                ),
+            }
+            if key in existing:
+                updated += 1
+            else:
+                added += 1
+            existing[key] = rec
 
-    existing = {
-        (rec["snapshot_date"], rec["query"].casefold()): rec
-        for rec in archive["records"]
-    }
-    added = 0
-    updated = 0
-    for row in rows:
-        q = string(row.get("query"), "query").strip()
-        key = (snapshot_date, q.casefold())
-        rec = {
-            "snapshot_date": snapshot_date,
+        snapshots = sorted(set(archive.get("snapshots", [])) | {snapshot_date})
+        records = sorted(
+            existing.values(),
+            key=lambda r: (r["snapshot_date"], -r["impressions"], r["query"].casefold()),
+        )
+        return {
             "site": site_clean,
-            **_query_row(q, row.get("clicks"), row.get("impressions"), row.get("ctr"), row.get("position")),
+            "snapshots": snapshots,
+            "total_records": len(records),
+            "records": records,
         }
-        if key in existing:
-            updated += 1
-        else:
-            added += 1
-        existing[key] = rec
 
-    snapshots = sorted(set(archive.get("snapshots", [])) | {snapshot_date})
-    records = sorted(
-        existing.values(),
-        key=lambda r: (r["snapshot_date"], -r["impressions"], r["query"].casefold()),
-    )
-    new_archive = {
-        "site": site_clean,
-        "snapshots": snapshots,
-        "total_records": len(records),
-        "records": records,
-    }
-    serialized = pretty(new_archive)
-    serialized_size = len(serialized.encode("utf-8"))
-    require(
-        serialized_size <= max_bytes,
-        f"Serialized archive ({serialized_size} bytes) exceeds size limit ({max_bytes} bytes); "
-        "partition snapshots into separate archive files.",
-    )
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    publish({archive_path: serialized})
+    archive = locked_atomic_json_update(archive_path, merge, max_bytes=max_bytes)
     return {
         "archive": str(archive_path),
         "site": site_clean,
         "snapshot_date": snapshot_date,
         "added": added,
         "updated": updated,
-        "total_records": len(records),
-        "total_snapshots": len(snapshots),
+        "total_records": archive["total_records"],
+        "total_snapshots": len(archive["snapshots"]),
     }
+
+
+_ISO_TIMESTAMP_RE = re.compile(
+    r"\A([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(Z|([+-])([0-9]{2}):([0-9]{2}))\Z"
+)
+
+PAGE_ARCHIVE_VERSION = 1
+PAGE_ARCHIVE_SCHEMA = "geo-seo-kit.gsc-page-archive.v1"
+PAGE_ARCHIVE_REQUIRED_RECORD_KEYS: tuple[str, ...] = (
+    "url",
+    "clicks",
+    "non_brand_clicks",
+    "clicks_complete",
+    "observed_clicks_partial",
+    "impressions",
+    "date_modified",
+)
+PAGE_ARCHIVE_ALLOWED_TOP_KEYS: frozenset[str] = frozenset(
+    {"schema", "version", "granularity", "site", "updated_at_utc", "windows"}
+)
+PAGE_ARCHIVE_ALLOWED_WINDOW_KEYS: frozenset[str] = frozenset(
+    {
+        "site",
+        "window_start",
+        "window_end",
+        "window_days",
+        "finalized",
+        "brand_filter_mode",
+        "brand_regex",
+        "classifier_id",
+        "archived_at_utc",
+        "records",
+    }
+)
+PAGE_ARCHIVE_ALLOWED_RECORD_KEYS: frozenset[str] = frozenset(PAGE_ARCHIVE_REQUIRED_RECORD_KEYS)
+GSC_FINALIZATION_LAG_DAYS = 3
+ALLOWED_BRAND_FILTER_MODES = frozenset(
+    {"gsc_branded_classification", "brand_regex", "preclassified_verified"}
+)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_iso_date(raw: Any, label: str) -> date:
+    if type(raw) is not str or not _ISO_DATE_RE.fullmatch(raw):
+        raise ValueError(f"{label} must be YYYY-MM-DD, got {raw!r}")
+    return date.fromisoformat(raw)
+
+
+def _parse_optional_iso_date(
+    raw: Any,
+    label: str,
+    *,
+    allow_empty_str: bool = False,
+) -> str | None:
+    if raw is None:
+        return None
+    if allow_empty_str and type(raw) is str and not raw.strip():
+        return None
+    if type(raw) is not str:
+        raise ValueError(f"{label} must be YYYY-MM-DD or null, got {raw!r}")
+    return _parse_iso_date(raw, label).isoformat()
+
+
+def _validate_iso_timestamp_strict(val: Any, field_name: str) -> str:
+    """Check literal T, bounded offset and UTC representability, preserving the input."""
+    if type(val) is not str or not val.strip():
+        raise ValueError(
+            f"{field_name} must be a strict ISO-8601 UTC/offset timestamp (YYYY-MM-DDTHH:MM:SSZ), got {val!r}"
+        )
+    match = _ISO_TIMESTAMP_RE.fullmatch(val)
+    if not match:
+        raise ValueError(
+            f"{field_name} must be a strict ISO-8601 UTC/offset timestamp (YYYY-MM-DDTHH:MM:SSZ), got {val!r}"
+        )
+    date_part, hh_s, mm_s, ss_s, tz_part, _tz_sign, tz_hh_s, tz_mm_s = match.groups()
+    hh, mm, ss = int(hh_s), int(mm_s), int(ss_s)
+    if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+        raise ValueError(f"{field_name} has out-of-range time component: {val!r}")
+    if tz_part != "Z":
+        tz_hh, tz_mm = int(tz_hh_s), int(tz_mm_s)
+        if not (0 <= tz_hh <= 23 and 0 <= tz_mm <= 59):
+            raise ValueError(f"{field_name} has invalid timezone offset component: {val!r}")
+    norm = val[:-1] + "+00:00" if val.endswith("Z") else val
+    try:
+        date.fromisoformat(date_part)
+        parsed = datetime.fromisoformat(norm)
+        if parsed.tzinfo is None:
+            raise ValueError(f"{field_name} must include timezone offset or 'Z', got {val!r}")
+        parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"{field_name} is not a valid calendar ISO-8601 timestamp: {val!r}") from exc
+    return val
+
+
+def _normalize_url(raw: Any, label: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty URL string")
+    text = raw.strip()
+    sp = urlsplit(text)
+    if sp.scheme.lower() in ("http", "https") and sp.hostname:
+        scheme = sp.scheme.lower()
+        host = sp.hostname.lower()
+        path = sp.path or "/"
+        if path != "/" and path.endswith("/"):
+            path = path.rstrip("/")
+        query = f"?{sp.query}" if sp.query else ""
+        return f"{scheme}://{host}{path}{query}"
+    return text.split("#", 1)[0].rstrip("/") or "/"
+
+
+def _normalize_site(raw: Any, label: str = "site") -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty site URL or sc-domain property")
+    text = raw.strip()
+    if text.lower().startswith("sc-domain:"):
+        domain = text.split(":", 1)[1].strip().lower().rstrip("/")
+        if not domain:
+            raise ValueError(f"{label} sc-domain property must include a domain")
+        return f"sc-domain:{domain}"
+    return _normalize_url(text, label).rstrip("/")
+
+
+def _nonneg_int(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{label} must be a non-negative integer")
+    if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+        raise ValueError(f"{label} must be a finite integer")
+    n = int(val)
+    if n < 0:
+        raise ValueError(f"{label} must be >= 0")
+    return n
+
+
+def _strict_nonneg_int(val: Any, label: str) -> int:
+    """Strict integer >= 0 validator (rejects None, bool, float, str) for gsc-page-archive.v1 parity."""
+    if type(val) is not int:
+        raise ValueError(
+            f"{label} must be a non-negative integer (not bool/float), got {type(val).__name__} ({val!r})"
+        )
+    if val < 0:
+        raise ValueError(f"{label} must be >= 0, got {val!r}")
+    return val
+
+
+def _validate_brand_filter_mode(mode: Any, label: str) -> str:
+    if type(mode) is not str or mode not in ALLOWED_BRAND_FILTER_MODES:
+        raise ValueError(f"{label} must be one of {sorted(ALLOWED_BRAND_FILTER_MODES)}, got {mode!r}")
+    return mode
+
+
+def _normalize_brand_regex(raw: Any, label: str = "brand_regex") -> str | None:
+    if raw is None:
+        return None
+    if type(raw) is not str or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty regex string when provided")
+    norm = raw.strip()
+    try:
+        re.compile(norm, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"{label} is not a valid regex ({norm!r}): {exc}") from exc
+    return norm
+
+
+def _normalize_classifier_id(raw: Any, label: str = "classifier_id") -> str | None:
+    if raw is None:
+        return None
+    if type(raw) is not str or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty string when provided")
+    return raw.strip()
+
+
+def _brand_provenance(mode, brand_regex, classifier_id, label):
+    """Require exactly the evidence appropriate for the selected filter."""
+    mode = _validate_brand_filter_mode(mode, f"{label}.brand_filter_mode")
+    if (mode == "brand_regex") != (brand_regex is not None):
+        raise ValueError(f"{label}: brand_regex is required only in brand_regex mode")
+    if (mode == "preclassified_verified") != (classifier_id is not None):
+        raise ValueError(f"{label}: classifier_id is required only in preclassified_verified mode")
+    return (
+        mode,
+        _normalize_brand_regex(brand_regex, f"{label}.brand_regex"),
+        _normalize_classifier_id(classifier_id, f"{label}.classifier_id"),
+    )
+
+
+def _validate_window_bounds(
+    window_start: Any,
+    window_end: Any,
+    window_days: Any,
+    label: str,
+) -> tuple[date, date, int]:
+    start_d = _parse_iso_date(window_start, f"{label}.window_start")
+    end_d = _parse_iso_date(window_end, f"{label}.window_end")
+    if end_d < start_d:
+        raise ValueError(
+            f"{label}: window_end ({end_d.isoformat()}) precedes window_start ({start_d.isoformat()})"
+        )
+    computed_days = (end_d - start_d).days + 1
+    if window_days is None:
+        raise ValueError(f"{label}.window_days is required (expected {computed_days})")
+    if type(window_days) is not int or window_days < 1:
+        raise ValueError(f"{label}.window_days must be a positive integer, got {window_days!r}")
+    if window_days != computed_days:
+        raise ValueError(
+            f"{label}.window_days={window_days} does not match inclusive date span "
+            f"[{start_d.isoformat()}..{end_d.isoformat()}] ({computed_days} days)"
+        )
+    return start_d, end_d, computed_days
+
+
+def load_gsc_input_rows(path: Path) -> list[dict[str, Any]]:
+    """Read page exports without coercing empty metric cells to zero."""
+    path = validate_no_linked_ancestors(path, role="input")
+    if path.suffix.casefold() == ".json":
+        payload = read_json(path)
+        if isinstance(payload, dict):
+            payload = payload.get("rows", payload.get("pages"))
+        require(isinstance(payload, list), "Expected a list of GSC page rows")
+        return payload
+    require(path.suffix.casefold() == ".csv", "Expected a .csv or .json GSC export")
+    reader = csv.DictReader(io.StringIO(read_text(path)))
+    require(bool(reader.fieldnames), f"Empty CSV: {path}")
+    metrics = {"clicks", "impressions", "non_brand_clicks", "non_brand_impressions"}
+    rows = []
+    for raw in reader:
+        row = {}
+        for column, cell in raw.items():
+            require(column is not None, "Unexpected extra CSV column")
+            key = column.strip().casefold().replace(" ", "_")
+            key = {"top_pages": "page", "top_queries": "query", "datemodified": "date_modified"}.get(key, key)
+            value = cell.strip() if cell else None
+            if key in metrics or key == "observed_clicks_partial":
+                row[key] = _parse_int(value) if value else None
+            elif key == "clicks_complete":
+                require(
+                    value and value.casefold() in {"true", "false"},
+                    "Expected true or false for clicks_complete",
+                )
+                row[key] = value.casefold() == "true"
+            elif value:
+                row[key] = value
+        rows.append(row)
+    return rows
+
+
+def _extract_provenanced_non_brand_row(
+    row: dict[str, Any],
+    *,
+    brand_filter_mode: str,
+    brand_re: re.Pattern[str] | None,
+    label: str,
+) -> tuple[str, int | None, int | None, str | None, bool]:
+    """Extract (url, non_brand_clicks, impressions, date_modified, include_record) with strict provenance.
+
+    Preserves `None` for BOTH clicks and explicit-null impressions so partial missing
+    query observations NEVER silently manufacture decay!
+    """
+    url = _normalize_url(row.get("url") or row.get("page"), f"{label}.url")
+    raw_mod = (
+        row.get("date_modified")
+        if "date_modified" in row
+        else (row.get("dateModified") or row.get("lastmod"))
+    )
+    date_mod = _parse_optional_iso_date(raw_mod, f"{label}.date_modified", allow_empty_str=True)
+
+    def _extract_impr(prefer_non_brand: bool = False) -> int | None:
+        if prefer_non_brand and "non_brand_impressions" in row:
+            raw_i = row["non_brand_impressions"]
+            return None if raw_i is None else _nonneg_int(raw_i, f"{label}.non_brand_impressions")
+        if "impressions" in row:
+            raw_i = row["impressions"]
+            return None if raw_i is None else _nonneg_int(raw_i, f"{label}.impressions")
+        return 0
+
+    if brand_filter_mode == "preclassified_verified":
+        if "non_brand_clicks" not in row:
+            raise ValueError(
+                f"Unclassified aggregate clicks rejected in {label}: "
+                "brand_filter_mode='preclassified_verified' requires explicit 'non_brand_clicks'"
+            )
+        impr = _extract_impr(prefer_non_brand=True)
+        if row["non_brand_clicks"] is None:
+            return url, None, impr, date_mod, True
+        nb_clicks = _nonneg_int(row["non_brand_clicks"], f"{label}.non_brand_clicks")
+        return url, nb_clicks, impr, date_mod, True
+
+    if brand_filter_mode == "gsc_branded_classification":
+        raw_bclass = row.get("branded_classification")
+        if not isinstance(raw_bclass, str) or raw_bclass.strip().upper() not in ("BRANDED", "NON_BRANDED"):
+            if "non_brand_clicks" in row:
+                raise ValueError(
+                    f"Unverified pre-labelled 'non_brand_clicks' rejected in {label} under "
+                    "brand_filter_mode='gsc_branded_classification': supply 'branded_classification' "
+                    "in {'BRANDED', 'NON_BRANDED'} or use --brand-filter-mode preclassified_verified"
+                )
+            raise ValueError(
+                f"Unclassified aggregate clicks rejected in {label}: "
+                "brand_filter_mode='gsc_branded_classification' requires 'branded_classification' "
+                "in {'BRANDED', 'NON_BRANDED'}"
+            )
+        bclass = raw_bclass.strip().upper()
+        if bclass == "BRANDED":
+            return url, 0, 0, date_mod, False
+        if "clicks" not in row:
+            raise ValueError(f"{label} missing 'clicks' for NON_BRANDED row")
+        impr = _extract_impr()
+        if row["clicks"] is None:
+            return url, None, impr, date_mod, True
+        nb_clicks = _nonneg_int(row["clicks"], f"{label}.clicks")
+        return url, nb_clicks, impr, date_mod, True
+
+    if brand_filter_mode == "brand_regex":
+        if brand_re is None:
+            raise ValueError(
+                f"Unclassified aggregate clicks rejected in {label}: "
+                "brand_filter_mode='brand_regex' requires a non-empty brand_regex"
+            )
+        q = row.get("query")
+        if not isinstance(q, str) or not q.strip():
+            if "non_brand_clicks" in row:
+                raise ValueError(
+                    f"Unverified pre-labelled 'non_brand_clicks' rejected in {label} under "
+                    "brand_filter_mode='brand_regex': supply per-row 'query' + 'clicks' "
+                    "or use --brand-filter-mode preclassified_verified"
+                )
+            raise ValueError(
+                f"Unclassified aggregate clicks rejected in {label}: "
+                "brand_filter_mode='brand_regex' requires per-row 'query' + 'clicks' to prove brand-filter provenance"
+            )
+        if brand_re.search(q):
+            return url, 0, 0, date_mod, False
+        if "clicks" not in row:
+            raise ValueError(f"{label} missing 'clicks' for query row")
+        impr = _extract_impr()
+        if row["clicks"] is None:
+            return url, None, impr, date_mod, True
+        nb_clicks = _nonneg_int(row["clicks"], f"{label}.clicks")
+        return url, nb_clicks, impr, date_mod, True
+
+    raise ValueError(f"Unsupported brand_filter_mode: {brand_filter_mode!r}")
+
+
+def _aggregate_page_rows(
+    rows: list[dict[str, Any]],
+    *,
+    brand_filter_mode: str,
+    brand_re: re.Pattern[str] | None,
+    row_label_prefix: str = "rows",
+) -> list[dict[str, Any]]:
+    """Aggregate provenanced non-brand rows per URL without losing missing-observation completeness.
+
+    If ANY non-brand observation for `(url, window)` has `clicks is None` OR `impressions is None`,
+    the aggregated record records:
+    - `clicks_complete = False`
+    - `non_brand_clicks = None`
+    - `clicks = None`
+    - `observed_clicks_partial = <sum of non-None observed clicks>`
+    """
+    state: dict[str, dict[str, Any]] = {}
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{row_label_prefix}[{idx}] must be an object")
+        url, nb_clicks, impr, date_mod, include_rec = _extract_provenanced_non_brand_row(
+            row,
+            brand_filter_mode=brand_filter_mode,
+            brand_re=brand_re,
+            label=f"{row_label_prefix}[{idx}]",
+        )
+        if not include_rec:
+            continue
+        if url not in state:
+            state[url] = {
+                "url": url,
+                "clicks_complete": True,
+                "impressions_complete": True,
+                "observed_clicks_partial": 0,
+                "observed_impressions_partial": 0,
+                "date_modified": date_mod,
+            }
+        entry = state[url]
+        # An upstream partial sum stays partial even if its numeric value is present.
+        if "clicks_complete" in row:
+            require(type(row["clicks_complete"]) is bool, "clicks_complete must be a boolean")
+            if not row["clicks_complete"]:
+                entry["clicks_complete"] = False
+                if nb_clicks is None and row.get("observed_clicks_partial") is not None:
+                    nb_clicks = _nonneg_int(row["observed_clicks_partial"], "observed_clicks_partial")
+        if nb_clicks is None:
+            entry["clicks_complete"] = False
+        else:
+            entry["observed_clicks_partial"] += nb_clicks
+        if impr is None:
+            entry["clicks_complete"] = False
+            entry["impressions_complete"] = False
+        else:
+            entry["observed_impressions_partial"] += impr
+        if date_mod is not None:
+            if entry["date_modified"] is None or date_mod > entry["date_modified"]:
+                entry["date_modified"] = date_mod
+
+    records: list[dict[str, Any]] = []
+    for u in sorted(state):
+        st = state[u]
+        complete = bool(st["clicks_complete"])
+        if complete:
+            records.append(
+                {
+                    "url": u,
+                    "non_brand_clicks": st["observed_clicks_partial"],
+                    "clicks": st["observed_clicks_partial"],
+                    "clicks_complete": True,
+                    "observed_clicks_partial": None,
+                    "impressions": st["observed_impressions_partial"],
+                    "date_modified": st["date_modified"],
+                }
+            )
+        else:
+            records.append(
+                {
+                    "url": u,
+                    "non_brand_clicks": None,
+                    "clicks": None,
+                    "clicks_complete": False,
+                    "observed_clicks_partial": st["observed_clicks_partial"],
+                    "impressions": (
+                        st["observed_impressions_partial"] if st["impressions_complete"] else None
+                    ),
+                    "date_modified": st["date_modified"],
+                }
+            )
+    return records
+
+
+def load_gsc_page_archive(archive_path: Path) -> dict[str, Any]:
+    path = validate_no_linked_ancestors(archive_path, role="input")
+    return validate_gsc_page_archive(read_json(path), source_label=str(path))
+
+
+def validate_gsc_page_archive(doc: Any, *, source_label: str = "gsc_page_archive") -> dict[str, Any]:
+    """Validate and normalize a page archive without synthesizing missing timestamps."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"{source_label}: archive must be a JSON object")
+    extra_top = sorted(set(doc.keys()) - PAGE_ARCHIVE_ALLOWED_TOP_KEYS)
+    if extra_top:
+        raise ValueError(f"{source_label}: unexpected top-level key(s) {extra_top!r}")
+    if (
+        doc.get("schema") != PAGE_ARCHIVE_SCHEMA
+        or type(doc.get("version")) is not int
+        or doc.get("version") != PAGE_ARCHIVE_VERSION
+    ):
+        raise ValueError(
+            f"{source_label}: expected schema={PAGE_ARCHIVE_SCHEMA!r} and version={PAGE_ARCHIVE_VERSION}, "
+            f"got schema={doc.get('schema')!r}, version={doc.get('version')!r}. "
+            "If this is a v0.5.0 query-only gsc archive, regenerate with "
+            "`geo-seo gsc archive <input_path> --archive <path> --site <url> --granularity page`."
+        )
+    if type(doc.get("granularity")) is not str or doc.get("granularity") != "page":
+        raise ValueError(f"{source_label}: granularity must be 'page', got {doc.get('granularity')!r}")
+    site = _normalize_site(doc.get("site"), f"{source_label}.site")
+    raw_updated = doc.get("updated_at_utc")
+    validated_updated: str | None = (
+        None
+        if raw_updated is None
+        else _validate_iso_timestamp_strict(raw_updated, f"{source_label}.updated_at_utc")
+    )
+    raw_windows = doc.get("windows")
+    if not isinstance(raw_windows, list):
+        raise ValueError(f"{source_label}: 'windows' must be a list")
+
+    validated_windows: list[dict[str, Any]] = []
+    for widx, win in enumerate(raw_windows):
+        wlbl = f"{source_label}.windows[{widx}]"
+        if not isinstance(win, dict):
+            raise ValueError(f"{wlbl} must be an object")
+        extra_win = sorted(set(win.keys()) - PAGE_ARCHIVE_ALLOWED_WINDOW_KEYS)
+        if extra_win:
+            raise ValueError(f"{wlbl}: unexpected window key(s) {extra_win!r}")
+        w_site = _normalize_site(win.get("site", site), f"{wlbl}.site")
+        if w_site != site:
+            raise ValueError(f"{wlbl}.site ({w_site}) does not match archive site ({site})")
+        start_d, end_d, w_days = _validate_window_bounds(
+            win.get("window_start"), win.get("window_end"), win.get("window_days"), wlbl
+        )
+        finalized = win.get("finalized")
+        if type(finalized) is not bool:
+            raise ValueError(f"{wlbl}.finalized must be a boolean, got {finalized!r}")
+        mode, w_brand_regex, w_classifier_id = _brand_provenance(
+            win.get("brand_filter_mode"), win.get("brand_regex"), win.get("classifier_id"), wlbl
+        )
+        raw_archived_at = win.get("archived_at_utc")
+        validated_archived_at: str | None = (
+            None
+            if raw_archived_at is None
+            else _validate_iso_timestamp_strict(raw_archived_at, f"{wlbl}.archived_at_utc")
+        )
+        records = win.get("records")
+        if not isinstance(records, list):
+            raise ValueError(f"{wlbl}.records must be a list")
+
+        clean_records: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        for ridx, rec in enumerate(records):
+            rlbl = f"{wlbl}.records[{ridx}]"
+            if not isinstance(rec, dict):
+                raise ValueError(f"{rlbl} must be an object")
+            if "non_brand_clicks" not in rec:
+                raise ValueError(
+                    f"Unclassified aggregate clicks rejected in {rlbl}: "
+                    "archived page record must contain explicit 'non_brand_clicks'"
+                )
+            for req_key in PAGE_ARCHIVE_REQUIRED_RECORD_KEYS:
+                if req_key not in rec:
+                    raise ValueError(
+                        f"{rlbl}: missing required record key {req_key!r} "
+                        f"(all 7 keys {list(PAGE_ARCHIVE_REQUIRED_RECORD_KEYS)!r} are required)"
+                    )
+            extra_rec = sorted(set(rec.keys()) - PAGE_ARCHIVE_ALLOWED_RECORD_KEYS)
+            if extra_rec:
+                raise ValueError(f"{rlbl}: unexpected record key(s) {extra_rec!r}")
+            url = _normalize_url(rec["url"], f"{rlbl}.url")
+            if url in seen_urls:
+                raise ValueError(f"{rlbl}: duplicate url {url!r} within the same window")
+            seen_urls.add(url)
+
+            raw_complete = rec["clicks_complete"]
+            if type(raw_complete) is not bool:
+                raise ValueError(f"{rlbl}.clicks_complete must be a boolean, got {raw_complete!r}")
+
+            raw_clicks = rec["clicks"]
+            raw_nb = rec["non_brand_clicks"]
+            raw_partial = rec["observed_clicks_partial"]
+
+            if raw_complete is True:
+                if raw_clicks is None:
+                    raise ValueError(
+                        f"{rlbl}.clicks must be a non-negative integer when clicks_complete is True"
+                    )
+                clicks_val: int | None = _strict_nonneg_int(raw_clicks, f"{rlbl}.clicks")
+                if raw_nb is None:
+                    raise ValueError(
+                        f"{rlbl}.non_brand_clicks must be a non-negative integer when clicks_complete is True"
+                    )
+                nb_val: int | None = _strict_nonneg_int(raw_nb, f"{rlbl}.non_brand_clicks")
+                if raw_partial is not None:
+                    raise ValueError(
+                        f"{rlbl}.observed_clicks_partial must be None when clicks_complete is True, "
+                        f"got {raw_partial!r}"
+                    )
+                partial_val: int | None = None
+            else:
+                if raw_clicks is not None:
+                    raise ValueError(
+                        f"{rlbl}.clicks must be None when clicks_complete is False, got {raw_clicks!r}"
+                    )
+                if raw_nb is not None:
+                    raise ValueError(
+                        f"{rlbl}.non_brand_clicks must be None when clicks_complete is False, got {raw_nb!r}"
+                    )
+                if raw_partial is None:
+                    raise ValueError(
+                        f"{rlbl}.observed_clicks_partial must be a non-negative integer when clicks_complete is False"
+                    )
+                clicks_val = None
+                nb_val = None
+                partial_val = _strict_nonneg_int(raw_partial, f"{rlbl}.observed_clicks_partial")
+
+            raw_impr = rec["impressions"]
+            impr = None if raw_impr is None else _strict_nonneg_int(raw_impr, f"{rlbl}.impressions")
+            dmod = _parse_optional_iso_date(rec["date_modified"], f"{rlbl}.date_modified")
+            clean_records.append(
+                {
+                    "url": url,
+                    "non_brand_clicks": nb_val,
+                    "clicks": clicks_val,
+                    "clicks_complete": raw_complete,
+                    "observed_clicks_partial": partial_val,
+                    "impressions": impr,
+                    "date_modified": dmod,
+                }
+            )
+
+        validated_windows.append(
+            {
+                "site": w_site,
+                "window_start": start_d.isoformat(),
+                "window_end": end_d.isoformat(),
+                "window_days": w_days,
+                "finalized": finalized,
+                "brand_filter_mode": mode,
+                "brand_regex": w_brand_regex if mode == "brand_regex" else None,
+                "classifier_id": w_classifier_id,
+                "archived_at_utc": validated_archived_at,
+                "records": clean_records,
+            }
+        )
+
+    validated_windows.sort(key=lambda w: (w["window_start"], w["window_end"]))
+    return {
+        "version": PAGE_ARCHIVE_VERSION,
+        "schema": PAGE_ARCHIVE_SCHEMA,
+        "granularity": "page",
+        "site": site,
+        "updated_at_utc": validated_updated,
+        "windows": validated_windows,
+    }
+
+
+def archive_gsc_page_window(
+    archive_path: Path,
+    rows: list[dict[str, Any]],
+    *,
+    site: str,
+    window_start: str,
+    window_end: str,
+    brand_filter_mode: str,
+    reference_date: str | None = None,
+    brand_regex: str | None = None,
+    classifier_id: str | None = None,
+    window_days: int | None = None,
+    finalized: bool = True,
+    allow_unfinalized: bool = False,
+    lock_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Aggregate non-brand observations and upsert one inclusive page window."""
+    norm_site = _normalize_site(site)
+    start = _parse_iso_date(window_start, "window_start")
+    end = _parse_iso_date(window_end, "window_end")
+    days = (end - start).days + 1
+    require(days > 0, "window_end precedes window_start")
+    if window_days is not None:
+        require(type(window_days) is int and window_days == days, "window_days does not match date span")
+    require(isinstance(finalized, bool), "finalized must be a boolean")
+    require(isinstance(allow_unfinalized, bool), "allow_unfinalized must be a boolean")
+    reference = (
+        datetime.now(timezone.utc).date()
+        if reference_date is None
+        else _parse_iso_date(reference_date, "reference_date")
+    )
+    require(end <= reference, "Future GSC windows are not allowed")
+    if finalized and (reference - end).days < GSC_FINALIZATION_LAG_DAYS:
+        require(allow_unfinalized, "GSC 3-day finalization lag violated")
+        finalized = False
+    mode, pattern, classifier = _brand_provenance(brand_filter_mode, brand_regex, classifier_id, "window")
+    require(isinstance(rows, list), "rows must be a list of GSC page rows")
+    records = _aggregate_page_rows(
+        rows,
+        brand_filter_mode=mode,
+        brand_re=re.compile(pattern, re.IGNORECASE) if pattern else None,
+    )
+
+    def merge(doc):
+        if doc is None:
+            archive = {
+                "version": PAGE_ARCHIVE_VERSION,
+                "schema": PAGE_ARCHIVE_SCHEMA,
+                "granularity": "page",
+                "site": norm_site,
+                "windows": [],
+            }
+        else:
+            archive = validate_gsc_page_archive(doc, source_label=str(archive_path))
+            require(archive["site"] == norm_site, "Archive belongs to a different site")
+        now = _utc_now()
+        window = {
+            "site": norm_site,
+            "window_start": window_start,
+            "window_end": window_end,
+            "window_days": days,
+            "finalized": finalized,
+            "brand_filter_mode": mode,
+            "brand_regex": pattern,
+            "classifier_id": classifier,
+            "archived_at_utc": now,
+            "records": records,
+        }
+
+        def key(entry):
+            return entry["window_start"], entry["window_end"]
+
+        entries = [w for w in archive["windows"] if key(w) != key(window)]
+        archive["windows"] = sorted([*entries, window], key=key)
+        archive["updated_at_utc"] = now
+        return archive
+
+    return locked_atomic_json_update(archive_path, merge, lock_timeout_s=lock_timeout_s)
+
+
+archive_gsc_page_snapshot = archive_gsc_page_window
 
 
 def _render_mine_md(report):
@@ -539,14 +1226,53 @@ def configure(parser):
     )
     report_options(mine, csv=True)
 
-    arch = sub.add_parser("archive", help="Append a GSC CSV/JSON snapshot to a durable >16-month local archive")
-    arch.add_argument("input_path", type=Path, help="GSC CSV or JSON query export")
+    arch = sub.add_parser(
+        "archive", help="Append a GSC CSV/JSON snapshot to a durable >16-month local archive"
+    )
+    arch.add_argument("input_path", type=Path, help="GSC CSV or JSON export")
     arch.add_argument("--archive", type=Path, required=True, help="Path to local JSON archive file")
-    arch.add_argument("--site", required=True, help="Site property identifier (e.g. https://commutation.app)")
-    arch.add_argument("--date", dest="snapshot_date", default=date.today().isoformat(), help="Snapshot date YYYY-MM-DD")
+    arch.add_argument("--site", required=True, help="Site property identifier (e.g. https://example.com)")
+    arch.add_argument(
+        "--date", dest="snapshot_date", default=date.today().isoformat(), help="Snapshot date YYYY-MM-DD"
+    )
+    arch.add_argument("--granularity", choices=("query", "page"), default="query")
+    arch.add_argument("--window-start")
+    arch.add_argument("--window-end")
+    arch.add_argument("--reference-date")
+    arch.add_argument("--brand-filter-mode", choices=sorted(ALLOWED_BRAND_FILTER_MODES))
+    arch.add_argument("--brand-regex")
+    arch.add_argument("--classifier-id")
+    arch.add_argument("--finalized", action=argparse.BooleanOptionalAction, default=True)
+    arch.add_argument("--allow-unfinalized", action="store_true")
+    arch.set_defaults(archive_parser=arch)
 
 
 def run(args):
+    if args.gsc_cmd == "archive" and getattr(args, "granularity", "query") == "page":
+        missing = [
+            "--" + name.replace("_", "-")
+            for name in ("window_start", "window_end", "reference_date", "brand_filter_mode")
+            if not getattr(args, name)
+        ]
+        if missing:
+            args.archive_parser.error("--granularity page requires " + ", ".join(missing))
+        distinct(args.input_path, args.archive)
+        archive = archive_gsc_page_window(
+            args.archive,
+            load_gsc_input_rows(args.input_path),
+            site=args.site,
+            window_start=args.window_start,
+            window_end=args.window_end,
+            reference_date=args.reference_date,
+            brand_filter_mode=args.brand_filter_mode,
+            brand_regex=args.brand_regex,
+            classifier_id=args.classifier_id,
+            finalized=args.finalized,
+            allow_unfinalized=args.allow_unfinalized,
+        )
+        print(pretty(archive), end="")
+        return 0
+
     rows = load_gsc_rows(args.input_path)
     if args.gsc_cmd == "mine":
         report = mine_gsc_queries(
