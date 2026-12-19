@@ -67,6 +67,14 @@ class Offline(unittest.TestCase):
                     self.assertEqual(param.default, canonical[key].default)
                     self.assertEqual(param.default is param.empty, key in schema["required"])
 
+    def test_ctr_query_gap_and_guard(self):
+        rows = [dict(url="https://example.org/docs", query="guide", clicks=80,
+                     page_clicks=100, impressions=200, position=3)]
+        report = call("aeo_audit_serp_ctr", dict(rows=rows, transition_kind="domain",
+                      pre_window_end="2026-01-01", post_window_start="2026-02-01"))
+        self.assertEqual(report["query_warnings"][0]["code"], "gsc_anonymized_query_gap")
+        self.assertTrue(report["transition_guard"]["active"])
+
     def test_duplicate_ctr_overflow_returns_tool_error(self):
         from parapro_aeo_mcp.__main__ import Session
 

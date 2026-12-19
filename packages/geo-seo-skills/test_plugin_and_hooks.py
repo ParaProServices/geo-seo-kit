@@ -71,6 +71,33 @@ def make_overlay(root):
     })
 
 
+class TriggerEvaluation(unittest.TestCase):
+    commands = {"geo-audit", "geo-plan", "geo-ship", "geo-compound"}
+
+    def test_context_discovery(self):
+        for name in self.commands:
+            with self.subTest(command=name):
+                command = (ROOT / "commands" / f"{name}.md").read_text("utf-8").lower()
+                for phrase in (".geo-seo/context.json", "brand context hub", "read-only", "if present", "secrets"):
+                    self.assertIn(phrase, command)
+
+    def test_unique_trigger_routing(self):
+        cases = read_json(Path(__file__).parent / "fixtures/plugin_eval.json")
+        targets = self.commands | SKILLS
+        descriptions = {}
+        for name in targets:
+            path = ROOT / "commands" / f"{name}.md" if name in self.commands else ROOT / "skills" / name / "SKILL.md"
+            descriptions[name] = path.read_text("utf-8").split("description: ", 1)[1].splitlines()[0].casefold()
+        self.assertEqual(set(cases["triggers"]), targets)
+        self.assertEqual({case["expected"] for case in cases["prompts"]}, targets | {None})
+        for name, trigger in cases["triggers"].items():
+            self.assertEqual([n for n, desc in descriptions.items() if trigger in desc], [name])
+        for case in cases["prompts"]:
+            with self.subTest(prompt=case["prompt"]):
+                actual = [n for n, phrase in cases["triggers"].items() if phrase in case["prompt"].casefold()]
+                self.assertEqual(actual, [case["expected"]] if case["expected"] else [])
+
+
 class TempCase(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -148,7 +175,7 @@ class PluginTests(TempCase):
         for rel in SKILL_ROOTS:
             (self.root / rel).rename(self.root / Path(rel).parent.name)
         self.assertTrue(self.validate("--root", self.root)["checks"]["codex_skills_sync"]["skipped"])
-        for cmd, args in (("uvx", ["geo-seo-kit-mcp==0.6.0"]), ("geo-seo-kit-mcp", [])):
+        for cmd, args in (("uvx", ["geo-seo-kit-mcp==0.6.1"]), ("geo-seo-kit-mcp", [])):
             for rel in (CLAUDE, CODEX):
                 manifest = read_json(self.root / rel)
                 manifest["mcpServers"]["geo_seo"].update(command=cmd, args=args, env={})

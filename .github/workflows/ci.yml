@@ -80,8 +80,8 @@ jobs:
           UV_NO_CACHE: "1"
           UV_PYTHON: ${{ matrix.python }}
         run: |
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==0.6.0 geo-seo-mcp --self-test | grep -Fx "OK 29 tools"
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit==0.6.0 geo-seo --version | grep -Fx "geo-seo 0.6.0"
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==0.6.1 geo-seo-mcp --self-test | grep -Fx "OK 29 tools"
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit==0.6.1 geo-seo --version | grep -Fx "geo-seo 0.6.1"
           python -m venv .venv
-          .venv/bin/python -m pip install --no-index --find-links wheelhouse geo-seo-kit-mcp==0.6.0
+          .venv/bin/python -m pip install --no-index --find-links wheelhouse geo-seo-kit-mcp==0.6.1
           .venv/bin/python -I scripts/smoke_wheels.py

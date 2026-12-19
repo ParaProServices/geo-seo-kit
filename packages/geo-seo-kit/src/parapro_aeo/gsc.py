@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .contract_validator import validate_search_diagnostics
 from .common import (
     MAX_BYTES,
     distinct,
@@ -520,6 +521,8 @@ PAGE_ARCHIVE_ALLOWED_WINDOW_KEYS: frozenset[str] = frozenset(
         "classifier_id",
         "archived_at_utc",
         "records",
+        "query_warnings",
+        "transition_guard",
     }
 )
 PAGE_ARCHIVE_ALLOWED_RECORD_KEYS: frozenset[str] = frozenset(PAGE_ARCHIVE_REQUIRED_RECORD_KEYS)
@@ -722,7 +725,7 @@ def load_gsc_input_rows(path: Path) -> list[dict[str, Any]]:
             key = column.strip().casefold().replace(" ", "_")
             key = {"top_pages": "page", "top_queries": "query", "datemodified": "date_modified"}.get(key, key)
             value = cell.strip() if cell else None
-            if key in metrics or key == "observed_clicks_partial":
+            if key in metrics or key in {"observed_clicks_partial", "page_clicks"}:
                 row[key] = _parse_int(value) if value else None
             elif key == "clicks_complete":
                 require(
@@ -833,12 +836,61 @@ def _extract_provenanced_non_brand_row(
     raise ValueError(f"Unsupported brand_filter_mode: {brand_filter_mode!r}")
 
 
+def transition_metadata(kind, pre_window_end, post_window_start):
+    """Use explicit migration boundaries only. Never infer a move from ordinary windows."""
+    if kind is None and pre_window_end is None and post_window_start is None:
+        return {}
+    require(kind in ("domain", "url"), "transition_kind must be domain or url")
+    before = _parse_iso_date(pre_window_end, "pre_window_end")
+    after = _parse_iso_date(post_window_start, "post_window_start")
+    days = (after - before).days
+    require(days > 0, "post_window_start must follow pre_window_end")
+    return {"transition_guard": {
+        "kind": kind, "pre_window_end": pre_window_end, "post_window_start": post_window_start,
+        "days_apart": days, "active": days < 90,
+    }}
+
+
+def query_warnings(observations):
+    """Compare (URL, query, clicks, page total[, raw URL]) rows in one window and scope."""
+    totals = {}
+    visible = {}
+    partial = set()
+    for url, query, clicks, total, *variant in observations:
+        if not url:
+            continue
+        if total is not None:
+            total = _nonneg_int(total, "page_clicks")
+            raw_url = variant[0] if variant else url
+            totals.setdefault(url, set()).add((raw_url, total))
+        if not isinstance(query, str) or not query.strip() or clicks is None or clicks < 0:
+            partial.add(url)
+        else:
+            visible[url] = visible.get(url, 0) + clicks
+    warnings = []
+    for url, variants in sorted(totals.items()):
+        values = {total for _, total in variants}
+        if len(values) > 1:
+            warnings.append({
+                "code": "conflicting_page_clicks_variants", "url": url,
+                "variants": [{"url": raw, "page_clicks": n} for raw, n in sorted(variants)],
+            })
+            continue
+        total, = values
+        # Anonymization is only one possible cause of a shortfall of at least one fifth.
+        if url not in partial and total > 0 and visible[url] * 5 <= total * 4:
+            warnings.append({"code": "gsc_anonymized_query_gap", "url": url, "page_clicks": total,
+                             "visible_query_clicks": visible[url]})
+    return warnings
+
+
 def _aggregate_page_rows(
     rows: list[dict[str, Any]],
     *,
     brand_filter_mode: str,
     brand_re: re.Pattern[str] | None,
     row_label_prefix: str = "rows",
+    query_observations: list | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate provenanced non-brand rows per URL without losing missing-observation completeness.
 
@@ -859,6 +911,17 @@ def _aggregate_page_rows(
             brand_re=brand_re,
             label=f"{row_label_prefix}[{idx}]",
         )
+        if query_observations is not None:
+            # Page totals include brand traffic. Never substitute a filtered aggregate for raw clicks.
+            observed = row.get("clicks")
+            if observed is not None:
+                observed = _nonneg_int(observed, f"{row_label_prefix}[{idx}].clicks")
+            if row.get("clicks_complete", True) is not True or row.get("impressions", 0) is None:
+                observed = None
+            if include_rec and observed is not None and (impr is None or nb_clicks is None or observed < nb_clicks):
+                observed = None
+            raw_url = (row.get("url") or row.get("page")).strip()
+            query_observations.append((url, row.get("query"), observed, row.get("page_clicks"), raw_url))
         if not include_rec:
             continue
         if url not in state:
@@ -1074,6 +1137,7 @@ def validate_gsc_page_archive(doc: Any, *, source_label: str = "gsc_page_archive
                 }
             )
 
+        validate_search_diagnostics(win, wlbl)
         validated_windows.append(
             {
                 "site": w_site,
@@ -1086,6 +1150,7 @@ def validate_gsc_page_archive(doc: Any, *, source_label: str = "gsc_page_archive
                 "classifier_id": w_classifier_id,
                 "archived_at_utc": validated_archived_at,
                 "records": clean_records,
+                **{key: win[key] for key in ("query_warnings", "transition_guard") if key in win},
             }
         )
 
@@ -1115,6 +1180,8 @@ def archive_gsc_page_window(
     finalized: bool = True,
     allow_unfinalized: bool = False,
     lock_timeout_s: float = 10.0,
+    transition_kind: str | None = None,
+    pre_window_end: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate non-brand observations and upsert one inclusive page window."""
     norm_site = _normalize_site(site)
@@ -1137,11 +1204,17 @@ def archive_gsc_page_window(
         finalized = False
     mode, pattern, classifier = _brand_provenance(brand_filter_mode, brand_regex, classifier_id, "window")
     require(isinstance(rows, list), "rows must be a list of GSC page rows")
+    transition = transition_metadata(transition_kind, pre_window_end,
+                                     window_start if transition_kind or pre_window_end else None)
+    observations = [] if any(isinstance(r, dict) and r.get("page_clicks") is not None for r in rows) else None
     records = _aggregate_page_rows(
         rows,
         brand_filter_mode=mode,
         brand_re=re.compile(pattern, re.IGNORECASE) if pattern else None,
+        query_observations=observations,
     )
+    archived_urls = {record["url"] for record in records}
+    warnings = query_warnings(obs for obs in (observations or ()) if obs[0] in archived_urls)
 
     def merge(doc):
         if doc is None:
@@ -1167,6 +1240,8 @@ def archive_gsc_page_window(
             "classifier_id": classifier,
             "archived_at_utc": now,
             "records": records,
+            **transition,
+            **({"query_warnings": warnings} if warnings else {}),
         }
 
         def key(entry):
@@ -1238,6 +1313,8 @@ def configure(parser):
         "--date", dest="snapshot_date", default=date.today().isoformat(), help="Snapshot date YYYY-MM-DD"
     )
     arch.add_argument("--granularity", choices=("query", "page"), default="query")
+    arch.add_argument("--transition-kind", choices=("domain", "url"))
+    arch.add_argument("--pre-window-end", help="Last day before migration, compared with --window-start")
     arch.add_argument("--window-start")
     arch.add_argument("--window-end")
     arch.add_argument("--reference-date")
@@ -1271,6 +1348,8 @@ def run(args):
             classifier_id=args.classifier_id,
             finalized=args.finalized,
             allow_unfinalized=args.allow_unfinalized,
+            transition_kind=getattr(args, "transition_kind", None),
+            pre_window_end=getattr(args, "pre_window_end", None),
         )
         print(pretty(archive), end="")
         return 0

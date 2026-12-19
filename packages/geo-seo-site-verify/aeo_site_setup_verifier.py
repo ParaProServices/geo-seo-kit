@@ -10,6 +10,7 @@ from collections import Counter, deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 import hashlib
 from html.parser import HTMLParser
 import http.client
@@ -829,6 +830,7 @@ class Response:
     requested_url: str = ""
     redirect_hops: int = 0
     redirect_chain: tuple = ()
+    retry_after: str = ""
 
     @property
     def ok(self):
@@ -1024,6 +1026,7 @@ def get_once(url, deadline=None, accept=None, *, allow_private=False, user_agent
                 link_header=bool(link_headers),
                 link_headers=link_headers,
                 vary=r.getheader("Vary", "") or "",
+                retry_after=r.getheader("Retry-After", "") or "",
                 x_robots_tag=x_robots,
                 x_robots_headers=x_robots_headers,
                 content_signal=r.getheader("Content-Signal", "") or "",
@@ -1453,11 +1456,13 @@ def schema_date_records(obj, inherited=None):
                 yield from schema_date_records(value, inherited)
 
 
-def _has_noindex(value, *, is_header=False):
+def _has_noindex(value, *, is_header=False, google_only=False):
     if not value:
         return False
     headers = value if isinstance(value, (list, tuple)) else [value]
-    target_bots = {b.lower() for b in (BOT, *AI_BOTS, "googlebot", "all", "*")}
+    target_bots = {"googlebot", "all", "*"}
+    if not google_only:
+        target_bots.update(b.lower() for b in (BOT, *AI_BOTS))
     for raw in headers:
         text = (raw or "").strip()
         if not text:
@@ -2006,6 +2011,9 @@ def read_page(response, *, allow_private=False):
         "redirect_chain": list(response.redirect_chain),
         "x_robots_tag": x_robots or None,
         "noindex_header": noindex_header,
+        **({"google_noindex_header": _has_noindex(x_robots_source, is_header=True, google_only=True)}
+           if noindex_header else {}),
+        **({"retry_after": response.retry_after} if response.retry_after else {}),
         "noarchive_header": noarchive_header,
         "ai_grounding_header": ai_grounding_header,
         "content_signal_header": _parse_policy_kv(response.content_signal),
@@ -2518,6 +2526,8 @@ def crawl(
     broken_sitemap_urls = []
     sitemap_robots_disallowed = []
     sitemap_complete = True
+    listed_urls = set()
+    sitemap_probes = []
     sitemap_lastmod_by_url = {}
     sitemap_reports = []
     sitemap_errors = []
@@ -2574,7 +2584,8 @@ def crawl(
             sm_urls.extend(part_urls)
             if not part_ok:
                 sitemap_complete = False
-        unique_sm = sorted(set(sm_urls))
+        listed_urls.update(sm_urls)
+        unique_sm = sorted(listed_urls)
         if check_orphans and not crawl_truncated:
             orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
         probed = 0
@@ -2597,6 +2608,9 @@ def crawl(
                 continue
             probed += 1
             r_sm = site.fetch(sm_u)
+            if r_sm.url == sm_u and r_sm.ok:
+                probe, _ = read_page(r_sm, allow_private=site.allow_private)
+                sitemap_probes.append(probe)
             status_by_url[sm_u] = r_sm.status
             error_by_url[sm_u] = r_sm.error
             if r_sm.error == "robots denied":
@@ -2653,7 +2667,11 @@ def crawl(
         pages=pages,
         sitemap_lastmod_by_url=sitemap_lastmod_by_url or None,
     )
+    for info in pages + sitemap_probes:
+        _indexing_context(info, site.policy, listed_urls)
     report["findings"] = _crawl_findings(report)
+    for probe in sitemap_probes:
+        report["findings"].extend(_noindex_contradictions(probe))
     return report
 
 
@@ -3654,6 +3672,83 @@ def _norm_canonical_url(u):
     return f"{parts.scheme}://{parts.netloc.lower()}{path}{query}"
 
 
+def _google_noindex(page):
+    return page.get("noindex_meta") or page.get("google_noindex_header", page.get("noindex_header"))
+
+
+def _indexing_context(page, policy, listed_urls):
+    if page.get("status") != 200 or not _google_noindex(page):
+        return
+    url = page["url"]
+    page["sitemap_listed"] = url in listed_urls
+    if policy is not None:
+        page["googlebot_allowed"] = policy.allows(_url_path_query(url), "Googlebot")
+
+
+def _noindex_contradictions(page):
+    """Only a Googlebot block or a sitemap listing conflicts with observed noindex."""
+    if page.get("status") != 200 or not _google_noindex(page):
+        return []
+    reasons = []
+    if page.get("googlebot_allowed") is False:
+        reasons.append("Googlebot cannot see noindex because robots.txt blocks this path")
+    if page.get("sitemap_listed"):
+        reasons.append("the sitemap lists this noindex URL")
+    if not reasons:
+        return []
+    return [{
+        "code": "robots_noindex_contradiction", "severity": "medium", "url": page["url"],
+        "message": ". ".join(reasons) + ".",
+        "fix": "If indexing is intended, remove noindex. For soft retirement, allow crawling and remove sitemap entries.",
+    }]
+
+
+def _valid_retry_after(value):
+    value = value.strip()
+    if re.fullmatch(r"\d+", value, re.ASCII):
+        return True
+    if not re.fullmatch(r"[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT", value, re.ASCII):
+        return False
+    try:
+        retry = parsedate_to_datetime(value)
+        # Round-trip in English to check the weekday independently of the system locale.
+        return format_datetime(retry, usegmt=True) == value and retry > datetime.now(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _removal_findings(page):
+    """Review observed HTTP signals without assuming the operator's intent."""
+    status = page.get("status")
+    if status == 200 and _google_noindex(page):
+        page["removal_state"] = "soft_retirement"
+        return []
+    code, severity = "removal_state_mismatch", "medium"
+    if status == 410:
+        page["removal_state"] = "permanent_removal"
+        code, severity = "page_removal_state", "info"
+        fix = "Confirm permanent removal and update internal links and sitemaps."
+    elif status == 503:
+        page["removal_state"] = "temporary_outage"
+        if _valid_retry_after(page.get("retry_after") or ""):
+            code = "page_removal_state"
+            fix = "Monitor the temporary outage and restore service promptly."
+        else:
+            severity = "high"
+            fix = "Send Retry-After as delay seconds or a future HTTP date with HTTP 503. Restore service when ready."
+    elif status == 404:
+        page["removal_state"] = "review_removal"
+        fix = ("Confirm the missing URL. Use 410 Gone for permanent removal or a crawlable "
+               "200 + noindex for soft retirement. Restore unintended losses.")
+    elif status == 500:
+        page["removal_state"] = "review_outage"
+        fix = "Investigate the server error. Use 503 + Retry-After for a temporary outage."
+    else:
+        return []
+    return [{"code": code, "severity": severity, "url": page.get("url"), "removal_state": page["removal_state"],
+             "message": f"Review HTTP {status} against the intended page state.", "fix": fix}]
+
+
 def _crawl_findings(report):
     findings = []
     allowed = report.get("robots", {}).get("allowed_at_seed") or {}
@@ -3716,6 +3811,9 @@ def _crawl_findings(report):
                     "fix": "Update internal links and server rules to point directly to the final canonical URL in a single hop.",
                 }
             )
+        findings.extend(_removal_findings(page))
+        if page.get("status") in (410, 503) and not page.get("error"):
+            continue
         if page.get("error") or page.get("status") != 200:
             findings.append(
                 {
@@ -3723,7 +3821,7 @@ def _crawl_findings(report):
                     "severity": "high",
                     "url": page.get("url"),
                     "message": f"{page.get('url')} returned status={page.get('status')} error={page.get('error')}.",
-                    "fix": "Confirm the exact canonical HTTPS host and ensure the page serves HTTP 200.",
+                    "fix": "Confirm the intended page state. Restore HTTP 200 for active pages.",
                 }
             )
             continue
@@ -3733,6 +3831,7 @@ def _crawl_findings(report):
             continue
         if final_url:
             seen_final_urls.add(final_url)
+        findings.extend(_noindex_contradictions(page))
         if page.get("noindex_meta"):
             findings.append(
                 {
@@ -4600,6 +4699,9 @@ def verify_setup(
     sm_resp = site.fetch(sitemap_url)
     xml = sitemap(sm_resp)
     xml["url"] = sitemap_url
+    _indexing_context(page, site.policy, _sitemap_same_host_urls(
+        sm_resp, site.host, allow_private=site.allow_private, expected_scheme=site.scheme
+    ))
     sm_lastmod_by_url = sitemap_lastmod_map(sm_resp)
     freshness_integrity = audit_freshness_integrity(
         sitemap_report=xml,

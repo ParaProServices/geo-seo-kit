@@ -303,6 +303,7 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
             ("duplicate_description", (base + "/dup-a", base + "/dup-b")),
             ("broken_internal_link", (base + "/broken-link-404",)),
             ("page_fetch_failed", (base + "/broken-link-404",)),
+            ("removal_state_mismatch", (base + "/broken-link-404",)),
             ("sitemap_broken_url", (base + "/sitemap-gone-404",)),
             ("invalid_json_ld", (base + "/wrong-canonical",)),
             ("missing_alt", (base + "/missing-tags",)),

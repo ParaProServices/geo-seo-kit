@@ -222,6 +222,9 @@ def handle_audit_serp_ctr(
     *,
     rows: list[dict[str, Any]],
     pages: list[dict[str, Any]] | None = None,
+    transition_kind: str | None = None,
+    pre_window_end: str | None = None,
+    post_window_start: str | None = None,
     min_impressions: int = ctr_audit.DEFAULT_MIN_IMPRESSIONS,
     max_position: float = ctr_audit.DEFAULT_MAX_POSITION,
     deficit_ratio: float = ctr_audit.DEFAULT_DEFICIT_RATIO,
@@ -234,6 +237,7 @@ def handle_audit_serp_ctr(
 ) -> dict[str, Any]:
     return ctr_audit.audit_serp_ctr_mcp(
         rows=rows, pages=pages, min_impressions=min_impressions,
+        transition_kind=transition_kind, pre_window_end=pre_window_end, post_window_start=post_window_start,
         max_position=max_position, deficit_ratio=deficit_ratio,
         min_missed_clicks=min_missed_clicks, include_snippet_issues=include_snippet_issues,
         limit=limit, offset=offset, summary_only=summary_only, timeout_seconds=timeout_seconds,

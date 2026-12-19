@@ -166,6 +166,130 @@ class ContractParity(unittest.TestCase):
                 self.assertEqual(report_dashboard.run(args), 1)
             self.assertFalse(out.exists())
 
+    def test_optional_query_gap_and_migration_are_additive(self):
+        rows = [dict(url=SITE, query=q, clicks=c, page_clicks=100, impressions=1000, position=3)
+                for q, c in (("guide", 30), ("setup", 40), ("ExampleBrand", 10))]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "archive.json"
+            doc = gsc.archive_gsc_page_window(
+                path, rows, site=SITE, window_start="2026-04-01", window_end="2026-04-28",
+                reference_date="2026-05-03", brand_filter_mode="brand_regex", brand_regex="ExampleBrand",
+                transition_kind="url", pre_window_end="2026-03-01")
+            self.assertEqual(gsc.load_gsc_page_archive(path), doc)
+        validate_artifact("gsc-page-archive.v1", doc)
+        window = doc["windows"][0]
+        self.assertEqual(window["records"][0]["non_brand_clicks"], 70)
+        warning, = window["query_warnings"]
+        self.assertEqual(warning["code"], "gsc_anonymized_query_gap")
+        self.assertEqual(warning["visible_query_clicks"], 80)
+        bad = deepcopy(doc)
+        bad["windows"][0]["query_warnings"][0]["visible_query_clicks"] = 69
+        with self.assertRaises(ContractValidationError):
+            validate_artifact("gsc-page-archive.v1", bad)
+        self.assertEqual(window["transition_guard"]["days_apart"], 31)
+        self.assertTrue(window["transition_guard"]["active"])
+        for key in ("days_apart", "active"):
+            bad = deepcopy(doc)
+            bad["windows"][0]["transition_guard"][key] = 91
+            with self.assertRaises(ValueError):
+                gsc.validate_gsc_page_archive(bad)
+            with self.assertRaises(ContractValidationError):
+                validate_artifact("gsc-page-archive.v1", bad)
+
+    def test_brand_clicks_count_towards_coverage_only(self):
+        row = dict(url=SITE, query="docs", clicks=5, page_clicks=100, branded_classification="NON_BRANDED")
+        for clicks in (95, None):
+            brand = dict(row, query="ExampleBrand", clicks=clicks, branded_classification="BRANDED")
+            with self.subTest(clicks=clicks):
+                doc = archive(self.root / "brand.json", [(WINDOWS[0], [brand, row])])
+                window, = doc["windows"]
+                self.assertNotIn("query_warnings", window)
+                self.assertEqual(window["records"][0]["non_brand_clicks"], 5)
+
+    def test_archive_conflicting_totals_round_trip(self):
+        row = dict(url=SITE + "/a", query="docs", clicks=5, page_clicks=100, branded_classification="NON_BRANDED")
+        path = self.root / "variants.json"
+        doc = archive(path, [(WINDOWS[0], [row, dict(row, url=SITE + "/a/", page_clicks=90)])])
+        self.assertEqual(gsc.load_gsc_page_archive(path), doc)
+        validate_artifact("gsc-page-archive.v1", doc)
+        warning, = doc["windows"][0]["query_warnings"]
+        self.assertEqual(warning["code"], "conflicting_page_clicks_variants")
+
+    def test_preclassified_non_brand_metric_is_not_a_full_query_total(self):
+        row = dict(url=SITE, query="guide", non_brand_clicks=5, page_clicks=100)
+        for data in (row, dict(row, clicks=100)):
+            doc = archive(self.root / "classified.json", [(WINDOWS[0], [data])], "preclassified_verified")
+            self.assertNotIn("query_warnings", doc["windows"][0])
+
+    def test_page_warning_only_with_complete_query_evidence(self):
+        row = dict(url=SITE, query="guide", clicks=2, page_clicks=40, branded_classification="NON_BRANDED")
+        with tempfile.TemporaryDirectory() as tmp:
+            for other in (dict(row, clicks=None), dict(row, query=None), dict(row, clicks_complete=False)):
+                doc = gsc.archive_gsc_page_window(
+                    Path(tmp) / "pages.json", [row, other], site=SITE, window_start="2026-04-01",
+                    window_end="2026-04-28", reference_date="2026-05-03",
+                    brand_filter_mode="gsc_branded_classification")
+                self.assertNotIn("query_warnings", doc["windows"][0])
+        with self.assertRaises(ValueError):
+            ctr.run_ctr_audit([row], transition_kind="url")
+
+    def test_ctr_gap_per_page_before_filters(self):
+        rows = [dict(url=SITE + p, query=q, clicks=c, page_clicks=100, impressions=500, position=pos)
+                for p, q, c, pos in (("/a", "one", 10, 1), ("/a", "two", 50, 80),
+                                     ("/b", "three", 81, 1))]
+        rows.append(dict(rows[0], scope="generativeAi", clicks=80))
+        result = ctr.run_ctr_audit(rows)
+        warning, = result["query_warnings"]
+        self.assertEqual(warning, dict(url=SITE + "/a", code="gsc_anonymized_query_gap",
+                                      visible_query_clicks=60, page_clicks=100))
+        warning["visible_query_clicks"] = 120
+        with self.assertRaises(ContractValidationError):
+            validate_artifact("ctr-audit", result)
+
+    def test_conflicting_totals_skip_only_ambiguous_gap(self):
+        row = dict(url=SITE + "/a", query="one", clicks=5, impressions=500, position=2, page_clicks=100)
+        for variant in (SITE + "/a", SITE + "/a/", SITE + "/a#top", "http://example.com/a"):
+            with self.subTest(variant=variant):
+                rows = [row, dict(row, url=variant, query="two", page_clicks=90), dict(row, url=SITE + "/b")]
+                report = ctr.run_ctr_audit(rows)
+                validate_artifact("ctr-audit", report)
+                conflict, gap = report["query_warnings"]
+                self.assertEqual(conflict["code"], "conflicting_page_clicks_variants")
+                self.assertEqual(conflict["url"], row["url"])
+                self.assertEqual(conflict["variants"], sorted(
+                    [dict(url=r["url"], page_clicks=r["page_clicks"]) for r in rows[:2]],
+                    key=lambda v: (v["url"], v["page_clicks"])))
+                self.assertEqual(gap["url"], SITE + "/b")
+                self.assertEqual(gap["code"], "gsc_anonymized_query_gap")
+                self.assertEqual(ctr.run_ctr_audit(rows[::-1])["query_warnings"], report["query_warnings"])
+                conflict["variants"].pop()
+                with self.assertRaises(ContractValidationError):
+                    validate_artifact("ctr-audit", report)
+
+    def test_query_warnings_accepts_original_observation_shape(self):
+        conflict, = gsc.query_warnings([(SITE, "one", 1, 10), (SITE, "two", 1, 12)])
+        self.assertEqual(conflict["variants"], [{"url": SITE, "page_clicks": n} for n in (10, 12)])
+
+    def test_ctr_missing_query_clicks_are_unknown(self):
+        for missing in (None, ""):
+            rows = [dict(url=SITE, query="docs", clicks=20, page_clicks=100, impressions=200, position=1),
+                    dict(url=SITE, query="help", clicks=missing, impressions=200, position=2)]
+            self.assertNotIn("query_warnings", ctr.run_ctr_audit(rows))
+
+    def test_ctr_guard_boundaries_and_opt_in(self):
+        rows = [dict(url=SITE, query="docs", clicks=20, impressions=200, position=1)]
+        plain = ctr.run_ctr_audit(rows)
+        self.assertNotIn("query_warnings", plain)
+        self.assertNotIn("transition_guard", plain)
+        for start, active in (("2026-03-31", True), ("2026-04-01", False)):
+            result = ctr.run_ctr_audit(rows, transition_kind="domain", pre_window_end="2026-01-01",
+                                       post_window_start=start)
+            self.assertIs(result["transition_guard"]["active"], active)
+            self.assertEqual(result["rows"], plain["rows"])
+        with self.assertRaises(ValueError):
+            ctr.run_ctr_audit(rows, transition_kind="url", pre_window_end="2026-01-02",
+                              post_window_start="2026-01-01")
+
     def test_live_snapshot(self):
         self.assertEqual(len(FAMILIES), 19)
         self.assertEqual(len(set(FAMILIES.values())), 17)

@@ -2,6 +2,19 @@
 
 Public HTTPS site diagnostics and portable Agent Skills (`skills/setup-*/SKILL.md`) for verifying Search Console readiness, Bing Webmaster / IndexNow key hosting, Next.js App Router SSR & structured data, DNS SPF/DMARC/BIMI publication, and open-source release hygiene. Python 3.12+, standard library only.
 
+## Indexing and removal review in 0.6.1
+
+The verifier reports `robots_noindex_contradiction` only when it observes `noindex` and Googlebot is blocked by robots.txt or the URL appears in a sitemap. A crawlable, unlisted page can serve `noindex` without a contradiction. The verifier respects its own crawl restrictions and never assumes a blocked page contains a tag.
+
+| Observed response | Page `removal_state` | Operator action |
+| --- | --- | --- |
+| HTTP 410 | `permanent_removal` | Confirm permanent removal and update internal links and sitemaps. |
+| HTTP 200 with noindex | `soft_retirement` | Keep the page crawlable while retiring it from search. |
+| HTTP 503 | `temporary_outage` | Send `Retry-After` in seconds or as an HTTP date and restore service promptly. |
+| HTTP 404 or 500 | `review_removal` or `review_outage` | Confirm intent before changing status. Investigate unexpected failures. |
+
+Every crawled 410 or 503 has a URL-specific finding carrying the page's `removal_state`. A 410 emits `page_removal_state` at info severity. A 503 emits the same code at medium severity when `Retry-After` contains ASCII delay seconds or a future GMT HTTP date with a matching weekday. A missing, expired or malformed value produces a high-severity `removal_state_mismatch`. A 404 or 500 retains its medium-severity mismatch and high-severity fetch finding.
+
 ## Install
 
 ```sh

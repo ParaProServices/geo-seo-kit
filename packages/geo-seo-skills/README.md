@@ -32,16 +32,16 @@ Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans
 
 ## Install the companions
 
-The skills install independently of the companion tools and target the local 0.6.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
+The skills install independently of the companion tools and target the local 0.6.1 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==0.6.0`)
-pip install geo-seo-kit==0.6.0
+# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==0.6.1`)
+pip install geo-seo-kit==0.6.1
 geo-seo --version
-# Expected: geo-seo 0.6.0
+# Expected: geo-seo 0.6.1
 
 # MCP companion (optional, Python 3.11+; PyPI distribution `geo-seo-kit-mcp`, installs `geo-seo-mcp`)
-pip install geo-seo-kit-mcp==0.6.0
+pip install geo-seo-kit-mcp==0.6.1
 ```
 
 ### Register `geo-seo-mcp` per client
@@ -83,6 +83,8 @@ Run these offline checks from a clean copy of the pack. They require only the Py
 python -B validate_skills.py
 python -B -m unittest discover -s . -v
 ```
+
+The four GEO commands look for an optional, read-only Brand Context Hub at `.geo-seo/context.json`. Keep only public brand names, aliases, domains and locale there. Never include credentials. The offline routing cases in [plugin_eval.json](fixtures/plugin_eval.json) check unique phrases against the installed descriptions of all 11 skills and four commands. They exercise deterministic prompt routing without calling a model.
 
 The [validator](validate_skills.py) accepts a narrow YAML profile with a plain lowercase `name` and one double-quoted `description` line, in that order, without escapes. Keep the nine section headings in the supplied order and use relative inline Markdown links to shipped files. The validator checks exact path case, simple heading fragments, suite order, expected tool references, `LIVE:` warnings on live freshness commands and required safeguards.
 

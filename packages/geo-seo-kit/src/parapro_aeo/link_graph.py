@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from .common import decode_json, emit, read_text, report_options
 
@@ -38,6 +38,32 @@ def _norm_url(u: str) -> str:
     return path
 
 
+GENERIC_ANCHORS = {"read more", "learn more", "next", "previous", "home", "back", "click here", "more"}
+MAX_ANCHOR_TARGETS = 50
+
+
+TRACKING_PARAMS = {"fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "srsltid"}
+
+
+def _edge_url(url: str) -> str:
+    """Retain meaningful query variants for findings while preserving path-based equity scores."""
+    query = [(key, value) for key, value in parse_qsl(urlsplit(url).query, keep_blank_values=True)
+             if not key.lower().startswith("utm_") and key.lower() not in TRACKING_PARAMS]
+    query.sort(key=lambda pair: pair[0])
+    return _norm_url(url) + ("?" + urlencode(query) if query else "")
+
+
+def _resolve_target(page_url: str, target: str) -> str:
+    if not target.strip():
+        return ""
+    base = page_url if urlsplit(page_url).netloc else "/" + page_url.lstrip("/")
+    resolved = urljoin(base, target.strip())
+    parts = urlsplit(resolved)
+    if parts.scheme not in ("http", "https") and (parts.scheme or parts.netloc):
+        return ""
+    return _edge_url(resolved)
+
+
 def _path_of(u: str) -> str:
     if u.startswith("http://") or u.startswith("https://"):
         return urlsplit(u).path or "/"
@@ -65,6 +91,10 @@ def analyze_link_graph(
     outbound: dict[str, set[str]] = defaultdict(set)
     inbound: dict[str, set[str]] = defaultdict(set)
 
+    anchors: dict[str, set[str]] = defaultdict(set)
+    internal_links: set[tuple[str, str]] = set()
+    canonicals: dict[str, str] = {}
+    noindex: set[str] = set()
     ordered_urls: list[str] = []
     for p in pages:
         if not isinstance(p, dict):
@@ -76,20 +106,34 @@ def analyze_link_graph(
         if u not in nodes:
             ordered_urls.append(u)
         nodes.add(u)
+        source = _edge_url(page_url)
+        if any(p.get(key) is True for key in ("noindex", "noindex_meta", "noindex_header")):
+            noindex.add(source)
+        canonical = p.get("canonical_url") or p.get("canonical") or p.get("http_canonical")
+        if isinstance(canonical, list) and len(canonical) == 1:
+            canonical = canonical[0]
+        if isinstance(canonical, str):
+            canonicals[source] = _resolve_target(page_url, canonical) or source
         raw_links = p.get("outbound_links") or p.get("links") or []
-        for raw_t in raw_links:
-            target = str(raw_t or "").strip()
-            if not target:
+        for link in raw_links:
+            anchor = ""
+            if isinstance(link, dict):
+                text = link.get("anchor_text") or link.get("text") or link.get("anchor")
+                anchor = " ".join(str(text or "").casefold().split())
+                link = link.get("href") or link.get("url") or link.get("target")
+            if not isinstance(link, str):
                 continue
-            if page_url.startswith(("http://", "https://")):
-                target = urljoin(page_url, target)
-            elif not target.startswith(("http://", "https://")):
-                base_path = page_url if page_url.startswith("/") else "/" + page_url
-                target = urlsplit(urljoin("https://local.invalid" + base_path, target)).path
-            t = _norm_url(target)
-            if not t or t == u:
+            t = _resolve_target(page_url, link)
+            if not t or t == source:
                 continue
-            outbound[u].add(t)
+            node = _norm_url(t)
+            if node != u:
+                outbound[u].add(node)
+            if urlsplit(source)[:2] != urlsplit(t)[:2]:
+                continue
+            internal_links.add((source, t))
+            if anchor and anchor not in GENERIC_ANCHORS:
+                anchors[anchor].add(t)
 
     if not ordered_urls:
         raise ValueError("No valid page URLs found in input")
@@ -113,6 +157,19 @@ def analyze_link_graph(
                 cleaned_targets.add(t)
                 inbound[t].add(src)
         outbound[src] = cleaned_targets
+
+    findings = []
+    for anchor, urls in sorted(anchors.items()):
+        targets = sorted({canonicals.get(t, t) for t in urls})
+        if len(targets) > 1:
+            finding = {"code": "duplicate_anchor_different_targets", "anchor": anchor,
+                       "targets": targets[:MAX_ANCHOR_TARGETS]}
+            if len(targets) > MAX_ANCHOR_TARGETS:
+                finding.update(total_target_count=len(targets), truncated=True)
+            findings.append(finding)
+    for src, target in sorted(internal_links):
+        if target in noindex:
+            findings.append({"code": "internal_link_to_noindex", "source_url": src, "target_url": target})
 
     seed = _norm_url(root_url) if root_url else ""
     if not seed or seed not in nodes:
@@ -178,9 +235,11 @@ def analyze_link_graph(
     hub_candidates = [r["url"] for r in node_rows[:5]]
 
     recommendations: list[dict[str, Any]] = []
+    # Recommendations share path-only equity nodes. Edge findings retain the exact variant.
+    noindex_nodes = {_norm_url(url) for url in noindex}
     for r in node_rows:
         u = r["url"]
-        if u == seed:
+        if u == seed or u in noindex_nodes:
             continue
         reasons = []
         if r["is_orphan"]:
@@ -222,6 +281,7 @@ def analyze_link_graph(
             "deep_pages_over_3_clicks": len(deep_pages),
             "unreachable_count": sum(1 for r in node_rows if r["click_depth"] is None),
         },
+        "findings": findings,
         "orphans": orphans,
         "deep_pages": deep_pages,
         "pages": node_rows,
@@ -249,6 +309,14 @@ def _render_md(report: dict[str, Any]) -> str:
         lines.append(
             f"| {r['url']} | {d} | {r['inbound_links']} | {r['outbound_links']} | {r['equity_score']:.2f} | {hi} |"
         )
+    if report.get("findings"):
+        lines.extend(["", "## Link findings", ""])
+        for finding in report["findings"]:
+            if "anchor" in finding:
+                detail = f"{finding['anchor']} -> {', '.join(finding['targets'])}"
+            else:
+                detail = f"{finding['source_url']} -> {finding['target_url']}"
+            lines.append(f"- {finding['code']} {detail}")
     if report["recommendations"]:
         lines.extend(["", "## Link Equity Recommendations", ""])
         for rec in report["recommendations"]:

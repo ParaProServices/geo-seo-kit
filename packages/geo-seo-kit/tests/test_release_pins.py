@@ -16,7 +16,7 @@ KIT = "packages/geo-seo-kit/"
 MCP = "packages/geo-seo-mcp/"
 SKILLS = "packages/geo-seo-skills/"
 SETUP = "packages/geo-seo-setup/"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 LICENSE = "MIT AND CC-BY-SA-3.0"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
@@ -82,7 +82,7 @@ class Release(unittest.TestCase):
                          {"type": "stdio", "command": "uvx", "args": ["geo-seo-kit-mcp"]})
         self.assertFalse((ROOT / ".mcp.json").exists())
 
-        read(KIT + "CITATION.cff", "version: 0.6.0")
+        read(KIT + "CITATION.cff", "version: 0.6.1")
         read(KIT + "CONTRIBUTING.md", "Use Python 3.11 or newer.")
         read(KIT + "README.md", "Python 3.11+", "older than 3.11", "uv tool install --python 3.11 .",
              "## Commands and inputs", "36 CLI commands", "Direct commands are `geo-seo-lint`",
@@ -102,23 +102,23 @@ class Release(unittest.TestCase):
              '"aeo_universal_setup_playbook_test", SETUP_MODULE_PATH', "if sys.version_info >= (3, 12)",
              "sys.version_info < (3, 12)", "def test_all_setup_playbook_commands_parse_cleanly", "self.setup_mod.parser()")
 
-        read(SKILLS + "README.md", "local 0.6.0 interfaces", "CLI companion (Python 3.11+",
-             "uv tool install --python 3.11 geo-seo-kit==0.6.0", "pip install geo-seo-kit==0.6.0",
-             "geo-seo --version", "# Expected: geo-seo 0.6.0", "MCP companion (optional, Python 3.11+",
-             "pip install geo-seo-kit-mcp==0.6.0", "29 `aeo_*` tools")
+        read(SKILLS + "README.md", "local 0.6.1 interfaces", "CLI companion (Python 3.11+",
+             "uv tool install --python 3.11 geo-seo-kit==0.6.1", "pip install geo-seo-kit==0.6.1",
+             "geo-seo --version", "# Expected: geo-seo 0.6.1", "MCP companion (optional, Python 3.11+",
+             "pip install geo-seo-kit-mcp==0.6.1", "29 `aeo_*` tools")
         read(SKILLS + "test_validate_skills.py", "README documents 29 MCP tools",
              'readme = (v.ROOT / "README.md").read_text', 'self.assertIn("29 `aeo_*` tools", readme)')
-        read(SKILLS + "skills/aeo-audit-suite/SKILL.md", "pip install geo-seo-kit==0.6.0")
+        read(SKILLS + "skills/aeo-audit-suite/SKILL.md", "pip install geo-seo-kit==0.6.1")
         read("docs/playbooks/README.md", "29 read-only `geo-seo-mcp`", "29-tool read-only",
              "OK 29 tools", "29 read-only `aeo_*` tools")
-        read(SETUP + "aeo_universal_setup.py", "pip install geo-seo-kit-mcp==0.6.0", ".claude-plugin/plugin.json")
-        read(SETUP + "test_aeo_universal_setup.py", 'patch.object(Path, "is_junction"', "geo-seo 0.6.0",
-             "Usage: geo-seo-mcp", 'env["PYTHONPATH"] = os.pathsep.join', "geo-seo-kit-mcp==0.6.0",
+        read(SETUP + "aeo_universal_setup.py", "pip install geo-seo-kit-mcp==0.6.1", ".claude-plugin/plugin.json")
+        read(SETUP + "test_aeo_universal_setup.py", 'patch.object(Path, "is_junction"', "geo-seo 0.6.1",
+             "Usage: geo-seo-mcp", 'env["PYTHONPATH"] = os.pathsep.join', "geo-seo-kit-mcp==0.6.1",
              "1 files checked, 0 errors")
 
         security = "Twenty-seven tools analyze input in memory."
         read(MCP + "SECURITY.md", security)
-        read(MCP + "tests/test_distribution.py", 'project["dependencies"], ["geo-seo-kit==0.6.0"]',
+        read(MCP + "tests/test_distribution.py", 'project["dependencies"], ["geo-seo-kit==0.6.1"]',
              'manifest["version"], __version__', 'project["version"], __version__',
              'manifest["packages"][0]["version"], __version__', security, "def test_tool_examples",
              "examples = re.findall(", "set(TOOLS)", "for name, data in examples:", "args = json.loads(data)",
@@ -139,15 +139,15 @@ class Release(unittest.TestCase):
                     "PYTHONPATH=src:../geo-seo-kit/src", '"src;../geo-seo-kit/src"')
         self.assertCountEqual(re.findall(r"^### `(aeo_\w+)`", docs, re.M), expected)
         read("README.md", "zero third-party runtime dependencies", "29 read-only stdio MCP tools",
-             "27 offline + 2 network", "Python 3.11+", "Python 3.12+", "geo-seo-kit==0.6.0",
+             "27 offline + 2 network", "Python 3.11+", "Python 3.12+", "geo-seo-kit==0.6.1",
              "pip install ./packages/geo-seo-kit", "pip install ./packages/geo-seo-mcp",
              *(f"`{name}`" for name in expected))
 
         workflow = read(".github/workflows/ci.yml", "permissions: { contents: read }", 'python-version: "3.12"',
                         "ruff check --select E4,E7,E9,F,W packages", "python scripts/stage_codex_skills.py --check",
                         "python packages/geo-seo-skills/validate_plugin.py", "python -m build --wheel",
-                        "geo-seo-kit-mcp==0.6.0 geo-seo-mcp --self-test", "geo-seo-kit==0.6.0 geo-seo --version",
-                        "OK 29 tools", "geo-seo 0.6.0", "scripts/smoke_wheels.py")
+                        "geo-seo-kit-mcp==0.6.1 geo-seo-mcp --self-test", "geo-seo-kit==0.6.1 geo-seo --version",
+                        "OK 29 tools", "geo-seo 0.6.1", "scripts/smoke_wheels.py")
         self.assertEqual(re.findall(r"^  (\w+):$", workflow.split("jobs:")[1], re.M), ["lint", "test", "packaging"])
         self.assertEqual(workflow.count('python: ["3.11", "3.12"]'), 2)
         self.assertEqual(workflow.count("uvx --no-index --find-links wheelhouse"), 2)
