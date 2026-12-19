@@ -23,7 +23,10 @@ _SAFE_UNQUOTED = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9,:_-]*[A-Za-z0-9])?")
 _SUSPICIOUS_PREFIX = re.compile(r"""<[A-Za-z][^>]*["']|<[^\s>]*["']|<!--|<!\[""")
 _SVG_HTML_INTEGRATION_POINTS = frozenset({"foreignobject", "desc", "title"})
 _MATHML_TEXT_INTEGRATION_POINTS = frozenset({"mi", "mo", "mn", "ms", "mtext"})
+_MATHML_TIP_FOREIGN_CHILDREN = frozenset({"mglyph", "malignmark"})
 _HTML_INTEGRATION_ENCODINGS = frozenset({"text/html", "application/xhtml+xml"})
+_FOREIGN_OR_CDATA = re.compile(r"<(?:svg|math)(?=[\s/>])|<!\[cdata\[", re.I)
+_META_START = re.compile(r"<meta(?=[\s/>])", re.I)
 _FOREIGN_BREAKOUT = frozenset(
     {
         "b",
@@ -252,8 +255,10 @@ class _MetaTagSpanLocator(HTMLParser):
             return
         if self.containers:
             return
-        if self.foreign_stack and tag == self.foreign_stack[-1][1]:
-            self.foreign_stack.pop()
+        for idx in range(len(self.foreign_stack) - 1, -1, -1):
+            if self.foreign_stack[idx][1] == tag:
+                del self.foreign_stack[idx:]
+                return
 
     def handle_startendtag(self, tag, attrs):
         # In HTML a trailing slash does not close a non-void element.
@@ -271,26 +276,34 @@ class _MetaTagSpanLocator(HTMLParser):
         if self.containers:
             return
         if not self._in_foreign:
+            if self.foreign_stack and self.foreign_stack[-1][0] == "math_tip" and tag in _MATHML_TIP_FOREIGN_CHILDREN:
+                self.foreign_stack.append(("foreign", tag, "math"))
+                return
             if tag in ("svg", "math"):
-                self.foreign_stack.append(("foreign", tag))
+                self.foreign_stack.append(("foreign", tag, tag))
                 return
         else:
-            ns = self.foreign_stack[-1][1]
+            _, top_tag, ns = self.foreign_stack[-1]
+            if top_tag == "annotation-xml" and tag in ("svg", "math"):
+                self.foreign_stack.append(("foreign", tag, tag))
+                return
             if tag == ns:
-                self.foreign_stack.append(("foreign", tag))
+                self.foreign_stack.append(("foreign", tag, ns))
                 return
             if ns == "svg" and tag in _SVG_HTML_INTEGRATION_POINTS:
-                self.foreign_stack.append(("html_ip", tag))
+                self.foreign_stack.append(("html_ip", tag, "html"))
                 return
             if ns == "math":
                 if tag in _MATHML_TEXT_INTEGRATION_POINTS:
-                    self.foreign_stack.append(("math_tip", tag))
+                    self.foreign_stack.append(("math_tip", tag, "html"))
                     return
                 if tag == "annotation-xml":
-                    enc = next(((v or "").strip().lower() for k, v in attrs if k == "encoding"), "")
+                    enc = next(((v or "").lower() for k, v in attrs if k == "encoding"), "")
                     if enc in _HTML_INTEGRATION_ENCODINGS:
-                        self.foreign_stack.append(("html_ip", tag))
-                        return
+                        self.foreign_stack.append(("html_ip", tag, "html"))
+                    else:
+                        self.foreign_stack.append(("foreign", tag, "math"))
+                    return
             if tag in _FOREIGN_BREAKOUT or (
                 tag == "font" and any(k in ("color", "face", "size") for k, _ in attrs)
             ):
@@ -318,6 +331,34 @@ class _MetaTagSpanLocator(HTMLParser):
             offset = self.starts[line - 1] + col
             start, end, replacement = edit
             self.edits.append((offset + start, offset + end, replacement))
+
+
+class _SingleMetaProbe(HTMLParser):
+    """Parse a single <meta ...> start tag at an exact offset without container skipping."""
+
+    def __init__(self, html, start):
+        super().__init__(convert_charrefs=False)
+        self.restricted = False
+        self.rawdata = html
+        self.parse_starttag(start)
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "meta":
+            return
+        names = [(v or "").strip().lower() for k, v in attrs if k == "name"]
+        contents = [v or "" for k, v in attrs if k == "content"]
+        if "robots" in names and any(_restrictions(text) for text in contents):
+            self.restricted = True
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+
+def _has_conservative_foreign_robots(html):
+    """Fail-closed verifier scan when SVG/MathML/CDATA could alter HTML5 tree construction."""
+    if not _FOREIGN_OR_CDATA.search(html):
+        return False
+    return any(_SingleMetaProbe(html, match.start()).restricted for match in _META_START.finditer(html))
 
 
 def _git_lines(text):
@@ -425,7 +466,9 @@ def verify_patch(bridge, proposal):
             return audit
         issues = lint_html(bridge, html, proposal.get("canonical_url"))["issues"]
         audit["robots_restricted_in_lint"] = "robots_restricted" in issues
-        audit["surviving_noindex_or_none"] = _MetaTagSpanLocator(html).restricted
+        audit["surviving_noindex_or_none"] = _MetaTagSpanLocator(html).restricted or _has_conservative_foreign_robots(
+            html
+        )
         audit["ok"] = (
             audit["applied_bytes_match_expected"]
             and not audit["robots_restricted_in_lint"]

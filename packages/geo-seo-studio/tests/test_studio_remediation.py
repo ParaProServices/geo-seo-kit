@@ -177,6 +177,14 @@ def test_inert_meta(container):
         '<meta name="robots" content="noindex"><svg><math><annotation-xml encoding="text/html"><title>{0}</title></annotation-xml></math></svg>',
         '<meta name="robots" content="noindex"><math><annotation-xml encoding="application/xhtml+xml"><p></p></annotation-xml><style>{0}</style></math>',
         '<meta name="robots" content="noindex"><svg><title/><style>{0}</style></svg>',
+        '<meta name="robots" content="noindex"><math><mi><malignmark><style>{0}</style></malignmark></mi></math>',
+        '<meta name="robots" content="noindex"><math><mi><mglyph><title>{0}</title></mglyph></mi></math>',
+        '<meta name="robots" content="noindex"><math><ms><mglyph><textarea>{0}</textarea>',
+        '<meta name="robots" content="noindex"><math><annotation-xml encoding="text/html "><style>{0}</style></annotation-xml></math>',
+        '<meta name="robots" content="noindex"><math><annotation-xml encoding=" text/html"><style>{0}</style></annotation-xml></math>',
+        '<meta name="robots" content="noindex"><math><annotation-xml><svg><mi><title>{0}</title></mi></svg></annotation-xml></math>',
+        '<meta name="robots" content="noindex"><math><annotation-xml><svg><annotation-xml encoding="text/html"><style>{0}</style>',
+        '<meta name="robots" content="noindex"><svg><desc><svg></desc></svg></desc><math><desc><style>{0}</style></desc></math>',
     ],
 )
 def test_foreign_content_meta_not_ignored(client, html_template):
@@ -186,6 +194,25 @@ def test_foreign_content_meta_not_ignored(client, html_template):
     after, patch = rem._build_unified_patch(html)
     assert patch and not rem._MetaTagSpanLocator(after).restricted
     assert after == html.replace("noindex", "index, follow")
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<meta name="robots" content="noindex"><svg></p><![CDATA[><meta name="robots" content="noindex">]]>',
+        '<meta name="robots" content="noindex"><svg><desc><p></desc><![CDATA[><meta name="robots" content="noindex">]]>',
+        '<meta name="robots" content="noindex"><table><svg><desc><td></desc><![CDATA[><meta name="robots" content="noindex">]]>',
+        '<meta name="robots" content="noindex"><svg></p><title><!--</title><meta name="robots" content="noindex">-->',
+        '<meta name="robots" content="noindex"><svg></p><title><a x="</title><meta name="robots" content="noindex">">',
+    ],
+)
+def test_foreign_content_desync_fails_closed(client, html):
+    code, events, _ = client.run(html=html)
+    assert code == 200
+    pid = (events[-1].get("result") or {}).get("proposal_id")
+    assert pid
+    res_code, res_body, _ = client.resume(pid)
+    refused((res_code, res_body, {}))
 
 
 @pytest.mark.parametrize(
