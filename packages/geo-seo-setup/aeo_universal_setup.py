@@ -265,7 +265,7 @@ def compatible(entry, command=COMMAND):
         return False
     executable = os.path.basename(cmd).lower() if os.path.isabs(cmd) else cmd
     return (executable in ("uvx", "uvx.exe") and entry.get("env", {}) == {}
-            and args in (["geo-seo-kit-mcp"], ["geo-seo-kit-mcp==0.7.0"]))
+            and args in (["geo-seo-kit-mcp"], ["geo-seo-kit-mcp==1.0.0"]))
 
 
 def _validate_command(command):
@@ -637,7 +637,7 @@ def _command_path_warning(cmd=COMMAND):
         display_cmd = "<redacted command>" if secret(cmd) else cmd
         return (
             f"WARN {display_cmd} not found on PATH: run "
-            '"python -m pip install geo-seo-kit-mcp==0.7.0" in the environment your client launches, '
+            '"python -m pip install geo-seo-kit-mcp==1.0.0" in the environment your client launches, '
             "or register an absolute path with --command."
         )
     return None

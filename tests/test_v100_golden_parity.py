@@ -1,0 +1,302 @@
+"""Replay the independent release fixtures, then corrupt live engine returns."""
+
+import hashlib
+from importlib import import_module
+import json
+from pathlib import Path
+import shutil
+import tomllib
+from unittest.mock import patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+GOLDEN = ROOT / "tests/golden"
+RELEASE_SHA = "7a45d4091b1713272ab200bb1d2f7addc54c252747611c251528d12991c72a89"
+SITE = ROOT / "packages/geo-seo-site-verify"
+
+
+def frozen():
+    manifest = GOLDEN / "v070_as_is_manifest.json"
+    raw = manifest.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest == RELEASE_SHA
+    assert (
+        GOLDEN / "v070_as_is.sha256"
+    ).read_bytes() == f"{digest}  {manifest.name}\n".encode()
+    return json.loads(raw)
+
+
+BASE = frozen()
+
+
+@pytest.fixture(scope="module")
+def fixtures(tmp_path_factory):
+    # Stage the declared skills package under its installed name for source runs.
+    temp = tmp_path_factory.mktemp("site-layout")
+    config = tomllib.loads((SITE / "pyproject.toml").read_text("utf-8"))["tool"][
+        "setuptools"
+    ]
+    for package, path in config["package-dir"].items():
+        shutil.copytree(SITE / path, temp / package)
+    with pytest.MonkeyPatch.context() as mp:
+        for path in (
+            ROOT,
+            SITE,
+            temp,
+            ROOT / "packages/geo-seo-kit/src",
+            ROOT / "packages/geo-seo-mcp/src",
+        ):
+            mp.syspath_prepend(str(path))
+        runner = import_module("scripts.freeze_v070_goldens")
+        for module in (runner.parapro_aeo, runner.parapro_aeo_mcp, runner.site_verify):
+            assert Path(module.__file__).resolve().is_relative_to(ROOT)
+        yield runner
+
+
+def assert_same(expected, actual):
+    # Strict serialized equality catches int/float and bool/int changes too.
+    def canonical(data):
+        return json.dumps(
+            data, sort_keys=True, ensure_ascii=False, allow_nan=False
+        ).encode()
+
+    assert canonical(expected) == canonical(actual), "golden mismatch"
+
+
+def test_release_replay(fixtures):
+    assert len(BASE["kit"]["engines"]) == 24
+    assert len(BASE["mcp"]["tools"]) == 29
+    assert len(BASE["mcp"]["over_limit_cases"]) == 4
+    assert not (GOLDEN / "v100_reconciled_goldens.json").exists(), (
+        "Stage A has no approved output changes"
+    )
+    assert_same(BASE["kit"], fixtures._capture_kit_goldens())
+    assert_same(BASE["mcp"], fixtures._capture_mcp_goldens())
+    assert_same(BASE["site_verify"], fixtures._capture_site_verify_goldens())
+
+
+def _wire(name, arguments):
+    from parapro_aeo_mcp.__main__ import Session
+
+    session = Session()
+    session.state = "ready"
+    response = session.handle(
+        dict(
+            jsonrpc="2.0",
+            id=1,
+            method="tools/call",
+            params=dict(name=name, arguments=arguments),
+        )
+    )
+    assert "error" not in response
+    result = response["result"]
+    return result["isError"], json.loads(result["content"][0]["text"])
+
+
+def test_wire_results(fixtures):
+    with patch.object(
+        fixtures.mcp_network, "fetch", side_effect=fixtures._mock_network_fetch
+    ):
+        for name, entry in BASE["mcp"]["tools"].items():
+            failed, data = _wire(name, entry["success_args"])
+            assert failed is False
+            assert_same(entry["success"]["result"], fixtures._normalize(data))
+            # The freezer validates top_n first. JSON sort_keys reordered the stored object.
+            bad = entry["error_args"]
+            if "top_n" in bad:
+                bad = {"top_n": bad["top_n"], **bad}
+            failed, error = _wire(name, bad)
+            assert failed is True
+            assert "ValueError: " + error["error"] == entry["error"]["raised"]
+        for case, spec in fixtures._build_mcp_over_limit_fixtures().items():
+            failed, error = _wire(spec["tool"], spec["args"])
+            assert failed is True
+            assert (
+                "ValueError: " + error["error"]
+                == BASE["mcp"]["over_limit_cases"][case]["raised"]
+            )
+
+
+KIT = {
+    "lint_html": "lint.audit",
+    "schema_audit_relative_fragment": "schema_audit.audit_schema",
+    "bot_logs": "bot_logs.analyze_bot_logs",
+    "md_parity": "md_parity.audit_md_parity",
+    "semantic_audit": "semantic_audit.run_semantic_audit",
+    "ctr_audit": "ctr_audit.audit_serp_ctr_mcp",
+    "cro_audit": "cro_audit.audit_conversion_readiness_mcp",
+    "cohort_retention": "cohort_retention.analyze_cohort_retention_mcp",
+    "link_graph": "link_graph.analyze_link_graph",
+    "fanout": "fanout.analyze_fanout",
+    "freshness_integrity": "freshness_integrity.audit_freshness_integrity",
+    "gsc_delta": "gsc_delta.classify_gsc_delta",
+    "gsc_scoreboard": "gsc_scoreboard.compute_seo_scoreboard",
+    "watch": "watch.evaluate_watch_batch",
+    "claim_trace": "claim_trace.check_ground_truth_facts",
+    "dead_cited_urls": "cited_urls.audit_dead_cited_urls",
+    "profiles_audit": "profiles_audit.audit_entity_profiles",
+    "history": "history.compute_history_trend",
+    "join_gsc": "join_gsc.join_gsc_and_ai",
+    "prioritize": "prioritize.prioritize_findings",
+    "attribution": "attribution.attribute_ai_traffic",
+    "claims": "claims.check",
+    "brand_audit": "brand_audit.score_brand_audit",
+    "gsc_mine": "gsc.mine_gsc_queries",
+}
+MCP = {
+    "analyze_cohort_retention": KIT["cohort_retention"],
+    "audit_serp_ctr": KIT["ctr_audit"],
+    "audit_conversion_readiness": KIT["cro_audit"],
+    "audit_entity_profiles": KIT["profiles_audit"],
+    "audit_freshness_integrity": KIT["freshness_integrity"],
+    "analyze_fanout": KIT["fanout"],
+    "analyze_bot_logs": "bounded.logs.analyze_bot_logs",
+    "analyze_link_graph": "bounded.links.analyze_link_graph",
+    "attribute_ai_traffic": "bounded.traffic.attribute_ai_traffic",
+    "audit_dead_cited_urls": "bounded.citations.audit_dead_cited_urls_mcp",
+    "audit_schema": "bounded.markup.audit_schema",
+    "audit_semantic_clusters": "bounded.clusters.audit_semantic_clusters",
+    "check_md_parity": "bounded.markup.check_md_parity",
+    "classify_gsc_delta": "bounded.gsc_delta.classify_gsc_delta",
+    "compare_surfaces": "bounded.surfaces.compare_surfaces_mcp",
+    "compute_seo_scoreboard": "bounded.monitoring.compute_seo_scoreboard",
+    "diff_brand_audits": "bounded.brand.diff_brand_audits",
+    "evaluate_publish_watch": "bounded.monitoring.evaluate_publish_watch",
+    "join_gsc_ai": "bounded.join.join_gsc_ai",
+    "mine_gsc_queries": "bounded.queries.mine_gsc_queries",
+    "prioritize_findings": "bounded.priorities.prioritize_findings",
+    "score_brand_audit": "bounded.brand.score_brand_audit",
+    "summarize_visibility_history": "bounded.history.summarize_visibility_history",
+    "trace_wrong_claims": "bounded.claims.trace_wrong_claims_mcp",
+    **{
+        name: "bounded.content." + name
+        for name in (
+            "lint_html",
+            "lint_url",
+            "check_brand_claims",
+            "audit_llm_accuracy",
+            "check_source_freshness",
+        )
+    },
+}
+
+
+def mutations():
+    assert set(KIT) == set(BASE["kit"]["engines"])
+    assert {"aeo_" + n for n in MCP} == set(BASE["mcp"]["tools"])
+    for adapter, engines in (
+        ("kit", KIT),
+        ("mcp", MCP),
+        ("site", {"verify": "verify_setup"}),
+    ):
+        for key, target in engines.items():
+            if adapter == "kit":
+                expected = BASE["kit"]["engines"][key]["result"]
+            elif adapter == "mcp":
+                expected = BASE["mcp"]["tools"]["aeo_" + key]["success"]["result"]
+            else:
+                expected = BASE["site_verify"]["verify_setup_offline"]["result"]
+            modes = (
+                ["dropped_field"] if isinstance(expected, dict) else ["dropped_result"]
+            )
+            if "ok" in expected:
+                modes.append("flipped_ok")
+            for field in ("findings", "nodes", "id_graph"):
+                if field in expected and expected[field]:
+                    modes.append("empty_" + field)
+            for mode in modes:
+                yield pytest.param(
+                    adapter, key, target, expected, mode, id=f"{adapter}-{key}-{mode}"
+                )
+
+
+def _mutate(data, expected, mode):
+    if mode == "dropped_result":
+        return None  # The claims fixture returns an empty list.
+    data = data.copy()
+    if mode == "dropped_field":
+        del data[next(iter(expected))]
+    elif mode == "flipped_ok":
+        data["ok"] = not data["ok"]
+    else:
+        field = mode.removeprefix("empty_")
+        data[field] = type(data[field])()
+    return data
+
+
+@pytest.mark.parametrize("adapter,key,target,expected,mode", list(mutations()))
+def test_live_mutation(fixtures, monkeypatch, adapter, key, target, expected, mode):
+    module, _, name = target.rpartition(".")
+    owner = (
+        fixtures.site_verify
+        if adapter == "site"
+        else import_module("parapro_aeo." + module)
+    )
+    original = getattr(owner, name)
+    calls = []
+
+    def corrupted(*args, **kwargs):
+        data = original(*args, **kwargs)
+        changed = _mutate(data, expected, mode)
+        calls.append(changed)
+        return changed
+
+    monkeypatch.setattr(owner, name, corrupted)
+    if adapter == "mcp":
+        tool = "aeo_" + key
+        args = BASE["mcp"]["tools"][tool]["success_args"]
+        with patch.object(
+            fixtures.mcp_network, "fetch", side_effect=fixtures._mock_network_fetch
+        ):
+            failed, report = _wire(tool, args)
+        assert failed is False
+        actual = fixtures._normalize(report)
+    else:
+        if adapter == "site":
+            record = fixtures._capture_site_verify_goldens()["verify_setup_offline"]
+        else:
+            record = fixtures._capture_kit_goldens()["engines"][key]
+        assert record["raised"] is None
+        actual = record["result"]
+    assert calls and actual == fixtures._normalize(calls[-1])
+    with pytest.raises(AssertionError, match="golden mismatch"):
+        assert_same(expected, actual)
+
+
+def test_engine_limits(fixtures):
+    from parapro_aeo import bot_logs, semantic_audit
+    from parapro_aeo.bounded import logs, content, clusters
+    from parapro_aeo_mcp import semantic_audit as seam
+
+    with pytest.raises(ValueError, match="50000"):
+        bot_logs.analyze_bot_logs([""] * 50_001)
+    with pytest.raises(ValueError, match="2000"):
+        semantic_audit.run_semantic_audit([{}] * 2_001)
+    with pytest.raises(ValueError, match="lines"):
+        logs.analyze_bot_logs([""] * 5_001)
+    with pytest.raises(ValueError, match="500"):
+        seam.audit_semantic_clusters([{}] * 501)
+    with pytest.raises(ValueError, match="arguments.html"):
+        content.lint_html("x" * 1_000_001)
+    with patch.object(clusters, "audit_semantic_clusters") as engine:
+        fixtures.mcp_tools.call(
+            "aeo_audit_semantic_clusters", {"pages": [{"url": "https://example.com"}]}
+        )
+        assert engine.call_args.kwargs["max_pages"] == 500
+        assert engine.call_args.kwargs["max_html_chars"] == 100_000
+        assert engine.call_args.kwargs["budget_seconds"] == 4.0
+        assert engine.call_args.kwargs["dot_seq"] is seam._dot_seq
+    with patch.object(logs, "analyze_bot_logs") as engine:
+        fixtures.mcp_tools.call("aeo_analyze_bot_logs", {"lines": ["log"]})
+        assert engine.call_args.kwargs["max_lines"] == 5_000
+    with patch.object(content, "lint_html") as engine:
+        fixtures.mcp_tools.call("aeo_lint_html", {"html": "<p>test</p>"})
+        assert engine.call_args.kwargs["max_html_chars"] == 1_000_000
+
+
+def test_identifier_limit(fixtures):
+    spec = fixtures._build_mcp_success_fixtures()["aeo_audit_entity_profiles"]
+    spec["canonical_entity"]["identifiers"] = {str(i): str(i) for i in range(65)}
+    with pytest.raises(ValueError, match="maximum of 64"):
+        fixtures.mcp_tools.call("aeo_audit_entity_profiles", spec)

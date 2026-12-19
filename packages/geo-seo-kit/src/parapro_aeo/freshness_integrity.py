@@ -252,6 +252,83 @@ def parse_sitemap_xml(sitemap_xml: str) -> dict[str, Any]:
     return {"kind": kind, "entries": entries}
 
 
+def _uniform_lastmod(
+    calendar_dates,
+    uniform_share_pct,
+    uniform_suspected,
+    uniform_date,
+    uniform_matching,
+    findings,
+):
+    if len(calendar_dates) >= 5:
+        top_date, top_count = Counter(calendar_dates).most_common(1)[0]
+        share = top_count / len(calendar_dates)
+        uniform_share_pct = round(share * 100.0, 1)
+        if share >= 0.8:
+            uniform_suspected = True
+            uniform_date = top_date
+            uniform_matching = top_count
+            findings.append(
+                {
+                    "code": "sitemap_uniform_lastmod",
+                    "severity": "medium",
+                    "url": "/sitemap.xml",
+                    "date": top_date,
+                    "share_pct": uniform_share_pct,
+                    "matching_urls": top_count,
+                    "total_lastmod_urls": len(calendar_dates),
+                    "guideline": QRG_FRESHNESS_REF,
+                    "message": (
+                        f"{top_count}/{len(calendar_dates)} ({uniform_share_pct}%) sitemap <lastmod> values "
+                        f"share the exact calendar date {top_date} (possible build-time auto-bump; "
+                        f"{QRG_FRESHNESS_REF} warns against misleading freshness timestamps)."
+                    ),
+                    "fix": "Emit per-page substantive edit dates in <lastmod> rather than global deploy/build timestamps.",
+                }
+            )
+    return uniform_suspected, uniform_date, uniform_share_pct, uniform_matching
+
+
+def _page_dates(page):
+    raw_published: list[str] = []
+    raw_modified: list[str] = []
+    pairs: list[dict[str, list[str]]] = []
+
+    if isinstance(page.get("html"), str) and page["html"].strip():
+        extracted = extract_dates_from_html(page["html"])
+        raw_published.extend(extracted["datePublished"])
+        raw_modified.extend(extracted["dateModified"])
+        pairs.extend(extracted["pairs"])
+    if page.get("jsonld") is not None:
+        jobj = page["jsonld"]
+        if isinstance(jobj, str):
+            try:
+                jobj = json.loads(jobj, parse_constant=invalid_constant)
+            except (ValueError, RecursionError):
+                jobj = None
+        if jobj is not None:
+            for rec in _extract_schema_date_records(jobj, inherited=None):
+                for v in rec["datePublished"]:
+                    if v not in raw_published:
+                        raw_published.append(v)
+                for v in rec["dateModified"]:
+                    if v not in raw_modified:
+                        raw_modified.append(v)
+                pairs.append(rec)
+
+    direct_pub = _str_values(page.get("datePublished"))
+    direct_mod = _str_values(page.get("dateModified"))
+    for v in direct_pub:
+        if v not in raw_published:
+            raw_published.append(v)
+    for v in direct_mod:
+        if v not in raw_modified:
+            raw_modified.append(v)
+    if direct_pub or direct_mod:
+        pairs.append({"datePublished": direct_pub, "dateModified": direct_mod})
+    return raw_published, raw_modified, pairs
+
+
 def audit_freshness_integrity(
     *,
     sitemap_xml: str | None = None,
@@ -353,74 +430,21 @@ def audit_freshness_integrity(
     uniform_date: str | None = None
     uniform_share_pct: float | None = None
     uniform_matching = 0
-    if len(calendar_dates) >= 5:
-        top_date, top_count = Counter(calendar_dates).most_common(1)[0]
-        share = top_count / len(calendar_dates)
-        uniform_share_pct = round(share * 100.0, 1)
-        if share >= 0.8:
-            uniform_suspected = True
-            uniform_date = top_date
-            uniform_matching = top_count
-            findings.append(
-                {
-                    "code": "sitemap_uniform_lastmod",
-                    "severity": "medium",
-                    "url": "/sitemap.xml",
-                    "date": top_date,
-                    "share_pct": uniform_share_pct,
-                    "matching_urls": top_count,
-                    "total_lastmod_urls": len(calendar_dates),
-                    "guideline": QRG_FRESHNESS_REF,
-                    "message": (
-                        f"{top_count}/{len(calendar_dates)} ({uniform_share_pct}%) sitemap <lastmod> values "
-                        f"share the exact calendar date {top_date} (possible build-time auto-bump; "
-                        f"{QRG_FRESHNESS_REF} warns against misleading freshness timestamps)."
-                    ),
-                    "fix": "Emit per-page substantive edit dates in <lastmod> rather than global deploy/build timestamps.",
-                }
-            )
+    uniform_suspected, uniform_date, uniform_share_pct, uniform_matching = _uniform_lastmod(
+        calendar_dates,
+        uniform_share_pct,
+        uniform_suspected,
+        uniform_date,
+        uniform_matching,
+        findings,
+    )
 
     pages_checked = 0
     for idx, page in enumerate(pages or ()):
         require(isinstance(page, dict), f"pages[{idx}] must be an object")
         pages_checked += 1
         page_url = str(page.get("url") or "").strip()
-        raw_published: list[str] = []
-        raw_modified: list[str] = []
-        pairs: list[dict[str, list[str]]] = []
-
-        if isinstance(page.get("html"), str) and page["html"].strip():
-            extracted = extract_dates_from_html(page["html"])
-            raw_published.extend(extracted["datePublished"])
-            raw_modified.extend(extracted["dateModified"])
-            pairs.extend(extracted["pairs"])
-        if page.get("jsonld") is not None:
-            jobj = page["jsonld"]
-            if isinstance(jobj, str):
-                try:
-                    jobj = json.loads(jobj, parse_constant=invalid_constant)
-                except (ValueError, RecursionError):
-                    jobj = None
-            if jobj is not None:
-                for rec in _extract_schema_date_records(jobj, inherited=None):
-                    for v in rec["datePublished"]:
-                        if v not in raw_published:
-                            raw_published.append(v)
-                    for v in rec["dateModified"]:
-                        if v not in raw_modified:
-                            raw_modified.append(v)
-                    pairs.append(rec)
-
-        direct_pub = _str_values(page.get("datePublished"))
-        direct_mod = _str_values(page.get("dateModified"))
-        for v in direct_pub:
-            if v not in raw_published:
-                raw_published.append(v)
-        for v in direct_mod:
-            if v not in raw_modified:
-                raw_modified.append(v)
-        if direct_pub or direct_mod:
-            pairs.append({"datePublished": direct_pub, "dateModified": direct_mod})
+        raw_published, raw_modified, pairs = _page_dates(page)
 
         seen_future: set[tuple[str, str]] = set()
         for field_name, vals in (

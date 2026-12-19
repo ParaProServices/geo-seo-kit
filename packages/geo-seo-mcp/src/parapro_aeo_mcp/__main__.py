@@ -3,10 +3,10 @@
 import json
 import sys
 
+from parapro_aeo.bounded.content import reject_constant
 from parapro_aeo.common import DeadlineExceededError
 
 from . import __version__
-from .analysis import reject_constant
 from .tools import TOOLS, call, catalogue
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -69,6 +69,9 @@ class Session:
             return error(-32600, "Invalid Request")
         if not isinstance(params, dict):
             return error(-32602, "Expected object params", rid)
+        return self._dispatch(method, params, rid)
+
+    def _dispatch(self, method, params, rid):
         if method == "ping":
             result = {}
         elif method == "initialize":
@@ -98,21 +101,25 @@ class Session:
                 return error(-32602, "Unknown cursor", rid)
             result = {"tools": catalogue()}
         else:
-            name = params.get("name")
-            arguments = params.get("arguments", {})
-            if not isinstance(name, str) or name not in TOOLS or not isinstance(arguments, dict):
-                return error(-32602, "Invalid tool name or arguments", rid)
-            try:
-                result = tool_result(call(name, arguments))
-            except DeadlineExceededError:
-                result = tool_result(
-                    {"error": "Tool execution exceeded deadline", "error_type": "DeadlineExceededError"},
-                    True,
-                )
-            except (UnicodeError, RecursionError):
-                result = tool_result({"error": "Unsupported text or nesting depth"}, True)
-            except ValueError as exc:
-                result = tool_result({"error": str(exc)[:256]}, True)
+            return self._call_tool(params, rid)
+        return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+    def _call_tool(self, params, rid):
+        name = params.get("name")
+        arguments = params.get("arguments", {})
+        if not isinstance(name, str) or name not in TOOLS or not isinstance(arguments, dict):
+            return error(-32602, "Invalid tool name or arguments", rid)
+        try:
+            result = tool_result(call(name, arguments))
+        except DeadlineExceededError:
+            result = tool_result(
+                {"error": "Tool execution exceeded deadline", "error_type": "DeadlineExceededError"},
+                True,
+            )
+        except (UnicodeError, RecursionError):
+            result = tool_result({"error": "Unsupported text or nesting depth"}, True)
+        except ValueError as exc:
+            result = tool_result({"error": str(exc)[:256]}, True)
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 

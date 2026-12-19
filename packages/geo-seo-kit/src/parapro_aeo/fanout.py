@@ -330,6 +330,164 @@ def _dedupe_preserve(items: list[str], *, casefold: bool = False) -> list[str]:
     return out
 
 
+def _parse_trace_metadata(raw, idx, prompt, answer_chunks, engine, queries, pulled_urls, cited_urls):
+    is_chatgpt = any(
+        k in raw
+        for k in (
+            "search_model_queries",
+            "search_result_groups",
+            "content_references",
+            "opened_urls",
+            "recommendations",
+            "mapping",
+            "metadata",
+        )
+    )
+    # Also inspect messages/mapping for ChatGPT conversation metadata
+    meta_buckets: list[dict[str, Any]] = [raw]
+    if isinstance(raw.get("metadata"), dict):
+        meta_buckets.append(raw["metadata"])
+    if isinstance(raw.get("messages"), list):
+        for msg in raw["messages"]:
+            if not isinstance(msg, dict):
+                continue
+            author = msg.get("author")
+            if author is not None and not isinstance(author, dict):
+                raise ValueError(f"Trace #{idx} messages.author must be a JSON object")
+            role = str(msg.get("role") or (author or {}).get("role") or "").lower()
+            if role == "user" and not prompt:
+                pt = " ".join(_extract_text_parts(msg.get("content")))
+                if pt:
+                    prompt = _clean_space(pt)
+            elif role == "assistant":
+                answer_chunks.extend(_extract_text_parts(msg.get("content")))
+            if isinstance(msg.get("metadata"), dict):
+                meta_buckets.append(msg["metadata"])
+                if any(
+                    k in msg["metadata"]
+                    for k in ("search_model_queries", "search_result_groups", "content_references")
+                ):
+                    is_chatgpt = True
+    if isinstance(raw.get("mapping"), dict):
+        is_chatgpt = True
+        for node in raw["mapping"].values():
+            if not isinstance(node, dict) or not isinstance(node.get("message"), dict):
+                continue
+            msg = node["message"]
+            author = msg.get("author")
+            if author is not None and not isinstance(author, dict):
+                raise ValueError(f"Trace #{idx} mapping.message.author must be a JSON object")
+            role = str((author or {}).get("role") or "").lower()
+            if role == "user" and not prompt:
+                pt = " ".join(_extract_text_parts(msg.get("content")))
+                if pt:
+                    prompt = _clean_space(pt)
+            elif role == "assistant":
+                answer_chunks.extend(_extract_text_parts(msg.get("content")))
+            if isinstance(msg.get("metadata"), dict):
+                meta_buckets.append(msg["metadata"])
+
+    fmt = "chatgpt_sse" if is_chatgpt else "normalized"
+    if not engine:
+        engine = "chatgpt" if is_chatgpt else "unknown"
+
+    for bucket in meta_buckets:
+        for qkey in ("search_model_queries", "queries", "fanout_queries", "fan_out_queries"):
+            if qkey in bucket and bucket[qkey] is not None:
+                queries.extend(_extract_query_list(bucket[qkey], qkey))
+        for pkey in ("search_result_groups", "pulled_urls", "opened_urls", "search_results", "results"):
+            if pkey in bucket and bucket[pkey] is not None:
+                pulled_urls.extend(_extract_url_list(bucket[pkey]))
+        for ckey in ("content_references", "cited_urls", "citations"):
+            if ckey in bucket and bucket[ckey] is not None:
+                cited_urls.extend(_extract_url_list(bucket[ckey]))
+
+    for akey in ("answer_text", "answer", "response_text", "response", "recommendations"):
+        if akey in raw and raw[akey] is not None:
+            answer_chunks.extend(_extract_text_parts(raw[akey]))
+    return fmt, engine, prompt
+
+
+def _parse_grounding(raw, answer_chunks, queries, pulled_urls, cited_urls):
+    candidates: list[dict[str, Any]] = []
+    if isinstance(raw.get("candidates"), list):
+        candidates.extend(c for c in raw["candidates"] if isinstance(c, dict))
+    if "groundingMetadata" in raw or "grounding_metadata" in raw:
+        candidates.append(raw)
+    for cand in candidates:
+        content = cand.get("content")
+        if isinstance(content, dict) and isinstance(content.get("parts"), list):
+            answer_chunks.extend(_extract_text_parts(content["parts"]))
+        gm = cand.get("groundingMetadata") or cand.get("grounding_metadata")
+        if not isinstance(gm, dict):
+            continue
+        queries.extend(_extract_query_list(gm.get("webSearchQueries"), "groundingMetadata.webSearchQueries"))
+        queries.extend(_extract_query_list(gm.get("web_search_queries"), "grounding_metadata.web_search_queries"))
+        chunks = gm.get("groundingChunks") or gm.get("grounding_chunks") or []
+        chunk_urls: list[str] = []
+        if isinstance(chunks, list):
+            for ch in chunks:
+                uri = ""
+                if isinstance(ch, dict):
+                    web = ch.get("web") if isinstance(ch.get("web"), dict) else {}
+                    uri = _normalize_url(web.get("uri") or web.get("url") or ch.get("uri") or ch.get("url"))
+                chunk_urls.append(uri)
+                if uri:
+                    pulled_urls.append(uri)
+        supports = gm.get("groundingSupports") or gm.get("grounding_supports") or []
+        if isinstance(supports, list):
+            for sup in supports:
+                if not isinstance(sup, dict):
+                    continue
+                indices = sup.get("groundingChunkIndices")
+                if indices is None:
+                    indices = sup.get("grounding_chunk_indices")
+                if isinstance(indices, list):
+                    for ci in indices:
+                        if (
+                            isinstance(ci, int)
+                            and not isinstance(ci, bool)
+                            and 0 <= ci < len(chunk_urls)
+                            and chunk_urls[ci]
+                        ):
+                            cited_urls.append(chunk_urls[ci])
+
+
+
+def _parse_responses_output(raw, queries, pulled_urls, idx, answer_chunks, cited_urls):
+    for item in raw["output"]:
+        if not isinstance(item, dict):
+            continue
+        itype = str(item.get("type") or "")
+        if itype == "web_search_call":
+            action = item.get("action") if isinstance(item.get("action"), dict) else {}
+            queries.extend(_extract_query_list(action.get("query"), "web_search_call.action.query"))
+            queries.extend(_extract_query_list(action.get("queries"), "web_search_call.action.queries"))
+            queries.extend(_extract_query_list(item.get("query"), "web_search_call.query"))
+            queries.extend(_extract_query_list(item.get("queries"), "web_search_call.queries"))
+            if "sources" in action:
+                pulled_urls.extend(_extract_url_list(action["sources"]))
+            if action.get("url"):
+                pulled_urls.extend(_extract_url_list(action["url"]))
+        elif itype == "message":
+            blocks = item.get("content")
+            if blocks is not None and not isinstance(blocks, list):
+                raise ValueError(f"Trace #{idx} output.message.content must be a list")
+            for block in blocks or []:
+                if not isinstance(block, dict):
+                    continue
+                btype = str(block.get("type") or "")
+                if btype in ("output_text", "text"):
+                    if isinstance(block.get("text"), str) and block["text"].strip():
+                        answer_chunks.append(block["text"].strip())
+                    annotations = block.get("annotations")
+                    if annotations is not None and not isinstance(annotations, list):
+                        raise ValueError(f"Trace #{idx} output.message.content.annotations must be a list")
+                    for ann in annotations or []:
+                        if isinstance(ann, dict) and ann.get("type") == "url_citation":
+                            cited_urls.extend(_extract_url_list(ann))
+
+
 def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     require(isinstance(raw, dict), f"Trace #{idx} must be a JSON object")
     require(
@@ -357,80 +515,14 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         fmt = "openai_responses"
         if not engine:
             engine = "openai_responses"
-        for item in raw["output"]:
-            if not isinstance(item, dict):
-                continue
-            itype = str(item.get("type") or "")
-            if itype == "web_search_call":
-                action = item.get("action") if isinstance(item.get("action"), dict) else {}
-                queries.extend(_extract_query_list(action.get("query"), "web_search_call.action.query"))
-                queries.extend(_extract_query_list(action.get("queries"), "web_search_call.action.queries"))
-                queries.extend(_extract_query_list(item.get("query"), "web_search_call.query"))
-                queries.extend(_extract_query_list(item.get("queries"), "web_search_call.queries"))
-                if "sources" in action:
-                    pulled_urls.extend(_extract_url_list(action["sources"]))
-                if action.get("url"):
-                    pulled_urls.extend(_extract_url_list(action["url"]))
-            elif itype == "message":
-                for block in item.get("content") or []:
-                    if not isinstance(block, dict):
-                        continue
-                    btype = str(block.get("type") or "")
-                    if btype in ("output_text", "text"):
-                        if isinstance(block.get("text"), str) and block["text"].strip():
-                            answer_chunks.append(block["text"].strip())
-                        for ann in block.get("annotations") or []:
-                            if isinstance(ann, dict) and ann.get("type") == "url_citation":
-                                cited_urls.extend(_extract_url_list(ann))
+        _parse_responses_output(raw, queries, pulled_urls, idx, answer_chunks, cited_urls)
 
     # 2. Gemini Grounding trace
     elif isinstance(raw.get("candidates"), list) or "groundingMetadata" in raw or "grounding_metadata" in raw:
         fmt = "gemini_grounding"
         if not engine:
             engine = "gemini"
-        candidates: list[dict[str, Any]] = []
-        if isinstance(raw.get("candidates"), list):
-            candidates.extend(c for c in raw["candidates"] if isinstance(c, dict))
-        if "groundingMetadata" in raw or "grounding_metadata" in raw:
-            candidates.append(raw)
-        for cand in candidates:
-            content = cand.get("content")
-            if isinstance(content, dict) and isinstance(content.get("parts"), list):
-                answer_chunks.extend(_extract_text_parts(content["parts"]))
-            gm = cand.get("groundingMetadata") or cand.get("grounding_metadata")
-            if not isinstance(gm, dict):
-                continue
-            queries.extend(_extract_query_list(gm.get("webSearchQueries"), "groundingMetadata.webSearchQueries"))
-            queries.extend(_extract_query_list(gm.get("web_search_queries"), "grounding_metadata.web_search_queries"))
-            chunks = gm.get("groundingChunks") or gm.get("grounding_chunks") or []
-            chunk_urls: list[str] = []
-            if isinstance(chunks, list):
-                for ch in chunks:
-                    uri = ""
-                    if isinstance(ch, dict):
-                        web = ch.get("web") if isinstance(ch.get("web"), dict) else {}
-                        uri = _normalize_url(web.get("uri") or web.get("url") or ch.get("uri") or ch.get("url"))
-                    chunk_urls.append(uri)
-                    if uri:
-                        pulled_urls.append(uri)
-            supports = gm.get("groundingSupports") or gm.get("grounding_supports") or []
-            if isinstance(supports, list):
-                for sup in supports:
-                    if not isinstance(sup, dict):
-                        continue
-                    indices = sup.get("groundingChunkIndices")
-                    if indices is None:
-                        indices = sup.get("grounding_chunk_indices")
-                    if isinstance(indices, list):
-                        for ci in indices:
-                            if (
-                                isinstance(ci, int)
-                                and not isinstance(ci, bool)
-                                and 0 <= ci < len(chunk_urls)
-                                and chunk_urls[ci]
-                            ):
-                                cited_urls.append(chunk_urls[ci])
-
+        _parse_grounding(raw, answer_chunks, queries, pulled_urls, cited_urls)
     # 3. Claude Web Search trace
     elif isinstance(raw.get("content"), list) and any(
         isinstance(b, dict)
@@ -461,74 +553,16 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
 
     # 4. ChatGPT SSE / Frontshelf / Quentin Yacoub / Lorenzo Schiff JSON OR 5. Normalized schema
     else:
-        is_chatgpt = any(
-            k in raw
-            for k in (
-                "search_model_queries",
-                "search_result_groups",
-                "content_references",
-                "opened_urls",
-                "recommendations",
-                "mapping",
-                "metadata",
-            )
+        fmt, engine, prompt = _parse_trace_metadata(
+            raw=raw,
+            idx=idx,
+            prompt=prompt,
+            answer_chunks=answer_chunks,
+            engine=engine,
+            queries=queries,
+            pulled_urls=pulled_urls,
+            cited_urls=cited_urls,
         )
-        # Also inspect messages/mapping for ChatGPT conversation metadata
-        meta_buckets: list[dict[str, Any]] = [raw]
-        if isinstance(raw.get("metadata"), dict):
-            meta_buckets.append(raw["metadata"])
-        if isinstance(raw.get("messages"), list):
-            for msg in raw["messages"]:
-                if not isinstance(msg, dict):
-                    continue
-                role = str(msg.get("role") or (msg.get("author") or {}).get("role") or "").lower()
-                if role == "user" and not prompt:
-                    pt = " ".join(_extract_text_parts(msg.get("content")))
-                    if pt:
-                        prompt = _clean_space(pt)
-                elif role == "assistant":
-                    answer_chunks.extend(_extract_text_parts(msg.get("content")))
-                if isinstance(msg.get("metadata"), dict):
-                    meta_buckets.append(msg["metadata"])
-                    if any(
-                        k in msg["metadata"]
-                        for k in ("search_model_queries", "search_result_groups", "content_references")
-                    ):
-                        is_chatgpt = True
-        if isinstance(raw.get("mapping"), dict):
-            is_chatgpt = True
-            for node in raw["mapping"].values():
-                if not isinstance(node, dict) or not isinstance(node.get("message"), dict):
-                    continue
-                msg = node["message"]
-                role = str((msg.get("author") or {}).get("role") or "").lower()
-                if role == "user" and not prompt:
-                    pt = " ".join(_extract_text_parts(msg.get("content")))
-                    if pt:
-                        prompt = _clean_space(pt)
-                elif role == "assistant":
-                    answer_chunks.extend(_extract_text_parts(msg.get("content")))
-                if isinstance(msg.get("metadata"), dict):
-                    meta_buckets.append(msg["metadata"])
-
-        fmt = "chatgpt_sse" if is_chatgpt else "normalized"
-        if not engine:
-            engine = "chatgpt" if is_chatgpt else "unknown"
-
-        for bucket in meta_buckets:
-            for qkey in ("search_model_queries", "queries", "fanout_queries", "fan_out_queries"):
-                if qkey in bucket and bucket[qkey] is not None:
-                    queries.extend(_extract_query_list(bucket[qkey], qkey))
-            for pkey in ("search_result_groups", "pulled_urls", "opened_urls", "search_results", "results"):
-                if pkey in bucket and bucket[pkey] is not None:
-                    pulled_urls.extend(_extract_url_list(bucket[pkey]))
-            for ckey in ("content_references", "cited_urls", "citations"):
-                if ckey in bucket and bucket[ckey] is not None:
-                    cited_urls.extend(_extract_url_list(bucket[ckey]))
-
-        for akey in ("answer_text", "answer", "response_text", "response", "recommendations"):
-            if akey in raw and raw[akey] is not None:
-                answer_chunks.extend(_extract_text_parts(raw[akey]))
 
     return {
         "index": idx,
@@ -738,12 +772,41 @@ def _classify_bucket(
     return "NOT_IN_FANOUT"
 
 
+def _aggregate_trace_domains(
+    parsed_traces,
+    formats_detected,
+    engines_seen,
+    all_pulled_urls,
+    domain_pulled_urls,
+    domain_pulled_hits,
+    all_cited_urls,
+    domain_cited_urls,
+    domain_cited_hits,
+):
+    for tr in parsed_traces:
+        formats_detected[tr["format"]] += 1
+        engines_seen.add(tr["engine"])
+        for u in tr["pulled_urls"]:
+            all_pulled_urls.append(u)
+            h = _url_host(u)
+            if h:
+                domain_pulled_urls[h].add(u)
+                domain_pulled_hits[h] += 1
+        for u in tr["cited_urls"]:
+            all_cited_urls.append(u)
+            h = _url_host(u)
+            if h:
+                domain_cited_urls[h].add(u)
+                domain_cited_hits[h] += 1
+
+
 def analyze_fanout(
     traces: dict[str, Any] | list[dict[str, Any]],
     *,
     brand: str = "",
     domain: str = "",
     aliases: list[str] | None = None,
+    compact: bool = False,
 ) -> Report:
     """Analyze exported AI search query fan-out traces offline and classify Rob Hallam funnel buckets."""
     raw_list: list[Any]
@@ -780,21 +843,17 @@ def analyze_fanout(
     formats_detected: Counter[str] = Counter()
     engines_seen: set[str] = set()
 
-    for tr in parsed_traces:
-        formats_detected[tr["format"]] += 1
-        engines_seen.add(tr["engine"])
-        for u in tr["pulled_urls"]:
-            all_pulled_urls.append(u)
-            h = _url_host(u)
-            if h:
-                domain_pulled_urls[h].add(u)
-                domain_pulled_hits[h] += 1
-        for u in tr["cited_urls"]:
-            all_cited_urls.append(u)
-            h = _url_host(u)
-            if h:
-                domain_cited_urls[h].add(u)
-                domain_cited_hits[h] += 1
+    _aggregate_trace_domains(
+        parsed_traces=parsed_traces,
+        formats_detected=formats_detected,
+        engines_seen=engines_seen,
+        all_pulled_urls=all_pulled_urls,
+        domain_pulled_urls=domain_pulled_urls,
+        domain_pulled_hits=domain_pulled_hits,
+        all_cited_urls=all_cited_urls,
+        domain_cited_urls=domain_cited_urls,
+        domain_cited_hits=domain_cited_hits,
+    )
 
     # Non-brand domain stems observed in pulled/cited URLs to catch implicit competitor names in queries
     observed_non_brand_stems: dict[str, str] = {}
@@ -1060,7 +1119,7 @@ def analyze_fanout(
             "total_pulled_domains": len(pulled_domains_report),
             "total_cited_urls": len(unique_cited_set),
             "total_cited_domains": len(cited_domains_report),
-            "unmatched_cited_urls": len(unmatched_cited_set),
+            **({} if compact else {"unmatched_cited_urls": len(unmatched_cited_set)}),
             "pulled_to_cited_rate_pct": overall_rate,
             "brand_bucket": overall_bucket,
             "brand_fanout_queries": len(brand_queries_seen),
@@ -1089,7 +1148,7 @@ def analyze_fanout(
         "funnel": {
             "pulled_urls": sorted(unique_pulled_set),
             "cited_urls": sorted(unique_cited_set),
-            "unmatched_cited_urls": sorted(unmatched_cited_set),
+            **({} if compact else {"unmatched_cited_urls": sorted(unmatched_cited_set)}),
             "pulled_domains": pulled_domains_report,
             "cited_domains": cited_domains_report,
             "pulled_to_cited_rate_pct": overall_rate,

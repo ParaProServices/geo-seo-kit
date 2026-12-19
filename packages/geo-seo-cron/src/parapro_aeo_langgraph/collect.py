@@ -84,12 +84,6 @@ def _first_str(*values: Any) -> str:
     return ""
 
 
-def _page_from_lint(data: Any) -> list[dict[str, Any]]:
-    """Convert an aeo-kit lint JSON report or page list into runner page records."""
-    pages, _ = _parse_lint_pages(data)
-    return pages
-
-
 def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
     """Convert an aeo-kit lint JSON report or page list into runner page records and URLs missing a claims mapping."""
     if isinstance(data, dict) and isinstance(data.get("pages"), list):

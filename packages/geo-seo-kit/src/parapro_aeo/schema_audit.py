@@ -283,213 +283,22 @@ def _find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
     return cycles
 
 
-def audit_schema(
-    *,
-    html: str | None = None,
-    jsonld_blocks: list[Any] | None = None,
-    raw_jsonld_texts: list[str] | None = None,
-    url: str = "",
-    x_robots_tags: list[str] | None = None,
-    noindex_urls: list[str] | None = None,
-    mode: str = "offline",
-) -> Report:
-    """Audit Schema.org JSON-LD syntax, types, required/recommended fields, @id graph integrity, and noindex leakage."""
-    require(
-        html is not None or jsonld_blocks is not None or raw_jsonld_texts is not None,
-        "Provide HTML or JSON-LD content to audit",
-    )
-    target_url = url or "offline://page"
-    findings: list[dict[str, Any]] = []
-
-    def add_finding(code: str, severity: str, message: str, fix: str) -> None:
-        findings.append(
-            {
-                "code": code,
-                "severity": severity,
-                "url": target_url,
-                "message": message,
-                "fix": fix,
-            }
-        )
-
-    # 1. Extract raw JSON-LD blocks & parse
-    parsed_docs: list[tuple[int, Any]] = []
-    syntax_errors = 0
-    raw_texts: list[str] = []
-    if html is not None:
-        raw_texts.extend(_extract_jsonld_scripts(html))
-    if raw_jsonld_texts is not None:
-        raw_texts.extend(raw_jsonld_texts)
-
-    for idx, raw in enumerate(raw_texts):
-        raw = raw.strip().lstrip("\ufeff")
-        if not raw:
-            syntax_errors += 1
-            add_finding(
-                "schema_jsonld_syntax_error",
-                "high",
-                f"JSON-LD block #{idx + 1} is empty.",
-                "Remove empty <script type=\"application/ld+json\"> blocks or populate valid Schema.org JSON-LD.",
-            )
-            continue
-        try:
-            doc_obj = decode_json(raw, f"jsonld[{idx + 1}]")
-            parsed_docs.append((idx + 1, doc_obj))
-        except (ValueError, RecursionError) as exc:
-            syntax_errors += 1
-            add_finding(
-                "schema_jsonld_syntax_error",
-                "high",
-                f"JSON-LD block #{idx + 1} failed JSON parsing: {exc}",
-                "Fix invalid JSON syntax, duplicate keys, or trailing commas in the JSON-LD script block.",
-            )
-
-    if jsonld_blocks is not None:
-        offset = len(raw_texts)
-        for idx, obj in enumerate(jsonld_blocks):
-            parsed_docs.append((offset + idx + 1, obj))
-
-    total_blocks = len(raw_texts) + (len(jsonld_blocks) if jsonld_blocks is not None else 0)
-
-    # 2. Detect page noindex status
-    page_is_noindex, page_noindex_sources = _extract_noindex_signals(html, x_robots_tags or [])
-    page_norm = _try_norm_url_pair(url) if url else None
-    if url and page_norm is None:
-        add_finding(
-            "schema_invalid_canonical_url",
-            "medium",
-            f"Malformed canonical URL `{url}`.",
-            "Provide a valid absolute HTTP(S) canonical URL.",
-        )
-    valid_base = url if page_norm is not None else ""
-
-    noindex_index: dict[str, str] = {}
-    noindex_urls_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
-    for nu in noindex_urls_clean:
-        normed_nu = _try_norm_url_pair(nu, base_url=valid_base)
-        if normed_nu is None:
-            add_finding(
-                "schema_invalid_url",
-                "medium",
-                f"Malformed noindex URL `{nu}`.",
-                "Provide valid absolute HTTP(S) URLs in noindex_urls.",
-            )
-            continue
-        wf, nf = normed_nu
-        if wf:
-            noindex_index[wf] = nu
-        if nf:
-            noindex_index[nf] = nu
-    if page_norm is not None:
-        u_wf, u_nf = page_norm
-        if u_wf in noindex_index or u_nf in noindex_index:
-            page_is_noindex = True
-            page_noindex_sources.append("noindex_urls_list")
-
-    if total_blocks == 0 and not page_is_noindex:
-        add_finding(
-            "schema_missing_jsonld",
-            "medium",
-            "No JSON-LD structured data blocks found on indexable page.",
-            "Add Schema.org JSON-LD (e.g., Organization, WebSite, WebPage, Article, FAQPage) matching visible SSR content.",
-        )
-
-    def _id_key(value: str) -> str:
-        raw = value.strip()
-        if not raw:
-            return ""
-        # Resolve local fragments and relative paths against the document URL when available.
-        try:
-            sp_raw = urlsplit(raw)
-        except ValueError:
-            return raw
-        key = urljoin(valid_base, raw) if valid_base and not sp_raw.scheme else raw
-        # Canonicalize scheme, host, normalized non-default port, and empty root path
-        # so `#org`, `https://site#org`, and `https://site/#org` map to one canonical key.
-        try:
-            parts = urlsplit(key)
-        except ValueError:
-            return key
-        if parts.scheme.lower() in ("http", "https") and parts.hostname:
-            host_port = _format_host_port(parts)
-            path = parts.path or "/"
-            frag = f"#{parts.fragment}" if parts.fragment else ""
-            query = f"?{parts.query}" if parts.query else ""
-            return f"{parts.scheme.lower()}://{host_port}{path}{query}{frag}"
-        return key
-
-    # 3. Walk JSON-LD graph: collect nodes, @id definitions, @id references, edges, and noindex leaks
-    nodes_report: list[dict[str, Any]] = []
-    defined_ids_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    raw_defined_ids: set[str] = set()
-    referenced_ids: set[str] = set()
-    ref_sources: dict[str, list[str]] = defaultdict(list)
-    edges: dict[str, set[str]] = defaultdict(set)
-    leaked_refs: list[dict[str, Any]] = []
-    seen_leaks: set[tuple[str, str, str]] = set()
-    seen_bad_urls: set[tuple[str, str]] = set()
-    unique_types: set[str] = set()
-    pending_faq_refs: list[tuple[str, str]] = []
-    pending_dataset_creator_refs: list[tuple[int, str, str]] = []
-
-    def _validate_dataset_creator_node(creator: dict[str, Any], c_idx: int, ref_label: str | None = None) -> None:
-        raw_c_types = _as_list(creator.get("@type"))
-        c_types = _types(creator)
-        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
-        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
-            found_desc = (
-                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
-                if c_types and len(c_types) == len(raw_c_types)
-                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
-            )
-            via_ref = f" (via `@id`: `{ref_label}`)" if ref_label else ""
-            add_finding(
-                "schema_dataset_creator_type",
-                "medium",
-                f"Dataset `creator` entry #{c_idx}{via_ref} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
-                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
-            )
-
-    def _check_leakage(node: dict[str, Any], node_id: str, node_types: list[str]) -> None:
-        for field_name in _LEAKAGE_FIELDS:
-            if field_name not in node:
-                continue
-            for val in _extract_urls_from_value(node[field_name]):
-                normed = _try_norm_url_pair(val, base_url=valid_base)
-                if normed is None:
-                    if (field_name, val) not in seen_bad_urls:
-                        seen_bad_urls.add((field_name, val))
-                        add_finding(
-                            "schema_invalid_url",
-                            "medium",
-                            f"JSON-LD `{field_name}` contains malformed URL `{val}`.",
-                            "Fix malformed URL syntax in JSON-LD.",
-                        )
-                    continue
-                if not noindex_index:
-                    continue
-                wf, nf = normed
-                matched = noindex_index.get(wf) or noindex_index.get(nf)
-                if matched:
-                    sig = (field_name, val, matched)
-                    if sig not in seen_leaks:
-                        seen_leaks.add(sig)
-                        leaked_refs.append(
-                            {
-                                "field": field_name,
-                                "value": val,
-                                "matched_noindex_url": matched,
-                                "node_id": node_id or None,
-                                "node_types": node_types,
-                            }
-                        )
-                        add_finding(
-                            "schema_references_noindex_url",
-                            "high",
-                            f"JSON-LD `{field_name}` references noindex URL `{val}` (matches `{matched}`).",
-                            "Remove noindex URLs from structured data (`url`, `@id`, `sameAs`, `mainEntityOfPage`) or make the target page indexable.",
-                        )
-
+def _walk_schema_documents(
+    add_finding,
+    _id_key,
+    referenced_ids,
+    edges,
+    ref_sources,
+    _check_leakage,
+    defined_ids_by_key,
+    raw_defined_ids,
+    unique_types,
+    pending_faq_refs,
+    pending_dataset_creator_refs,
+    _validate_dataset_creator_node,
+    nodes_report,
+    parsed_docs,
+):
     def _audit_node(
         node: dict[str, Any],
         block_num: int,
@@ -556,118 +365,18 @@ def audit_schema(
                     "Declare a valid Schema.org `@type` on every structured-data entity definition.",
                 )
         else:
-            missing_req: list[str] = []
-            missing_rec: list[str] = []
-            unknown_types: list[str] = []
-            for t in types:
-                unique_types.add(t)
-                if t not in SCHEMA_TYPES:
-                    unknown_types.append(t)
-                    add_finding(
-                        "schema_unknown_type",
-                        "medium",
-                        f"Unknown Schema.org `@type`: `{t}` in block #{block_num}.",
-                        "Use a standard Schema.org class name (case-sensitive).",
-                    )
-                if t in TYPE_FIELD_RULES:
-                    req_fields, rec_fields = TYPE_FIELD_RULES[t]
-                    for rf in req_fields:
-                        present = _is_nonempty(node.get(rf))
-                        if (
-                            not present
-                            and t == "Offer"
-                            and rf in ("price", "priceCurrency")
-                        ):
-                            present = _offer_price_spec_has_field(node, rf)
-                        if not present:
-                            missing_req.append(rf)
-                            add_finding(
-                                "schema_missing_required_field",
-                                "high",
-                                f"`{t}` node"
-                                + (f" (`@id`: {node_id})" if node_id else "")
-                                + f" is missing required field `{rf}`.",
-                                f"Add a non-empty `{rf}` property to the `{t}` JSON-LD node.",
-                            )
-                    for recf in rec_fields:
-                        if not _is_nonempty(node.get(recf)):
-                            missing_rec.append(recf)
-                            add_finding(
-                                "schema_missing_recommended_field",
-                                "low",
-                                f"`{t}` node"
-                                + (f" (`@id`: {node_id})" if node_id else "")
-                                + f" is missing recommended field `{recf}`.",
-                                f"Consider adding `{recf}` to strengthen entity richness for `{t}`.",
-                            )
-
-            # Vocabulary property domain check
-            valid_known = [t for t in types if t in SCHEMA_TYPES]
-            if valid_known:
-                for prop, allowed_types in DOMAINS.items():
-                    if prop in node and not any(t in allowed_types for t in valid_known):
-                        add_finding(
-                            "schema_property_domain",
-                            "medium",
-                            f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
-                            f"Move `{prop}` onto an appropriate entity type or remove it.",
-                        )
-
-            # Specialized nested validation: FAQPage, BreadcrumbList & Dataset
-            if "FAQPage" in types and _is_nonempty(node.get("mainEntity")):
-                questions = _as_list(node.get("mainEntity"))
-                for q in questions:
-                    if isinstance(q, dict) and _is_id_only_ref(q):
-                        raw_ref = q["@id"].strip()
-                        pending_faq_refs.append((_id_key(raw_ref), raw_ref))
-                        continue
-                    if isinstance(q, dict) and "Question" in _types(q):
-                        continue
-                    add_finding(
-                        "schema_faq_invalid_item",
-                        "high",
-                        "FAQPage `mainEntity` entry must have `@type: Question`.",
-                        "Wrap each FAQ item as `@type: Question` with `name` and `acceptedAnswer`.",
-                    )
-            if "BreadcrumbList" in types and _is_nonempty(node.get("itemListElement")):
-                items = _as_list(node.get("itemListElement"))
-                for pos_idx, item in enumerate(items, 1):
-                    if isinstance(item, dict) and (
-                        _is_id_only_ref(item) or (_is_nonempty(item.get("position")) and _is_nonempty(item.get("name")))
-                    ):
-                        continue
-                    add_finding(
-                        "schema_breadcrumb_invalid_item",
-                        "medium",
-                        f"BreadcrumbList item #{pos_idx} is missing `position` or `name`.",
-                        "Ensure each `ListItem` in `BreadcrumbList.itemListElement` has `position`, `name`, and `item` URL.",
-                    )
-            if "Dataset" in types and _is_nonempty(node.get("creator")):
-                creators = _as_list(node.get("creator"))
-                for c_idx, creator in enumerate(creators, 1):
-                    if isinstance(creator, dict):
-                        if _is_id_only_ref(creator):
-                            raw_ref = creator["@id"].strip()
-                            pending_dataset_creator_refs.append((c_idx, _id_key(raw_ref), raw_ref))
-                            continue
-                        _validate_dataset_creator_node(creator, c_idx)
-                    else:
-                        add_finding(
-                            "schema_dataset_creator_type",
-                            "medium",
-                            f"Dataset `creator` entry #{c_idx} is a `{type(creator).__name__}` instead of a typed JSON-LD object. Google Search Console's Dataset validator only accepts `Organization` or `Person` objects for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects plain strings or subtypes like `GovernmentOrganization` (alert WNC-10030322).",
-                            'Change `Dataset.creator.@type` to `"Organization"` or `"Person"` (wrap plain strings in `{"@type": "Organization", "name": "..."}`).',
-                        )
-
-            nodes_report.append(
-                {
-                    "block": block_num,
-                    "id": node_id or None,
-                    "types": types,
-                    "unknown_types": unknown_types,
-                    "missing_required": sorted(set(missing_req)),
-                    "missing_recommended": sorted(set(missing_rec)),
-                }
+            _audit_typed_node(
+                types=types,
+                unique_types=unique_types,
+                add_finding=add_finding,
+                block_num=block_num,
+                node=node,
+                node_id=node_id,
+                pending_faq_refs=pending_faq_refs,
+                _id_key=_id_key,
+                pending_dataset_creator_refs=pending_dataset_creator_refs,
+                _validate_dataset_creator_node=_validate_dataset_creator_node,
+                nodes_report=nodes_report,
             )
 
         _check_leakage(node, node_id, types)
@@ -747,6 +456,386 @@ def audit_schema(
                         )
             else:
                 _audit_node(root, block_num, parent_key=None, parent_raw_id=None, is_top_level=True, depth=0)
+
+
+def _audit_typed_node(
+    types,
+    unique_types,
+    add_finding,
+    block_num,
+    node,
+    node_id,
+    pending_faq_refs,
+    _id_key,
+    pending_dataset_creator_refs,
+    _validate_dataset_creator_node,
+    nodes_report,
+):
+    missing_req: list[str] = []
+    missing_rec: list[str] = []
+    unknown_types: list[str] = []
+    for t in types:
+        unique_types.add(t)
+        if t not in SCHEMA_TYPES:
+            unknown_types.append(t)
+            add_finding(
+                "schema_unknown_type",
+                "medium",
+                f"Unknown Schema.org `@type`: `{t}` in block #{block_num}.",
+                "Use a standard Schema.org class name (case-sensitive).",
+            )
+        if t in TYPE_FIELD_RULES:
+            req_fields, rec_fields = TYPE_FIELD_RULES[t]
+            for rf in req_fields:
+                present = _is_nonempty(node.get(rf))
+                if (
+                    not present
+                    and t == "Offer"
+                    and rf in ("price", "priceCurrency")
+                ):
+                    present = _offer_price_spec_has_field(node, rf)
+                if not present:
+                    missing_req.append(rf)
+                    add_finding(
+                        "schema_missing_required_field",
+                        "high",
+                        f"`{t}` node"
+                        + (f" (`@id`: {node_id})" if node_id else "")
+                        + f" is missing required field `{rf}`.",
+                        f"Add a non-empty `{rf}` property to the `{t}` JSON-LD node.",
+                    )
+            for recf in rec_fields:
+                if not _is_nonempty(node.get(recf)):
+                    missing_rec.append(recf)
+                    add_finding(
+                        "schema_missing_recommended_field",
+                        "low",
+                        f"`{t}` node"
+                        + (f" (`@id`: {node_id})" if node_id else "")
+                        + f" is missing recommended field `{recf}`.",
+                        f"Consider adding `{recf}` to strengthen entity richness for `{t}`.",
+                    )
+
+    # Vocabulary property domain check
+    valid_known = [t for t in types if t in SCHEMA_TYPES]
+    if valid_known:
+        for prop, allowed_types in DOMAINS.items():
+            if prop in node and not any(t in allowed_types for t in valid_known):
+                add_finding(
+                    "schema_property_domain",
+                    "medium",
+                    f"Property `{prop}` is outside Schema.org domain for `@type` {valid_known}.",
+                    f"Move `{prop}` onto an appropriate entity type or remove it.",
+                )
+
+    # Specialized nested validation: FAQPage, BreadcrumbList & Dataset
+    if "FAQPage" in types and _is_nonempty(node.get("mainEntity")):
+        questions = _as_list(node.get("mainEntity"))
+        for q in questions:
+            if isinstance(q, dict) and _is_id_only_ref(q):
+                raw_ref = q["@id"].strip()
+                pending_faq_refs.append((_id_key(raw_ref), raw_ref))
+                continue
+            if isinstance(q, dict) and "Question" in _types(q):
+                continue
+            add_finding(
+                "schema_faq_invalid_item",
+                "high",
+                "FAQPage `mainEntity` entry must have `@type: Question`.",
+                "Wrap each FAQ item as `@type: Question` with `name` and `acceptedAnswer`.",
+            )
+    if "BreadcrumbList" in types and _is_nonempty(node.get("itemListElement")):
+        items = _as_list(node.get("itemListElement"))
+        for pos_idx, item in enumerate(items, 1):
+            if isinstance(item, dict) and (
+                _is_id_only_ref(item) or (_is_nonempty(item.get("position")) and _is_nonempty(item.get("name")))
+            ):
+                continue
+            add_finding(
+                "schema_breadcrumb_invalid_item",
+                "medium",
+                f"BreadcrumbList item #{pos_idx} is missing `position` or `name`.",
+                "Ensure each `ListItem` in `BreadcrumbList.itemListElement` has `position`, `name`, and `item` URL.",
+            )
+    if "Dataset" in types and _is_nonempty(node.get("creator")):
+        creators = _as_list(node.get("creator"))
+        for c_idx, creator in enumerate(creators, 1):
+            if isinstance(creator, dict):
+                if _is_id_only_ref(creator):
+                    raw_ref = creator["@id"].strip()
+                    pending_dataset_creator_refs.append((c_idx, _id_key(raw_ref), raw_ref))
+                    continue
+                _validate_dataset_creator_node(creator, c_idx)
+            else:
+                add_finding(
+                    "schema_dataset_creator_type",
+                    "medium",
+                    f"Dataset `creator` entry #{c_idx} is a `{type(creator).__name__}` instead of a typed JSON-LD object. Google Search Console's Dataset validator only accepts `Organization` or `Person` objects for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects plain strings or subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                    'Change `Dataset.creator.@type` to `"Organization"` or `"Person"` (wrap plain strings in `{"@type": "Organization", "name": "..."}`).',
+                )
+
+    nodes_report.append(
+        {
+            "block": block_num,
+            "id": node_id or None,
+            "types": types,
+            "unknown_types": unknown_types,
+            "missing_required": sorted(set(missing_req)),
+            "missing_recommended": sorted(set(missing_rec)),
+        }
+    )
+
+
+def _leakage_checker(valid_base, seen_bad_urls, add_finding, noindex_index, seen_leaks, leaked_refs):
+    def _check_leakage(node: dict[str, Any], node_id: str, node_types: list[str]) -> None:
+        for field_name in _LEAKAGE_FIELDS:
+            if field_name not in node:
+                continue
+            for val in _extract_urls_from_value(node[field_name]):
+                normed = _try_norm_url_pair(val, base_url=valid_base)
+                if normed is None:
+                    if (field_name, val) not in seen_bad_urls:
+                        seen_bad_urls.add((field_name, val))
+                        add_finding(
+                            "schema_invalid_url",
+                            "medium",
+                            f"JSON-LD `{field_name}` contains malformed URL `{val}`.",
+                            "Fix malformed URL syntax in JSON-LD.",
+                        )
+                    continue
+                if not noindex_index:
+                    continue
+                wf, nf = normed
+                matched = noindex_index.get(wf) or noindex_index.get(nf)
+                if matched:
+                    sig = (field_name, val, matched)
+                    if sig not in seen_leaks:
+                        seen_leaks.add(sig)
+                        leaked_refs.append(
+                            {
+                                "field": field_name,
+                                "value": val,
+                                "matched_noindex_url": matched,
+                                "node_id": node_id or None,
+                                "node_types": node_types,
+                            }
+                        )
+                        add_finding(
+                            "schema_references_noindex_url",
+                            "high",
+                            f"JSON-LD `{field_name}` references noindex URL `{val}` (matches `{matched}`).",
+                            "Remove noindex URLs from structured data (`url`, `@id`, `sameAs`, `mainEntityOfPage`) or make the target page indexable.",
+                        )
+    return _check_leakage
+
+
+def _id_resolver(valid_base):
+    def _id_key(value: str) -> str:
+        raw = value.strip()
+        if not raw:
+            return ""
+        # Resolve local fragments and relative paths against the document URL when available.
+        try:
+            sp_raw = urlsplit(raw)
+        except ValueError:
+            return raw
+        key = urljoin(valid_base, raw) if valid_base and not sp_raw.scheme else raw
+        # Canonicalize scheme, host, normalized non-default port, and empty root path
+        # so `#org`, `https://site#org`, and `https://site/#org` map to one canonical key.
+        try:
+            parts = urlsplit(key)
+        except ValueError:
+            return key
+        if parts.scheme.lower() in ("http", "https") and parts.hostname:
+            host_port = _format_host_port(parts)
+            path = parts.path or "/"
+            frag = f"#{parts.fragment}" if parts.fragment else ""
+            query = f"?{parts.query}" if parts.query else ""
+            return f"{parts.scheme.lower()}://{host_port}{path}{query}{frag}"
+        return key
+    return _id_key
+
+
+def _parse_schema_blocks(html, raw_jsonld_texts, add_finding, jsonld_blocks):
+    parsed_docs: list[tuple[int, Any]] = []
+    syntax_errors = 0
+    raw_texts: list[str] = []
+    if html is not None:
+        raw_texts.extend(_extract_jsonld_scripts(html))
+    if raw_jsonld_texts is not None:
+        raw_texts.extend(raw_jsonld_texts)
+
+    for idx, raw in enumerate(raw_texts):
+        raw = raw.strip().lstrip("\ufeff")
+        if not raw:
+            syntax_errors += 1
+            add_finding(
+                "schema_jsonld_syntax_error",
+                "high",
+                f"JSON-LD block #{idx + 1} is empty.",
+                "Remove empty <script type=\"application/ld+json\"> blocks or populate valid Schema.org JSON-LD.",
+            )
+            continue
+        try:
+            doc_obj = decode_json(raw, f"jsonld[{idx + 1}]")
+            parsed_docs.append((idx + 1, doc_obj))
+        except (ValueError, RecursionError) as exc:
+            syntax_errors += 1
+            add_finding(
+                "schema_jsonld_syntax_error",
+                "high",
+                f"JSON-LD block #{idx + 1} failed JSON parsing: {exc}",
+                "Fix invalid JSON syntax, duplicate keys, or trailing commas in the JSON-LD script block.",
+            )
+
+    if jsonld_blocks is not None:
+        offset = len(raw_texts)
+        for idx, obj in enumerate(jsonld_blocks):
+            parsed_docs.append((offset + idx + 1, obj))
+
+    total_blocks = len(raw_texts) + (len(jsonld_blocks) if jsonld_blocks is not None else 0)
+    return parsed_docs, syntax_errors, total_blocks
+
+
+def audit_schema(
+    *,
+    html: str | None = None,
+    jsonld_blocks: list[Any] | None = None,
+    raw_jsonld_texts: list[str] | None = None,
+    url: str = "",
+    x_robots_tags: list[str] | None = None,
+    noindex_urls: list[str] | None = None,
+    mode: str = "offline",
+) -> Report:
+    """Audit Schema.org JSON-LD syntax, types, required/recommended fields, @id graph integrity, and noindex leakage."""
+    require(
+        html is not None or jsonld_blocks is not None or raw_jsonld_texts is not None,
+        "Provide HTML or JSON-LD content to audit",
+    )
+    target_url = url or "offline://page"
+    findings: list[dict[str, Any]] = []
+
+    def add_finding(code: str, severity: str, message: str, fix: str) -> None:
+        findings.append(
+            {
+                "code": code,
+                "severity": severity,
+                "url": target_url,
+                "message": message,
+                "fix": fix,
+            }
+        )
+
+    # 1. Extract raw JSON-LD blocks & parse
+    parsed_docs, syntax_errors, total_blocks = _parse_schema_blocks(
+        html,
+        raw_jsonld_texts,
+        add_finding,
+        jsonld_blocks,
+    )
+
+    # 2. Detect page noindex status
+    page_is_noindex, page_noindex_sources = _extract_noindex_signals(html, x_robots_tags or [])
+    page_norm = _try_norm_url_pair(url) if url else None
+    if url and page_norm is None:
+        add_finding(
+            "schema_invalid_canonical_url",
+            "medium",
+            f"Malformed canonical URL `{url}`.",
+            "Provide a valid absolute HTTP(S) canonical URL.",
+        )
+    valid_base = url if page_norm is not None else ""
+
+    noindex_index: dict[str, str] = {}
+    noindex_urls_clean = [u.strip() for u in (noindex_urls or []) if str(u).strip()]
+    for nu in noindex_urls_clean:
+        normed_nu = _try_norm_url_pair(nu, base_url=valid_base)
+        if normed_nu is None:
+            add_finding(
+                "schema_invalid_url",
+                "medium",
+                f"Malformed noindex URL `{nu}`.",
+                "Provide valid absolute HTTP(S) URLs in noindex_urls.",
+            )
+            continue
+        wf, nf = normed_nu
+        if wf:
+            noindex_index[wf] = nu
+        if nf:
+            noindex_index[nf] = nu
+    if page_norm is not None:
+        u_wf, u_nf = page_norm
+        if u_wf in noindex_index or u_nf in noindex_index:
+            page_is_noindex = True
+            page_noindex_sources.append("noindex_urls_list")
+
+    if total_blocks == 0 and not page_is_noindex:
+        add_finding(
+            "schema_missing_jsonld",
+            "medium",
+            "No JSON-LD structured data blocks found on indexable page.",
+            "Add Schema.org JSON-LD (e.g., Organization, WebSite, WebPage, Article, FAQPage) matching visible SSR content.",
+        )
+
+    _id_key = _id_resolver(valid_base)
+
+    # 3. Walk JSON-LD graph: collect nodes, @id definitions, @id references, edges, and noindex leaks
+    nodes_report: list[dict[str, Any]] = []
+    defined_ids_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    raw_defined_ids: set[str] = set()
+    referenced_ids: set[str] = set()
+    ref_sources: dict[str, list[str]] = defaultdict(list)
+    edges: dict[str, set[str]] = defaultdict(set)
+    leaked_refs: list[dict[str, Any]] = []
+    seen_leaks: set[tuple[str, str, str]] = set()
+    seen_bad_urls: set[tuple[str, str]] = set()
+    unique_types: set[str] = set()
+    pending_faq_refs: list[tuple[str, str]] = []
+    pending_dataset_creator_refs: list[tuple[int, str, str]] = []
+
+    def _validate_dataset_creator_node(creator: dict[str, Any], c_idx: int, ref_label: str | None = None) -> None:
+        raw_c_types = _as_list(creator.get("@type"))
+        c_types = _types(creator)
+        invalid_c_types = [t for t in c_types if t not in {"Person", "Organization"}]
+        if not c_types or len(c_types) != len(raw_c_types) or invalid_c_types:
+            found_desc = (
+                f"`@type`: {c_types[0] if len(c_types) == 1 else c_types}"
+                if c_types and len(c_types) == len(raw_c_types)
+                else (f"invalid `@type`: {raw_c_types!r}" if raw_c_types else "missing `@type`")
+            )
+            via_ref = f" (via `@id`: `{ref_label}`)" if ref_label else ""
+            add_finding(
+                "schema_dataset_creator_type",
+                "medium",
+                f"Dataset `creator` entry #{c_idx}{via_ref} has {found_desc}. Google Search Console's Dataset validator only accepts `Organization` or `Person` for `Dataset.creator` (Supported types: [http://schema.org/Person, http://schema.org/Organization]) and rejects subtypes like `GovernmentOrganization` (alert WNC-10030322).",
+                'Change `Dataset.creator.@type` to `"Organization"` or `"Person"`.',
+            )
+
+    _check_leakage = _leakage_checker(
+        valid_base,
+        seen_bad_urls,
+        add_finding,
+        noindex_index,
+        seen_leaks,
+        leaked_refs,
+    )
+
+    _walk_schema_documents(
+        add_finding=add_finding,
+        _id_key=_id_key,
+        referenced_ids=referenced_ids,
+        edges=edges,
+        ref_sources=ref_sources,
+        _check_leakage=_check_leakage,
+        defined_ids_by_key=defined_ids_by_key,
+        raw_defined_ids=raw_defined_ids,
+        unique_types=unique_types,
+        pending_faq_refs=pending_faq_refs,
+        pending_dataset_creator_refs=pending_dataset_creator_refs,
+        _validate_dataset_creator_node=_validate_dataset_creator_node,
+        nodes_report=nodes_report,
+        parsed_docs=parsed_docs,
+    )
 
     # 3b. Second pass: validate locally defined @id references for FAQPage.mainEntity & Dataset.creator
     for ref_key, raw_ref in pending_faq_refs:

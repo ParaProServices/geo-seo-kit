@@ -380,11 +380,6 @@ def _bound_snapshot_lines_with_flag(lines: list[str]) -> tuple[list[str], bool]:
     return bounded, truncated
 
 
-def _bound_snapshot_lines(lines: list[str]) -> list[str]:
-    bounded, _ = _bound_snapshot_lines_with_flag(lines)
-    return bounded
-
-
 _IP_PREFIX_DISALLOWED_RE = re.compile(r"[%\s\x00-\x1f\x7f-\x9f]")
 
 
@@ -479,7 +474,7 @@ def _extract_canonical_and_snapshot_meta(source, body, *, deadline: float | None
             html_text = body.decode("utf-8-sig")
         except UnicodeError as exc:
             raise ValueError("invalid UTF-8 HTML payload") from exc
-        prescreen_html_markup(html_text, max_chars=LIMIT)
+        prescreen_html_markup(html_text, max_chars=MAX_HTML_PARSE_CHARS)
         parse_deadline = deadline if deadline is not None else time.monotonic() + DEFAULT_HTML_PARSE_TIMEOUT_SECONDS
         parser = MainContent(deadline=parse_deadline)
         try:
@@ -528,7 +523,7 @@ def _extract_canonical_and_snapshot_meta(source, body, *, deadline: float | None
             raise ValueError("invalid UTF-8 text payload") from exc
         head_probe = text[:512].lower()
         if "<html" in head_probe or "<!doctype" in head_probe or "<body" in head_probe:
-            prescreen_html_markup(text, max_chars=LIMIT)
+            prescreen_html_markup(text, max_chars=MAX_HTML_PARSE_CHARS)
             parse_deadline = (
                 deadline if deadline is not None else time.monotonic() + DEFAULT_HTML_PARSE_TIMEOUT_SECONDS
             )

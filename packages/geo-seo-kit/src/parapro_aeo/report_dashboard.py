@@ -203,6 +203,508 @@ def _sanitize_local_path_value(val: str) -> str:
     return out
 
 
+def _project_decay(data):
+    sm = data.get("summary")
+    if not isinstance(sm, dict):
+        raise ReportLoadError("content-decay missing required 'summary' object")
+    for req_k in ("total_evaluated", "decay_flagged_count", "healthy_count"):
+        if req_k not in sm or sm[req_k] is None:
+            raise ReportLoadError(f"content-decay.summary missing required field {req_k!r}")
+    if "reference_date" not in data or data["reference_date"] is None:
+        raise ReportLoadError("content-decay missing required field 'reference_date'")
+    if not isinstance(data.get("flagged"), list):
+        raise ReportLoadError("content-decay missing required 'flagged' list")
+    flagged_out = []
+    for df in data["flagged"]:
+        if not isinstance(df, dict):
+            raise ReportLoadError("content-decay.flagged element must be an object")
+        for req_df in ("target", "status", "baseline_clicks", "latest_clicks", "cumulative_delta_pct"):
+            if req_df not in df or df[req_df] is None:
+                raise ReportLoadError(f"content-decay.flagged element missing required field {req_df!r}")
+        flagged_out.append(
+            {
+                k: df[k]
+                for k in (
+                    "target",
+                    "url",
+                    "status",
+                    "baseline_clicks",
+                    "latest_clicks",
+                    "cumulative_delta_pct",
+                    "click_change_pct",
+                    "clicks_delta_pct",
+                )
+                if k in df
+            }
+        )
+    return {
+        "reference_date": data["reference_date"],
+        "summary": {
+            "total_evaluated": sm["total_evaluated"],
+            "decay_flagged_count": sm["decay_flagged_count"],
+            "healthy_count": sm["healthy_count"],
+        },
+        "flagged": flagged_out,
+    }
+
+
+def _project_retention(data):
+    overall = data.get("overall")
+    engs_raw = data.get("engines")
+    if not isinstance(overall, dict) or not isinstance(engs_raw, dict):
+        raise ReportLoadError("cohort-retention missing required 'overall' or 'engines' object")
+    for req_top in ("reference_ts_utc", "included_users"):
+        if req_top not in data or data[req_top] is None:
+            raise ReportLoadError(f"cohort-retention missing required field {req_top!r}")
+    for req_ov in ("users", "signups", "paid_users", "total_revenue_usd", "d7_retention_pct"):
+        if req_ov not in overall:
+            raise ReportLoadError(f"cohort-retention.overall missing required field {req_ov!r}")
+    engs_out: dict[str, dict[str, Any]] = {}
+    for ek, ev in engs_raw.items():
+        if not isinstance(ev, dict):
+            raise ReportLoadError(f"cohort-retention.engines[{ek!r}] must be an object")
+        for req_ev in ("users", "signups", "paid_users", "total_revenue_usd", "d7_retention_pct"):
+            if req_ev not in ev:
+                raise ReportLoadError(
+                    f"cohort-retention.engines[{ek!r}] missing required field {req_ev!r}"
+                )
+        engs_out[str(ek)] = {
+            "users": ev["users"],
+            "signups": ev["signups"],
+            "paid_users": ev["paid_users"],
+            "total_revenue_usd": ev["total_revenue_usd"],
+            "d7_retention_pct": ev["d7_retention_pct"],
+        }
+    return {
+        "reference_ts_utc": data["reference_ts_utc"],
+        "included_users": data["included_users"],
+        "overall": {
+            "users": overall["users"],
+            "signups": overall["signups"],
+            "paid_users": overall["paid_users"],
+            "total_revenue_usd": overall["total_revenue_usd"],
+            "d7_retention_pct": overall["d7_retention_pct"],
+        },
+        "engines": engs_out,
+    }
+
+
+def _project_cro(data):
+    sm = data.get("summary")
+    if not isinstance(sm, dict):
+        raise ReportLoadError("cro-audit missing required 'summary' object")
+    for req_k in ("total_pages", "passed_pages", "failed_pages", "pass_rate_pct", "by_page_type"):
+        if req_k not in sm or sm[req_k] is None:
+            raise ReportLoadError(f"cro-audit.summary missing required field {req_k!r}")
+    bpt_raw = sm["by_page_type"]
+    if not isinstance(bpt_raw, dict):
+        raise ReportLoadError("cro-audit.summary.by_page_type must be an object")
+    bpt_out = {}
+    for tk, tv in bpt_raw.items():
+        if not isinstance(tv, dict):
+            raise ReportLoadError(f"cro-audit.summary.by_page_type[{tk!r}] must be an object")
+        for ik in ("total", "passed", "failed"):
+            if ik not in tv or tv[ik] is None:
+                raise ReportLoadError(
+                    f"cro-audit.summary.by_page_type[{tk!r}] missing required field {ik!r}"
+                )
+        bpt_out[str(tk)] = {"total": tv["total"], "passed": tv["passed"], "failed": tv["failed"]}
+    pages_out = [
+        {
+            "url": pg.get("url"),
+            "page_type": pg.get("page_type"),
+            "passed": pg.get("passed"),
+            "findings": [
+                {"code": fd["code"]}
+                for fd in (pg.get("findings") or [])
+                if isinstance(fd, dict) and "code" in fd
+            ],
+        }
+        for pg in (data.get("pages") or [])
+        if isinstance(pg, dict)
+    ]
+    return {
+        "placement_model": data["placement_model"],
+        "summary": {
+            "total_pages": sm["total_pages"],
+            "passed_pages": sm["passed_pages"],
+            "failed_pages": sm["failed_pages"],
+            "pass_rate_pct": sm["pass_rate_pct"],
+            "by_page_type": bpt_out,
+        },
+        "pages": pages_out,
+    }
+
+
+def _project_ctr(data):
+    jc = data.get("join_contract")
+    sm = data.get("summary")
+    if not isinstance(jc, dict) or not isinstance(sm, dict):
+        raise ReportLoadError("ctr-audit missing required 'join_contract' or 'summary' object")
+    for req_k in (
+        "total_gsc_rows",
+        "flagged_opportunities",
+        "total_estimated_missed_clicks",
+        "pages_audited",
+        "pages_with_snippet_issues",
+    ):
+        if req_k not in sm or sm[req_k] is None:
+            raise ReportLoadError(f"ctr-audit.summary missing required field {req_k!r}")
+    cs = data.get("curve_source") or {}
+    ws = data.get("widths_source") or {}
+    opps_out = [
+        {
+            k: opp[k]
+            for k in (
+                "canonical_url",
+                "query",
+                "impressions",
+                "actual_ctr",
+                "actual_ctr_pct",
+                "expected_ctr",
+                "expected_ctr_pct",
+                "estimated_missed_clicks",
+                "flag_reasons",
+            )
+            if k in opp
+        }
+        for opp in (data.get("opportunities") or [])
+        if isinstance(opp, dict)
+    ]
+    out_ctr: dict[str, Any] = {
+        "join_contract": {"join_mode": jc["join_mode"]},
+        "summary": {
+            "total_gsc_rows": sm["total_gsc_rows"],
+            "flagged_opportunities": sm["flagged_opportunities"],
+            "total_estimated_missed_clicks": sm["total_estimated_missed_clicks"],
+            "pages_audited": sm["pages_audited"],
+            "pages_with_snippet_issues": sm["pages_with_snippet_issues"],
+        },
+        "opportunities": opps_out,
+    }
+    # Explicit file-path label metadata fields ONLY -> scrub with universal path scrubber.
+    # Unknown nested fields (e.g. curve_source.private_note) are structurally DROPPED.
+    if isinstance(cs.get("loaded_from"), str):
+        out_ctr["curve_source"] = {"loaded_from": _sanitize_local_path_value(cs["loaded_from"])}
+    if isinstance(ws.get("loaded_from"), str):
+        out_ctr["widths_source"] = {"loaded_from": _sanitize_local_path_value(ws["loaded_from"])}
+    return out_ctr
+
+
+def _project_priorities(data):
+    if not isinstance(data.get("by_bucket"), dict) or not isinstance(data.get("top_actions"), list):
+        raise ReportLoadError("prioritize missing required 'by_bucket' or 'top_actions'")
+    by_bucket = {str(k): v for k, v in data["by_bucket"].items()}
+    actions_out = [
+        {
+            k: act[k]
+            for k in (
+                "bucket",
+                "target",
+                "code",
+                "recommended_action",
+                "title",
+                "summary",
+                "action",
+                "why_it_matters",
+                "priority_score",
+                "score",
+                "impact_score",
+            )
+            if k in act
+        }
+        for act in data["top_actions"]
+        if isinstance(act, dict)
+    ]
+    return {
+        "by_bucket": by_bucket,
+        "top_actions": actions_out,
+    }
+
+
+def _project_attribution(data):
+    if not isinstance(data.get("engines"), list) or not isinstance(data.get("top_landing_pages"), list):
+        raise ReportLoadError("attribution missing required 'engines' or 'top_landing_pages' list")
+    engines_out = []
+    for eng in data["engines"]:
+        if not isinstance(eng, dict):
+            raise ReportLoadError("attribution.engines element must be an object")
+        for req_k in ("engine", "crawler_hits", "visits", "leads", "conversions", "revenue_usd"):
+            if req_k not in eng or eng[req_k] is None:
+                raise ReportLoadError(f"attribution.engines element missing required field {req_k!r}")
+        engines_out.append(
+            {
+                "engine": eng["engine"],
+                "crawler_hits": eng["crawler_hits"],
+                "visits": eng["visits"],
+                "leads": eng["leads"],
+                "conversions": eng["conversions"],
+                "revenue_usd": eng["revenue_usd"],
+            }
+        )
+    landing_out = []
+    for lp in data["top_landing_pages"]:
+        if not isinstance(lp, dict):
+            raise ReportLoadError("attribution.top_landing_pages element must be an object")
+        for req_k in ("visits", "leads", "conversions", "revenue_usd"):
+            if req_k not in lp or lp[req_k] is None:
+                raise ReportLoadError(
+                    f"attribution.top_landing_pages element missing required field {req_k!r}"
+                )
+        lp_proj: dict[str, Any] = {
+            "visits": lp["visits"],
+            "leads": lp["leads"],
+            "conversions": lp["conversions"],
+            "revenue_usd": lp["revenue_usd"],
+        }
+        if "path" in lp:
+            lp_proj["path"] = lp["path"]
+        if "url" in lp:
+            lp_proj["url"] = lp["url"]
+        landing_out.append(lp_proj)
+    return {
+        "engines": engines_out,
+        "top_landing_pages": landing_out,
+    }
+
+
+def _project_watch(data):
+    for req_k in ("as_of", "ok_count", "waiting_count", "anomaly_count", "items"):
+        if req_k not in data or data[req_k] is None:
+            raise ReportLoadError(f"watch missing required field {req_k!r}")
+    if not isinstance(data["items"], list):
+        raise ReportLoadError("watch.items must be a list")
+    items_out: list[dict[str, Any]] = []
+    for it in data["items"]:
+        if not isinstance(it, dict):
+            continue
+        row = {
+            k: it[k]
+            for k in ("url", "id", "status", "verdict", "clicks_delta_pct", "recommendation")
+            if k in it
+        }
+        tc = it.get("traffic_check")
+        if isinstance(tc, dict):
+            row["traffic_check"] = {
+                k: tc[k] for k in ("status", "clicks_delta_pct", "recommendation") if k in tc
+            }
+        items_out.append(row)
+    return {
+        "as_of": data["as_of"],
+        "ok_count": data["ok_count"],
+        "waiting_count": data["waiting_count"],
+        "anomaly_count": data["anomaly_count"],
+        "items": items_out,
+    }
+
+
+def _project_logs(data):
+    for req_k in ("total_lines", "parsed_lines", "ai_search_bot_hits", "bots", "silent_block_alerts"):
+        if req_k not in data or data[req_k] is None:
+            raise ReportLoadError(f"bot-logs missing required field {req_k!r}")
+    bots = data["bots"]
+    if isinstance(bots, list):
+        bots_out: Any = []
+        for b in bots:
+            if not isinstance(b, dict) or "hits" not in b or b["hits"] is None:
+                raise ReportLoadError("bot-logs.bots element missing required 'hits'")
+            b_proj = {k: b[k] for k in ("bot", "name", "role", "hits", "blocked_hits") if k in b}
+            if isinstance(b.get("top_paths"), list):
+                b_proj["top_paths"] = [
+                    {"path": tp["path"], "hits": tp["hits"]}
+                    for tp in b["top_paths"]
+                    if isinstance(tp, dict) and "path" in tp and "hits" in tp
+                ]
+            bots_out.append(b_proj)
+    elif isinstance(bots, dict):
+        bots_out = {}
+        for k, v in bots.items():
+            if type(v) is int:
+                bots_out[str(k)] = v
+            elif isinstance(v, dict):
+                if "hits" not in v or v["hits"] is None:
+                    raise ReportLoadError(f"bot-logs.bots[{k!r}] missing required 'hits'")
+                b_proj = {"hits": v["hits"]}
+                if isinstance(v.get("top_paths"), list):
+                    b_proj["top_paths"] = [
+                        {"path": tp["path"], "hits": tp["hits"]}
+                        for tp in v["top_paths"]
+                        if isinstance(tp, dict) and "path" in tp and "hits" in tp
+                    ]
+                bots_out[str(k)] = b_proj
+            else:
+                raise ReportLoadError(f"bot-logs.bots[{k!r}] must be int or object")
+    else:
+        raise ReportLoadError("bot-logs.bots must be list or object")
+    alerts_out = [
+        al
+        if isinstance(al, str)
+        else {
+            k: al[k]
+            for k in (
+                "bot",
+                "role",
+                "path",
+                "reason",
+                "message",
+                "blocked_hits",
+                "blocked_rate_pct",
+                "severity",
+            )
+            if k in al
+        }
+        for al in data["silent_block_alerts"]
+        if isinstance(al, (str, dict))
+    ]
+    top_crawled_out = [
+        {"path": tp["path"], "hits": tp["hits"]}
+        for tp in (data.get("top_crawled_paths") or [])
+        if isinstance(tp, dict) and "path" in tp and "hits" in tp
+    ]
+    hallucinated_out = [
+        hp if isinstance(hp, str) else {"path": hp["path"], "hits": hp["hits"]}
+        for hp in (data.get("hallucinated_404_paths") or [])
+        if isinstance(hp, str) or (isinstance(hp, dict) and "path" in hp and "hits" in hp)
+    ]
+    return {
+        "total_lines": data["total_lines"],
+        "parsed_lines": data["parsed_lines"],
+        "ai_search_bot_hits": data["ai_search_bot_hits"],
+        "bots": bots_out,
+        "silent_block_alerts": alerts_out,
+        "top_crawled_paths": top_crawled_out,
+        "hallucinated_404_paths": hallucinated_out,
+    }
+
+
+def _project_semantic(data):
+    sm = data.get("summary")
+    pca = data.get("pca")
+    if (
+        not isinstance(sm, dict)
+        or not isinstance(pca, dict)
+        or not isinstance(pca.get("coordinates"), list)
+    ):
+        raise ReportLoadError("semantic-audit missing required 'summary' or 'pca.coordinates'")
+    is_approx = data.get("approximate") is True or sm.get("approximate") is True
+    for req_k in ("total_pages", "semantic_outlier_count"):
+        if req_k not in sm or sm[req_k] is None:
+            raise ReportLoadError(f"semantic-audit.summary missing required field {req_k!r}")
+    for req_k in ("cannibalization_pair_count", "broken_cluster_link_gap_count"):
+        if req_k not in sm or (not is_approx and sm[req_k] is None):
+            raise ReportLoadError(f"semantic-audit.summary missing required field {req_k!r}")
+    coords_out = [
+        {k: c[k] for k in ("url", "title", "pc1", "pc2", "x", "y") if k in c}
+        for c in pca["coordinates"]
+        if isinstance(c, dict)
+    ]
+    outs_out = [
+        {"url": o["url"]}
+        for o in (data.get("semantic_outliers") or [])
+        if isinstance(o, dict) and "url" in o
+    ]
+    pages_out = [
+        {k: pg[k] for k in ("url", "category", "disposition") if k in pg}
+        for pg in (data.get("pages") or [])
+        if isinstance(pg, dict)
+    ]
+    return {
+        "summary": {
+            "total_pages": sm["total_pages"],
+            "cannibalization_pair_count": sm["cannibalization_pair_count"],
+            "broken_cluster_link_gap_count": sm["broken_cluster_link_gap_count"],
+            "semantic_outlier_count": sm["semantic_outlier_count"],
+        },
+        "pca": {"coordinates": coords_out},
+        "semantic_outliers": outs_out,
+        "pages": pages_out,
+    }
+
+
+def _project_scoreboard(data):
+    curve = data.get("curve")
+    if not isinstance(curve, dict) or not isinstance(curve.get("weeks"), list):
+        raise ReportLoadError("scoreboard missing required 'curve.weeks' list")
+    weeks_out = [
+        {k: wk[k] for k in ("week", "start_date", "non_brand_clicks", "clicks") if k in wk}
+        for wk in curve["weeks"]
+        if isinstance(wk, dict)
+    ]
+    out_sb: dict[str, Any] = {"curve": {"weeks": weeks_out}}
+    tracks = data.get("tracks")
+    if isinstance(tracks, dict):
+        tr_out: dict[str, Any] = {}
+        if "ok" in tracks:
+            tr_out["ok"] = tracks["ok"]
+        for tk in ("track_1", "track_2", "track_3", "track_4"):
+            tb = tracks.get(tk)
+            if isinstance(tb, dict):
+                for req_tk in ("pages_count", "clicks", "impressions"):
+                    if req_tk not in tb or tb[req_tk] is None:
+                        raise ReportLoadError(f"scoreboard.tracks.{tk} missing required field {req_tk!r}")
+                tr_out[tk] = {
+                    k: tb[k] for k in ("pages_count", "clicks", "impressions", "ctr_pct") if k in tb
+                }
+        out_sb["tracks"] = tr_out
+    return out_sb
+
+
+def _project_history(data):
+    brands_raw = data.get("brands")
+    if not isinstance(brands_raw, list):
+        raise ReportLoadError("history missing required 'brands' list")
+    if "total_snapshots" not in data or data["total_snapshots"] is None:
+        raise ReportLoadError("history missing required 'total_snapshots'")
+    brands_out: list[dict[str, Any]] = []
+    for br in brands_raw:
+        if not isinstance(br, dict):
+            raise ReportLoadError("history.brands element must be an object")
+        if "snapshot_count" not in br or br["snapshot_count"] is None:
+            raise ReportLoadError("history.brands element missing required 'snapshot_count'")
+        metrics_out: dict[str, dict[str, Any]] = {}
+        for mk, info in (br.get("metrics") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            metrics_out[str(mk)] = {
+                k: info[k]
+                for k in (
+                    "observations",
+                    "baseline_value",
+                    "latest_value",
+                    "period_delta",
+                    "cumulative_delta",
+                    "direction",
+                )
+                if k in info
+            }
+        snaps_out: list[dict[str, Any]] = []
+        for s in br.get("snapshots") or []:
+            if not isinstance(s, dict):
+                continue
+            sm = s.get("metrics")
+            snaps_out.append(
+                {
+                    "date": s.get("date"),
+                    "metrics": {str(k): v for k, v in sm.items()} if isinstance(sm, dict) else {},
+                }
+            )
+        brands_out.append(
+            {
+                "brand": br["brand"],
+                "first_date": br.get("first_date"),
+                "latest_date": br.get("latest_date"),
+                "snapshot_count": br["snapshot_count"],
+                "metrics": metrics_out,
+                "snapshots": snaps_out,
+            }
+        )
+    return {
+        "brand_count": len(brands_out),
+        "total_snapshots": data["total_snapshots"],
+        "brands": brands_out,
+    }
+
+
 def _project_for_dashboard(family: str, data: dict[str, Any]) -> dict[str, Any]:
     """Explicit per-family display-model projection containing ONLY allowlisted UI fields.
 
@@ -213,495 +715,37 @@ def _project_for_dashboard(family: str, data: dict[str, Any]) -> dict[str, Any]:
     render 100% uncorrupted.
     """
     if family == "history":
-        brands_raw = data.get("brands")
-        if not isinstance(brands_raw, list):
-            raise ReportLoadError("history missing required 'brands' list")
-        if "total_snapshots" not in data or data["total_snapshots"] is None:
-            raise ReportLoadError("history missing required 'total_snapshots'")
-        brands_out: list[dict[str, Any]] = []
-        for br in brands_raw:
-            if not isinstance(br, dict):
-                raise ReportLoadError("history.brands element must be an object")
-            if "snapshot_count" not in br or br["snapshot_count"] is None:
-                raise ReportLoadError("history.brands element missing required 'snapshot_count'")
-            metrics_out: dict[str, dict[str, Any]] = {}
-            for mk, info in (br.get("metrics") or {}).items():
-                if not isinstance(info, dict):
-                    continue
-                metrics_out[str(mk)] = {
-                    k: info[k]
-                    for k in (
-                        "observations",
-                        "baseline_value",
-                        "latest_value",
-                        "period_delta",
-                        "cumulative_delta",
-                        "direction",
-                    )
-                    if k in info
-                }
-            snaps_out: list[dict[str, Any]] = []
-            for s in br.get("snapshots") or []:
-                if not isinstance(s, dict):
-                    continue
-                sm = s.get("metrics")
-                snaps_out.append(
-                    {
-                        "date": s.get("date"),
-                        "metrics": {str(k): v for k, v in sm.items()} if isinstance(sm, dict) else {},
-                    }
-                )
-            brands_out.append(
-                {
-                    "brand": br["brand"],
-                    "first_date": br.get("first_date"),
-                    "latest_date": br.get("latest_date"),
-                    "snapshot_count": br["snapshot_count"],
-                    "metrics": metrics_out,
-                    "snapshots": snaps_out,
-                }
-            )
-        return {
-            "brand_count": len(brands_out),
-            "total_snapshots": data["total_snapshots"],
-            "brands": brands_out,
-        }
+        return _project_history(data)
 
     if family == "scoreboard":
-        curve = data.get("curve")
-        if not isinstance(curve, dict) or not isinstance(curve.get("weeks"), list):
-            raise ReportLoadError("scoreboard missing required 'curve.weeks' list")
-        weeks_out = [
-            {k: wk[k] for k in ("week", "start_date", "non_brand_clicks", "clicks") if k in wk}
-            for wk in curve["weeks"]
-            if isinstance(wk, dict)
-        ]
-        out_sb: dict[str, Any] = {"curve": {"weeks": weeks_out}}
-        tracks = data.get("tracks")
-        if isinstance(tracks, dict):
-            tr_out: dict[str, Any] = {}
-            if "ok" in tracks:
-                tr_out["ok"] = tracks["ok"]
-            for tk in ("track_1", "track_2", "track_3", "track_4"):
-                tb = tracks.get(tk)
-                if isinstance(tb, dict):
-                    for req_tk in ("pages_count", "clicks", "impressions"):
-                        if req_tk not in tb or tb[req_tk] is None:
-                            raise ReportLoadError(f"scoreboard.tracks.{tk} missing required field {req_tk!r}")
-                    tr_out[tk] = {
-                        k: tb[k] for k in ("pages_count", "clicks", "impressions", "ctr_pct") if k in tb
-                    }
-            out_sb["tracks"] = tr_out
-        return out_sb
+        return _project_scoreboard(data)
 
     if family == "semantic-audit":
-        sm = data.get("summary")
-        pca = data.get("pca")
-        if (
-            not isinstance(sm, dict)
-            or not isinstance(pca, dict)
-            or not isinstance(pca.get("coordinates"), list)
-        ):
-            raise ReportLoadError("semantic-audit missing required 'summary' or 'pca.coordinates'")
-        is_approx = data.get("approximate") is True or sm.get("approximate") is True
-        for req_k in ("total_pages", "semantic_outlier_count"):
-            if req_k not in sm or sm[req_k] is None:
-                raise ReportLoadError(f"semantic-audit.summary missing required field {req_k!r}")
-        for req_k in ("cannibalization_pair_count", "broken_cluster_link_gap_count"):
-            if req_k not in sm or (not is_approx and sm[req_k] is None):
-                raise ReportLoadError(f"semantic-audit.summary missing required field {req_k!r}")
-        coords_out = [
-            {k: c[k] for k in ("url", "title", "pc1", "pc2", "x", "y") if k in c}
-            for c in pca["coordinates"]
-            if isinstance(c, dict)
-        ]
-        outs_out = [
-            {"url": o["url"]}
-            for o in (data.get("semantic_outliers") or [])
-            if isinstance(o, dict) and "url" in o
-        ]
-        pages_out = [
-            {k: pg[k] for k in ("url", "category", "disposition") if k in pg}
-            for pg in (data.get("pages") or [])
-            if isinstance(pg, dict)
-        ]
-        return {
-            "summary": {
-                "total_pages": sm["total_pages"],
-                "cannibalization_pair_count": sm["cannibalization_pair_count"],
-                "broken_cluster_link_gap_count": sm["broken_cluster_link_gap_count"],
-                "semantic_outlier_count": sm["semantic_outlier_count"],
-            },
-            "pca": {"coordinates": coords_out},
-            "semantic_outliers": outs_out,
-            "pages": pages_out,
-        }
+        return _project_semantic(data)
 
     if family == "bot-logs":
-        for req_k in ("total_lines", "parsed_lines", "ai_search_bot_hits", "bots", "silent_block_alerts"):
-            if req_k not in data or data[req_k] is None:
-                raise ReportLoadError(f"bot-logs missing required field {req_k!r}")
-        bots = data["bots"]
-        if isinstance(bots, list):
-            bots_out: Any = []
-            for b in bots:
-                if not isinstance(b, dict) or "hits" not in b or b["hits"] is None:
-                    raise ReportLoadError("bot-logs.bots element missing required 'hits'")
-                b_proj = {k: b[k] for k in ("bot", "name", "role", "hits", "blocked_hits") if k in b}
-                if isinstance(b.get("top_paths"), list):
-                    b_proj["top_paths"] = [
-                        {"path": tp["path"], "hits": tp["hits"]}
-                        for tp in b["top_paths"]
-                        if isinstance(tp, dict) and "path" in tp and "hits" in tp
-                    ]
-                bots_out.append(b_proj)
-        elif isinstance(bots, dict):
-            bots_out = {}
-            for k, v in bots.items():
-                if type(v) is int:
-                    bots_out[str(k)] = v
-                elif isinstance(v, dict):
-                    if "hits" not in v or v["hits"] is None:
-                        raise ReportLoadError(f"bot-logs.bots[{k!r}] missing required 'hits'")
-                    b_proj = {"hits": v["hits"]}
-                    if isinstance(v.get("top_paths"), list):
-                        b_proj["top_paths"] = [
-                            {"path": tp["path"], "hits": tp["hits"]}
-                            for tp in v["top_paths"]
-                            if isinstance(tp, dict) and "path" in tp and "hits" in tp
-                        ]
-                    bots_out[str(k)] = b_proj
-                else:
-                    raise ReportLoadError(f"bot-logs.bots[{k!r}] must be int or object")
-        else:
-            raise ReportLoadError("bot-logs.bots must be list or object")
-        alerts_out = [
-            al
-            if isinstance(al, str)
-            else {
-                k: al[k]
-                for k in (
-                    "bot",
-                    "role",
-                    "path",
-                    "reason",
-                    "message",
-                    "blocked_hits",
-                    "blocked_rate_pct",
-                    "severity",
-                )
-                if k in al
-            }
-            for al in data["silent_block_alerts"]
-            if isinstance(al, (str, dict))
-        ]
-        top_crawled_out = [
-            {"path": tp["path"], "hits": tp["hits"]}
-            for tp in (data.get("top_crawled_paths") or [])
-            if isinstance(tp, dict) and "path" in tp and "hits" in tp
-        ]
-        hallucinated_out = [
-            hp if isinstance(hp, str) else {"path": hp["path"], "hits": hp["hits"]}
-            for hp in (data.get("hallucinated_404_paths") or [])
-            if isinstance(hp, str) or (isinstance(hp, dict) and "path" in hp and "hits" in hp)
-        ]
-        return {
-            "total_lines": data["total_lines"],
-            "parsed_lines": data["parsed_lines"],
-            "ai_search_bot_hits": data["ai_search_bot_hits"],
-            "bots": bots_out,
-            "silent_block_alerts": alerts_out,
-            "top_crawled_paths": top_crawled_out,
-            "hallucinated_404_paths": hallucinated_out,
-        }
+        return _project_logs(data)
 
     if family == "watch":
-        for req_k in ("as_of", "ok_count", "waiting_count", "anomaly_count", "items"):
-            if req_k not in data or data[req_k] is None:
-                raise ReportLoadError(f"watch missing required field {req_k!r}")
-        if not isinstance(data["items"], list):
-            raise ReportLoadError("watch.items must be a list")
-        items_out: list[dict[str, Any]] = []
-        for it in data["items"]:
-            if not isinstance(it, dict):
-                continue
-            row = {
-                k: it[k]
-                for k in ("url", "id", "status", "verdict", "clicks_delta_pct", "recommendation")
-                if k in it
-            }
-            tc = it.get("traffic_check")
-            if isinstance(tc, dict):
-                row["traffic_check"] = {
-                    k: tc[k] for k in ("status", "clicks_delta_pct", "recommendation") if k in tc
-                }
-            items_out.append(row)
-        return {
-            "as_of": data["as_of"],
-            "ok_count": data["ok_count"],
-            "waiting_count": data["waiting_count"],
-            "anomaly_count": data["anomaly_count"],
-            "items": items_out,
-        }
+        return _project_watch(data)
 
     if family == "attribution":
-        if not isinstance(data.get("engines"), list) or not isinstance(data.get("top_landing_pages"), list):
-            raise ReportLoadError("attribution missing required 'engines' or 'top_landing_pages' list")
-        engines_out = []
-        for eng in data["engines"]:
-            if not isinstance(eng, dict):
-                raise ReportLoadError("attribution.engines element must be an object")
-            for req_k in ("engine", "crawler_hits", "visits", "leads", "conversions", "revenue_usd"):
-                if req_k not in eng or eng[req_k] is None:
-                    raise ReportLoadError(f"attribution.engines element missing required field {req_k!r}")
-            engines_out.append(
-                {
-                    "engine": eng["engine"],
-                    "crawler_hits": eng["crawler_hits"],
-                    "visits": eng["visits"],
-                    "leads": eng["leads"],
-                    "conversions": eng["conversions"],
-                    "revenue_usd": eng["revenue_usd"],
-                }
-            )
-        landing_out = []
-        for lp in data["top_landing_pages"]:
-            if not isinstance(lp, dict):
-                raise ReportLoadError("attribution.top_landing_pages element must be an object")
-            for req_k in ("visits", "leads", "conversions", "revenue_usd"):
-                if req_k not in lp or lp[req_k] is None:
-                    raise ReportLoadError(
-                        f"attribution.top_landing_pages element missing required field {req_k!r}"
-                    )
-            lp_proj: dict[str, Any] = {
-                "visits": lp["visits"],
-                "leads": lp["leads"],
-                "conversions": lp["conversions"],
-                "revenue_usd": lp["revenue_usd"],
-            }
-            if "path" in lp:
-                lp_proj["path"] = lp["path"]
-            if "url" in lp:
-                lp_proj["url"] = lp["url"]
-            landing_out.append(lp_proj)
-        return {
-            "engines": engines_out,
-            "top_landing_pages": landing_out,
-        }
+        return _project_attribution(data)
 
     if family == "prioritize":
-        if not isinstance(data.get("by_bucket"), dict) or not isinstance(data.get("top_actions"), list):
-            raise ReportLoadError("prioritize missing required 'by_bucket' or 'top_actions'")
-        by_bucket = {str(k): v for k, v in data["by_bucket"].items()}
-        actions_out = [
-            {
-                k: act[k]
-                for k in (
-                    "bucket",
-                    "target",
-                    "code",
-                    "recommended_action",
-                    "title",
-                    "summary",
-                    "action",
-                    "why_it_matters",
-                    "priority_score",
-                    "score",
-                    "impact_score",
-                )
-                if k in act
-            }
-            for act in data["top_actions"]
-            if isinstance(act, dict)
-        ]
-        return {
-            "by_bucket": by_bucket,
-            "top_actions": actions_out,
-        }
+        return _project_priorities(data)
 
     if family == "ctr-audit":
-        jc = data.get("join_contract")
-        sm = data.get("summary")
-        if not isinstance(jc, dict) or not isinstance(sm, dict):
-            raise ReportLoadError("ctr-audit missing required 'join_contract' or 'summary' object")
-        for req_k in (
-            "total_gsc_rows",
-            "flagged_opportunities",
-            "total_estimated_missed_clicks",
-            "pages_audited",
-            "pages_with_snippet_issues",
-        ):
-            if req_k not in sm or sm[req_k] is None:
-                raise ReportLoadError(f"ctr-audit.summary missing required field {req_k!r}")
-        cs = data.get("curve_source") or {}
-        ws = data.get("widths_source") or {}
-        opps_out = [
-            {
-                k: opp[k]
-                for k in (
-                    "canonical_url",
-                    "query",
-                    "impressions",
-                    "actual_ctr",
-                    "actual_ctr_pct",
-                    "expected_ctr",
-                    "expected_ctr_pct",
-                    "estimated_missed_clicks",
-                    "flag_reasons",
-                )
-                if k in opp
-            }
-            for opp in (data.get("opportunities") or [])
-            if isinstance(opp, dict)
-        ]
-        out_ctr: dict[str, Any] = {
-            "join_contract": {"join_mode": jc["join_mode"]},
-            "summary": {
-                "total_gsc_rows": sm["total_gsc_rows"],
-                "flagged_opportunities": sm["flagged_opportunities"],
-                "total_estimated_missed_clicks": sm["total_estimated_missed_clicks"],
-                "pages_audited": sm["pages_audited"],
-                "pages_with_snippet_issues": sm["pages_with_snippet_issues"],
-            },
-            "opportunities": opps_out,
-        }
-        # Explicit file-path label metadata fields ONLY -> scrub with universal path scrubber.
-        # Unknown nested fields (e.g. curve_source.private_note) are structurally DROPPED.
-        if isinstance(cs.get("loaded_from"), str):
-            out_ctr["curve_source"] = {"loaded_from": _sanitize_local_path_value(cs["loaded_from"])}
-        if isinstance(ws.get("loaded_from"), str):
-            out_ctr["widths_source"] = {"loaded_from": _sanitize_local_path_value(ws["loaded_from"])}
-        return out_ctr
+        return _project_ctr(data)
 
     if family == "cro-audit":
-        sm = data.get("summary")
-        if not isinstance(sm, dict):
-            raise ReportLoadError("cro-audit missing required 'summary' object")
-        for req_k in ("total_pages", "passed_pages", "failed_pages", "pass_rate_pct", "by_page_type"):
-            if req_k not in sm or sm[req_k] is None:
-                raise ReportLoadError(f"cro-audit.summary missing required field {req_k!r}")
-        bpt_raw = sm["by_page_type"]
-        if not isinstance(bpt_raw, dict):
-            raise ReportLoadError("cro-audit.summary.by_page_type must be an object")
-        bpt_out = {}
-        for tk, tv in bpt_raw.items():
-            if not isinstance(tv, dict):
-                raise ReportLoadError(f"cro-audit.summary.by_page_type[{tk!r}] must be an object")
-            for ik in ("total", "passed", "failed"):
-                if ik not in tv or tv[ik] is None:
-                    raise ReportLoadError(
-                        f"cro-audit.summary.by_page_type[{tk!r}] missing required field {ik!r}"
-                    )
-            bpt_out[str(tk)] = {"total": tv["total"], "passed": tv["passed"], "failed": tv["failed"]}
-        pages_out = [
-            {
-                "url": pg.get("url"),
-                "page_type": pg.get("page_type"),
-                "passed": pg.get("passed"),
-                "findings": [
-                    {"code": fd["code"]}
-                    for fd in (pg.get("findings") or [])
-                    if isinstance(fd, dict) and "code" in fd
-                ],
-            }
-            for pg in (data.get("pages") or [])
-            if isinstance(pg, dict)
-        ]
-        return {
-            "placement_model": data["placement_model"],
-            "summary": {
-                "total_pages": sm["total_pages"],
-                "passed_pages": sm["passed_pages"],
-                "failed_pages": sm["failed_pages"],
-                "pass_rate_pct": sm["pass_rate_pct"],
-                "by_page_type": bpt_out,
-            },
-            "pages": pages_out,
-        }
+        return _project_cro(data)
 
     if family == "cohort-retention":
-        overall = data.get("overall")
-        engs_raw = data.get("engines")
-        if not isinstance(overall, dict) or not isinstance(engs_raw, dict):
-            raise ReportLoadError("cohort-retention missing required 'overall' or 'engines' object")
-        for req_top in ("reference_ts_utc", "included_users"):
-            if req_top not in data or data[req_top] is None:
-                raise ReportLoadError(f"cohort-retention missing required field {req_top!r}")
-        for req_ov in ("users", "signups", "paid_users", "total_revenue_usd", "d7_retention_pct"):
-            if req_ov not in overall:
-                raise ReportLoadError(f"cohort-retention.overall missing required field {req_ov!r}")
-        engs_out: dict[str, dict[str, Any]] = {}
-        for ek, ev in engs_raw.items():
-            if not isinstance(ev, dict):
-                raise ReportLoadError(f"cohort-retention.engines[{ek!r}] must be an object")
-            for req_ev in ("users", "signups", "paid_users", "total_revenue_usd", "d7_retention_pct"):
-                if req_ev not in ev:
-                    raise ReportLoadError(
-                        f"cohort-retention.engines[{ek!r}] missing required field {req_ev!r}"
-                    )
-            engs_out[str(ek)] = {
-                "users": ev["users"],
-                "signups": ev["signups"],
-                "paid_users": ev["paid_users"],
-                "total_revenue_usd": ev["total_revenue_usd"],
-                "d7_retention_pct": ev["d7_retention_pct"],
-            }
-        return {
-            "reference_ts_utc": data["reference_ts_utc"],
-            "included_users": data["included_users"],
-            "overall": {
-                "users": overall["users"],
-                "signups": overall["signups"],
-                "paid_users": overall["paid_users"],
-                "total_revenue_usd": overall["total_revenue_usd"],
-                "d7_retention_pct": overall["d7_retention_pct"],
-            },
-            "engines": engs_out,
-        }
+        return _project_retention(data)
 
     if family == "content-decay":
-        sm = data.get("summary")
-        if not isinstance(sm, dict):
-            raise ReportLoadError("content-decay missing required 'summary' object")
-        for req_k in ("total_evaluated", "decay_flagged_count", "healthy_count"):
-            if req_k not in sm or sm[req_k] is None:
-                raise ReportLoadError(f"content-decay.summary missing required field {req_k!r}")
-        if "reference_date" not in data or data["reference_date"] is None:
-            raise ReportLoadError("content-decay missing required field 'reference_date'")
-        if not isinstance(data.get("flagged"), list):
-            raise ReportLoadError("content-decay missing required 'flagged' list")
-        flagged_out = []
-        for df in data["flagged"]:
-            if not isinstance(df, dict):
-                raise ReportLoadError("content-decay.flagged element must be an object")
-            for req_df in ("target", "status", "baseline_clicks", "latest_clicks", "cumulative_delta_pct"):
-                if req_df not in df or df[req_df] is None:
-                    raise ReportLoadError(f"content-decay.flagged element missing required field {req_df!r}")
-            flagged_out.append(
-                {
-                    k: df[k]
-                    for k in (
-                        "target",
-                        "url",
-                        "status",
-                        "baseline_clicks",
-                        "latest_clicks",
-                        "cumulative_delta_pct",
-                        "click_change_pct",
-                        "clicks_delta_pct",
-                    )
-                    if k in df
-                }
-            )
-        return {
-            "reference_date": data["reference_date"],
-            "summary": {
-                "total_evaluated": sm["total_evaluated"],
-                "decay_flagged_count": sm["decay_flagged_count"],
-                "healthy_count": sm["healthy_count"],
-            },
-            "flagged": flagged_out,
-        }
+        return _project_decay(data)
 
     raise ReportLoadError(f"Unsupported report family for dashboard projection: {family!r}")
 

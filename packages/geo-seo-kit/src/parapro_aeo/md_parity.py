@@ -347,6 +347,168 @@ def _headings_match(h_norm: str, candidates: list[str]) -> bool:
     return False
 
 
+def _check_cookie_probe(c_hdrs, cookie_probe_status, add_finding, target_url):
+    cookie_probe_checked = bool(c_hdrs) or cookie_probe_status is not None
+    cookie_bypass_ok: bool | None = None
+    cookie_media = _media_type(_first_header(c_hdrs, "content-type"))
+    cookie_cc = _first_header(c_hdrs, "cache-control")
+    cookie_cc_tokens = {
+        tok.strip().lower().split("=", 1)[0]
+        for tok in cookie_cc.split(",")
+        if tok.strip()
+    }
+    if cookie_probe_checked:
+        served_md_with_cookie = cookie_media == "text/markdown"
+        has_private_or_no_store = bool(cookie_cc_tokens & {"private", "no-store"})
+        cookie_bypass_ok = (not served_md_with_cookie) and has_private_or_no_store
+        if served_md_with_cookie:
+            add_finding(
+                "md_cookie_bypass_failed",
+                "high",
+                "Cookie probe (`Cookie: session=probe` + `Accept: text/markdown`) returned `text/markdown` instead of failing closed to `text/html`.",
+                "Bypass Markdown content negotiation whenever a Cookie header is present and return `text/html` with `Cache-Control: private, no-store`.",
+                target_url,
+            )
+        if not has_private_or_no_store:
+            add_finding(
+                "md_cookie_bypass_cacheable",
+                "medium",
+                f"Cookie probe response `Cache-Control` ({cookie_cc or 'missing'}) lacks `private` or `no-store`.",
+                "Emit `Cache-Control: private, no-store` when handling requests carrying a Cookie header.",
+                target_url,
+            )
+    return cookie_bypass_ok, cookie_cc, cookie_media, cookie_probe_checked
+
+
+def _check_token_header(md_struct, m_hdrs, add_finding, md_target_url, token_tolerance_pct):
+    estimated_tokens = md_struct["estimated_tokens"]
+    reported_tokens_raw = _first_header(m_hdrs, "x-markdown-tokens") if m_hdrs else ""
+    reported_tokens: int | None = None
+    tokens_within_tolerance: bool | None = None
+    if m_hdrs:
+        if not reported_tokens_raw:
+            add_finding(
+                "md_missing_tokens_header",
+                "low",
+                f"Markdown response is missing `x-markdown-tokens` header (estimated ~{estimated_tokens} tokens).",
+                "Emit `x-markdown-tokens: <int>` approximating token budget (~len(markdown)/4) for agent context planning.",
+                md_target_url,
+            )
+        elif not re.fullmatch(r"\d+", reported_tokens_raw.strip()):
+            add_finding(
+                "md_invalid_tokens_header",
+                "medium",
+                f"Invalid non-integer `x-markdown-tokens` header value: {reported_tokens_raw!r}.",
+                "Set `x-markdown-tokens` to a positive integer token count.",
+                md_target_url,
+            )
+        else:
+            reported_tokens = int(reported_tokens_raw.strip())
+            if reported_tokens <= 0 and estimated_tokens > 0:
+                tokens_within_tolerance = False
+                add_finding(
+                    "md_tokens_header_inaccurate",
+                    "medium",
+                    f"`x-markdown-tokens` is {reported_tokens}, but Markdown body estimates ~{estimated_tokens} tokens.",
+                    "Compute `x-markdown-tokens` dynamically from the rendered Markdown response.",
+                    md_target_url,
+                )
+            else:
+                allowed_delta = max(50.0, estimated_tokens * (token_tolerance_pct / 100.0))
+                delta = abs(reported_tokens - estimated_tokens)
+                tokens_within_tolerance = delta <= allowed_delta
+                if not tokens_within_tolerance:
+                    add_finding(
+                        "md_tokens_header_inaccurate",
+                        "medium",
+                        f"`x-markdown-tokens` ({reported_tokens}) diverges from len(md)/4 estimate ({estimated_tokens}) by {delta} tokens (> {token_tolerance_pct:.0f}% / 50-token tolerance).",
+                        "Recalculate `x-markdown-tokens` from the actual Markdown payload.",
+                        md_target_url,
+                    )
+    return estimated_tokens, reported_tokens, reported_tokens_raw, tokens_within_tolerance
+
+
+def _check_canonical_header(
+    md_http_links,
+    m_hdrs,
+    add_finding,
+    url,
+    md_target_url,
+    expected_norm,
+    md_valid_base,
+):
+    md_canon_entries = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
+    md_canonical_links = [lk["href"] for lk in md_canon_entries]
+    has_canonical_link: bool | None = None
+    canonical_matches_url: bool | None = None
+    if m_hdrs:
+        has_canonical_link = bool(md_canonical_links)
+        if not md_canonical_links:
+            add_finding(
+                "md_missing_canonical_link",
+                "medium",
+                "Markdown response is missing RFC 8288 `Link: <canonical-url>; rel=\"canonical\"` header.",
+                "Emit `Link: <https://your-site/page>; rel=\"canonical\"` on Markdown responses.",
+                md_target_url,
+            )
+        elif expected_norm is not None:
+            canonical_matches_url = any(
+                (cn := _try_norm_compare_url(lk.get("raw_href", lk["href"]), base_url=md_valid_base)) is not None
+                and cn == expected_norm
+                for lk in md_canon_entries
+            )
+            if not canonical_matches_url:
+                add_finding(
+                    "md_canonical_link_mismatch",
+                    "high",
+                    f"Markdown RFC 8288 canonical Link ({md_canonical_links[0]}) does not match page URL ({url}).",
+                    "Point the Markdown Link rel=\"canonical\" header to the exact canonical HTML URL.",
+                    md_target_url,
+                )
+    return canonical_matches_url, has_canonical_link, md_canonical_links
+
+
+def _check_declared_links(
+    html_struct,
+    valid_base,
+    add_finding,
+    target_url,
+    html_http_links,
+    md_http_links,
+    md_valid_base,
+    md_target_url,
+):
+    for raw_alt in html_struct.get("html_alt_md_raw_hrefs", []):
+        if _try_norm_compare_url(raw_alt, base_url=valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed Markdown alternate link `{raw_alt}`.",
+                "Fix malformed href syntax on alternate link.",
+                target_url,
+            )
+    for lk in html_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_compare_url(raw_lk, base_url=valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed HTTP Link header URL `{raw_lk}`.",
+                "Fix malformed URL syntax in Link header.",
+                target_url,
+            )
+    for lk in md_http_links:
+        raw_lk = lk.get("raw_href", lk["href"])
+        if _try_norm_compare_url(raw_lk, base_url=md_valid_base) is None:
+            add_finding(
+                "md_invalid_link_url",
+                "medium",
+                f"Malformed HTTP Link header URL `{raw_lk}`.",
+                "Fix malformed URL syntax in Link header.",
+                md_target_url,
+            )
+
+
 def audit_md_parity(
     html: str,
     markdown: str,
@@ -554,35 +716,16 @@ def audit_md_parity(
     html_http_links = _parse_rfc8288_links(h_hdrs.get("link", []), base_url=valid_base)
     md_http_links = _parse_rfc8288_links(m_hdrs.get("link", []), base_url=md_valid_base)
 
-    for raw_alt in html_struct.get("html_alt_md_raw_hrefs", []):
-        if _try_norm_compare_url(raw_alt, base_url=valid_base) is None:
-            add_finding(
-                "md_invalid_link_url",
-                "medium",
-                f"Malformed Markdown alternate link `{raw_alt}`.",
-                "Fix malformed href syntax on alternate link.",
-                target_url,
-            )
-    for lk in html_http_links:
-        raw_lk = lk.get("raw_href", lk["href"])
-        if _try_norm_compare_url(raw_lk, base_url=valid_base) is None:
-            add_finding(
-                "md_invalid_link_url",
-                "medium",
-                f"Malformed HTTP Link header URL `{raw_lk}`.",
-                "Fix malformed URL syntax in Link header.",
-                target_url,
-            )
-    for lk in md_http_links:
-        raw_lk = lk.get("raw_href", lk["href"])
-        if _try_norm_compare_url(raw_lk, base_url=md_valid_base) is None:
-            add_finding(
-                "md_invalid_link_url",
-                "medium",
-                f"Malformed HTTP Link header URL `{raw_lk}`.",
-                "Fix malformed URL syntax in Link header.",
-                md_target_url,
-            )
+    _check_declared_links(
+        html_struct=html_struct,
+        valid_base=valid_base,
+        add_finding=add_finding,
+        target_url=target_url,
+        html_http_links=html_http_links,
+        md_http_links=md_http_links,
+        md_valid_base=md_valid_base,
+        md_target_url=md_target_url,
+    )
 
     http_alt_md = [
         lk["href"]
@@ -612,34 +755,15 @@ def audit_md_parity(
     elif html_tag_alt_md:
         has_alternate_link = True
 
-    md_canon_entries = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
-    md_canonical_links = [lk["href"] for lk in md_canon_entries]
-    has_canonical_link: bool | None = None
-    canonical_matches_url: bool | None = None
-    if m_hdrs:
-        has_canonical_link = bool(md_canonical_links)
-        if not md_canonical_links:
-            add_finding(
-                "md_missing_canonical_link",
-                "medium",
-                "Markdown response is missing RFC 8288 `Link: <canonical-url>; rel=\"canonical\"` header.",
-                "Emit `Link: <https://your-site/page>; rel=\"canonical\"` on Markdown responses.",
-                md_target_url,
-            )
-        elif expected_norm is not None:
-            canonical_matches_url = any(
-                (cn := _try_norm_compare_url(lk.get("raw_href", lk["href"]), base_url=md_valid_base)) is not None
-                and cn == expected_norm
-                for lk in md_canon_entries
-            )
-            if not canonical_matches_url:
-                add_finding(
-                    "md_canonical_link_mismatch",
-                    "high",
-                    f"Markdown RFC 8288 canonical Link ({md_canonical_links[0]}) does not match page URL ({url}).",
-                    "Point the Markdown Link rel=\"canonical\" header to the exact canonical HTML URL.",
-                    md_target_url,
-                )
+    canonical_matches_url, has_canonical_link, md_canonical_links = _check_canonical_header(
+        md_http_links,
+        m_hdrs,
+        add_finding,
+        url,
+        md_target_url,
+        expected_norm,
+        md_valid_base,
+    )
 
     # 5. X-Robots-Tag: noindex on Markdown response
     x_robots_noindex: bool | None = None
@@ -655,50 +779,13 @@ def audit_md_parity(
             )
 
     # 6. x-markdown-tokens presence and accuracy
-    estimated_tokens = md_struct["estimated_tokens"]
-    reported_tokens_raw = _first_header(m_hdrs, "x-markdown-tokens") if m_hdrs else ""
-    reported_tokens: int | None = None
-    tokens_within_tolerance: bool | None = None
-    if m_hdrs:
-        if not reported_tokens_raw:
-            add_finding(
-                "md_missing_tokens_header",
-                "low",
-                f"Markdown response is missing `x-markdown-tokens` header (estimated ~{estimated_tokens} tokens).",
-                "Emit `x-markdown-tokens: <int>` approximating token budget (~len(markdown)/4) for agent context planning.",
-                md_target_url,
-            )
-        elif not re.fullmatch(r"\d+", reported_tokens_raw.strip()):
-            add_finding(
-                "md_invalid_tokens_header",
-                "medium",
-                f"Invalid non-integer `x-markdown-tokens` header value: {reported_tokens_raw!r}.",
-                "Set `x-markdown-tokens` to a positive integer token count.",
-                md_target_url,
-            )
-        else:
-            reported_tokens = int(reported_tokens_raw.strip())
-            if reported_tokens <= 0 and estimated_tokens > 0:
-                tokens_within_tolerance = False
-                add_finding(
-                    "md_tokens_header_inaccurate",
-                    "medium",
-                    f"`x-markdown-tokens` is {reported_tokens}, but Markdown body estimates ~{estimated_tokens} tokens.",
-                    "Compute `x-markdown-tokens` dynamically from the rendered Markdown response.",
-                    md_target_url,
-                )
-            else:
-                allowed_delta = max(50.0, estimated_tokens * (token_tolerance_pct / 100.0))
-                delta = abs(reported_tokens - estimated_tokens)
-                tokens_within_tolerance = delta <= allowed_delta
-                if not tokens_within_tolerance:
-                    add_finding(
-                        "md_tokens_header_inaccurate",
-                        "medium",
-                        f"`x-markdown-tokens` ({reported_tokens}) diverges from len(md)/4 estimate ({estimated_tokens}) by {delta} tokens (> {token_tolerance_pct:.0f}% / 50-token tolerance).",
-                        "Recalculate `x-markdown-tokens` from the actual Markdown payload.",
-                        md_target_url,
-                    )
+    estimated_tokens, reported_tokens, reported_tokens_raw, tokens_within_tolerance = _check_token_header(
+        md_struct,
+        m_hdrs,
+        add_finding,
+        md_target_url,
+        token_tolerance_pct,
+    )
 
     # 7. Content-Signal / Content-Usage
     md_signal = _parse_policy_kv(_first_header(m_hdrs, "content-signal"))
@@ -741,35 +828,12 @@ def audit_md_parity(
                 )
 
     # 8. Fail-closed cookie bypass probe
-    cookie_probe_checked = bool(c_hdrs) or cookie_probe_status is not None
-    cookie_bypass_ok: bool | None = None
-    cookie_media = _media_type(_first_header(c_hdrs, "content-type"))
-    cookie_cc = _first_header(c_hdrs, "cache-control")
-    cookie_cc_tokens = {
-        tok.strip().lower().split("=", 1)[0]
-        for tok in cookie_cc.split(",")
-        if tok.strip()
-    }
-    if cookie_probe_checked:
-        served_md_with_cookie = cookie_media == "text/markdown"
-        has_private_or_no_store = bool(cookie_cc_tokens & {"private", "no-store"})
-        cookie_bypass_ok = (not served_md_with_cookie) and has_private_or_no_store
-        if served_md_with_cookie:
-            add_finding(
-                "md_cookie_bypass_failed",
-                "high",
-                "Cookie probe (`Cookie: session=probe` + `Accept: text/markdown`) returned `text/markdown` instead of failing closed to `text/html`.",
-                "Bypass Markdown content negotiation whenever a Cookie header is present and return `text/html` with `Cache-Control: private, no-store`.",
-                target_url,
-            )
-        if not has_private_or_no_store:
-            add_finding(
-                "md_cookie_bypass_cacheable",
-                "medium",
-                f"Cookie probe response `Cache-Control` ({cookie_cc or 'missing'}) lacks `private` or `no-store`.",
-                "Emit `Cache-Control: private, no-store` when handling requests carrying a Cookie header.",
-                target_url,
-            )
+    cookie_bypass_ok, cookie_cc, cookie_media, cookie_probe_checked = _check_cookie_probe(
+        c_hdrs,
+        cookie_probe_status,
+        add_finding,
+        target_url,
+    )
 
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:

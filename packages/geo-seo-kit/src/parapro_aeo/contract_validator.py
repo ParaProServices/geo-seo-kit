@@ -1218,6 +1218,22 @@ def _validate_scoreboard(payload: Any) -> None:
     )
 
 
+def _validate_semantic_pairs(obj, path, pair_str_keys, pair_num_keys, pair_bool_keys):
+    for pair_list_k in ("cannibalization_pairs", "broken_cluster_link_gaps", "semantic_outliers"):
+        items = _req_list_of_dicts(_req_key(obj, pair_list_k, path), f"{path}.{pair_list_k}")
+        for idx, it in enumerate(items):
+            ip = f"{path}.{pair_list_k}[{idx}]"
+            if pair_list_k == "semantic_outliers":
+                _req_str(_req_key(it, "url", ip), f"{ip}.url", non_empty=True)
+            for sk in pair_str_keys:
+                _opt_str(it, sk, ip, nullable=True)
+            for nk in pair_num_keys:
+                _opt_num(it, nk, ip, nullable=True)
+            for bk in pair_bool_keys:
+                _opt_bool(it, bk, ip, nullable=True)
+            _reject_unexpected_keys(it, frozenset({*pair_str_keys, *pair_num_keys, *pair_bool_keys}), ip)
+
+
 def _validate_semantic_audit(payload: Any) -> None:
     path = "semantic-audit"
     obj = _req_dict(payload, path)
@@ -1296,19 +1312,7 @@ def _validate_semantic_audit(payload: Any) -> None:
         "z_score",
     )
     pair_bool_keys = ("same_category", "links_missing")
-    for pair_list_k in ("cannibalization_pairs", "broken_cluster_link_gaps", "semantic_outliers"):
-        items = _req_list_of_dicts(_req_key(obj, pair_list_k, path), f"{path}.{pair_list_k}")
-        for idx, it in enumerate(items):
-            ip = f"{path}.{pair_list_k}[{idx}]"
-            if pair_list_k == "semantic_outliers":
-                _req_str(_req_key(it, "url", ip), f"{ip}.url", non_empty=True)
-            for sk in pair_str_keys:
-                _opt_str(it, sk, ip, nullable=True)
-            for nk in pair_num_keys:
-                _opt_num(it, nk, ip, nullable=True)
-            for bk in pair_bool_keys:
-                _opt_bool(it, bk, ip, nullable=True)
-            _reject_unexpected_keys(it, frozenset({*pair_str_keys, *pair_num_keys, *pair_bool_keys}), ip)
+    _validate_semantic_pairs(obj, path, pair_str_keys, pair_num_keys, pair_bool_keys)
 
     pages = _req_list_of_dicts(_req_key(obj, "pages", path), f"{path}.pages")
     for idx, pg in enumerate(pages):
@@ -1523,6 +1527,45 @@ def _validate_bot_entry(entry: dict[str, Any], path: str, *, require_name: bool)
     )
 
 
+def _validate_spoof_summary(obj, path):
+    if "spoofed_ua_summary" in obj and obj["spoofed_ua_summary"] is not None:
+        su = _req_dict(obj["spoofed_ua_summary"], f"{path}.spoofed_ua_summary")
+        sup = f"{path}.spoofed_ua_summary"
+        _opt_bool(su, "detected", sup)
+        for ik in ("total_hits", "chrome_58_hits", "disguised_browser_hits"):
+            _opt_int(su, ik, sup, min_val=0)
+        if "reasons" in su and su["reasons"] is not None:
+            rmap = _req_dict(su["reasons"], f"{sup}.reasons")
+            for rk, rv in rmap.items():
+                _req_str(rk, f"{sup}.reasons key", non_empty=True)
+                _req_int(rv, f"{sup}.reasons[{rk!r}]", min_val=0)
+        if "top_asns" in su and su["top_asns"] is not None:
+            _validate_key_hits_list(su["top_asns"], f"{sup}.top_asns", "asn")
+        if "top_ips" in su and su["top_ips"] is not None:
+            _validate_key_hits_list(su["top_ips"], f"{sup}.top_ips", "ip")
+        if "top_paths" in su and su["top_paths"] is not None:
+            _validate_path_hit_list(su["top_paths"], f"{sup}.top_paths")
+        if "sample_user_agents" in su and su["sample_user_agents"] is not None:
+            _req_list_of_strs(su["sample_user_agents"], f"{sup}.sample_user_agents")
+        _reject_unexpected_keys(
+            su,
+            frozenset(
+                {
+                    "detected",
+                    "total_hits",
+                    "chrome_58_hits",
+                    "disguised_browser_hits",
+                    "reasons",
+                    "top_asns",
+                    "top_ips",
+                    "top_paths",
+                    "sample_user_agents",
+                }
+            ),
+            sup,
+        )
+
+
 def _validate_bot_logs(payload: Any) -> None:
     path = "bot-logs"
     obj = _req_dict(payload, path)
@@ -1612,42 +1655,7 @@ def _validate_bot_logs(payload: Any) -> None:
             fsp,
         )
 
-    if "spoofed_ua_summary" in obj and obj["spoofed_ua_summary"] is not None:
-        su = _req_dict(obj["spoofed_ua_summary"], f"{path}.spoofed_ua_summary")
-        sup = f"{path}.spoofed_ua_summary"
-        _opt_bool(su, "detected", sup)
-        for ik in ("total_hits", "chrome_58_hits", "disguised_browser_hits"):
-            _opt_int(su, ik, sup, min_val=0)
-        if "reasons" in su and su["reasons"] is not None:
-            rmap = _req_dict(su["reasons"], f"{sup}.reasons")
-            for rk, rv in rmap.items():
-                _req_str(rk, f"{sup}.reasons key", non_empty=True)
-                _req_int(rv, f"{sup}.reasons[{rk!r}]", min_val=0)
-        if "top_asns" in su and su["top_asns"] is not None:
-            _validate_key_hits_list(su["top_asns"], f"{sup}.top_asns", "asn")
-        if "top_ips" in su and su["top_ips"] is not None:
-            _validate_key_hits_list(su["top_ips"], f"{sup}.top_ips", "ip")
-        if "top_paths" in su and su["top_paths"] is not None:
-            _validate_path_hit_list(su["top_paths"], f"{sup}.top_paths")
-        if "sample_user_agents" in su and su["sample_user_agents"] is not None:
-            _req_list_of_strs(su["sample_user_agents"], f"{sup}.sample_user_agents")
-        _reject_unexpected_keys(
-            su,
-            frozenset(
-                {
-                    "detected",
-                    "total_hits",
-                    "chrome_58_hits",
-                    "disguised_browser_hits",
-                    "reasons",
-                    "top_asns",
-                    "top_ips",
-                    "top_paths",
-                    "sample_user_agents",
-                }
-            ),
-            sup,
-        )
+    _validate_spoof_summary(obj, path)
 
     if "signature_agents" in obj and obj["signature_agents"] is not None:
         sa = _req_dict(obj["signature_agents"], f"{path}.signature_agents")
@@ -2248,130 +2256,256 @@ def validate_search_diagnostics(obj: dict, path: str) -> None:
                 _fail(wp, "inconsistent query gap")
 
 
-def _validate_ctr_audit(payload: Any) -> None:
-    path = "ctr-audit"
-    obj = _req_dict(payload, path)
-    _req_schema(obj, "geo-seo-kit.ctr-audit.v1", path)
-    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
-    _req_literal(_req_key(obj, "ctr_unit", path), "fraction_0_to_1", f"{path}.ctr_unit")
-    _opt_str(obj, "source_path", path, nullable=True)
-    _opt_str(obj, "file_path", path, nullable=True)
-    wcv = _req_list(_req_key(obj, "width_confidence_values", path), f"{path}.width_confidence_values")
-    for idx, item in enumerate(wcv):
-        if item is not None:
-            _req_enum(item, WIDTH_CONFIDENCE_ENUM, f"{path}.width_confidence_values[{idx}]")
+def _validate_ctr_totals(
+    opps,
+    total_missed_clicks,
+    smp,
+    snips,
+    sm,
+    offset,
+    ret_opps,
+    total_opps,
+    ret_snips,
+    total_snips,
+    returned_rows,
+    total_rows,
+    rows_by_key,
+    path,
+    rows,
+    seen_opp_keys,
+):
+    returned_missed_sum = round(sum(float(o["estimated_missed_clicks"]) for o in opps), 2)
+    if total_missed_clicks + 1e-6 < returned_missed_sum:
+        _fail(
+            f"{smp}.total_estimated_missed_clicks",
+            f"total_estimated_missed_clicks ({total_missed_clicks}) < returned opportunities sum ({returned_missed_sum:.2f})",
+        )
+    returned_snip_flagged = sum(1 for s in snips if s["snippet_flagged"] is True)
+    if sm["pages_with_snippet_issues"] < returned_snip_flagged:
+        _fail(
+            f"{smp}.pages_with_snippet_issues",
+            f"pages_with_snippet_issues ({sm['pages_with_snippet_issues']}) < returned flagged page_snippets ({returned_snip_flagged})",
+        )
 
-    cs = _req_dict(_req_key(obj, "curve_source", path), f"{path}.curve_source")
-    cs_known = ("schema", "version", "curve_name", "source_note", "loaded_from", "disclaimer")
-    for sk in cs_known:
-        _opt_str(cs, sk, f"{path}.curve_source", nullable=True)
-    # Allow extra string-only metadata notes (dropped by P2 projection) while rejecting any non-scalar/list/dict
-    _validate_extra_scalar_only_keys(cs, frozenset(cs_known), f"{path}.curve_source")
+    # Aggregate summary & full-population reconciliation when full slices are returned (Astra R11-B1 + R11-H1 + R12-B1)
+    if offset == 0 and ret_opps == total_opps:
+        if abs(total_missed_clicks - returned_missed_sum) > 1e-6:
+            _fail(
+                f"{smp}.total_estimated_missed_clicks",
+                f"total_estimated_missed_clicks ({total_missed_clicks}) != exact two-decimal sum(opportunities.estimated_missed_clicks) ({returned_missed_sum:.2f})",
+            )
+    if offset == 0 and ret_snips == total_snips:
+        if sm["pages_with_snippet_issues"] != returned_snip_flagged:
+            _fail(
+                f"{smp}.pages_with_snippet_issues",
+                f"pages_with_snippet_issues ({sm['pages_with_snippet_issues']}) != count(page_snippets[snippet_flagged=True]) ({returned_snip_flagged})",
+            )
+        actual_low_wc = sum(1 for s in snips if s.get("width_confidence") == "low")
+        if sm["low_width_confidence_pages"] != actual_low_wc:
+            _fail(
+                f"{smp}.low_width_confidence_pages",
+                f"low_width_confidence_pages ({sm['low_width_confidence_pages']}) != count(width_confidence=='low') ({actual_low_wc})",
+            )
+        actual_t_trunc = sum(
+            1 for s in snips if any(isinstance(i, dict) and i.get("code") == "title_truncated_desktop" for i in s["issues"])
+        )
+        if sm["titles_truncated_desktop"] != actual_t_trunc:
+            _fail(
+                f"{smp}.titles_truncated_desktop",
+                f"titles_truncated_desktop ({sm['titles_truncated_desktop']}) != actual ({actual_t_trunc})",
+            )
+        actual_t_risk = sum(
+            1 for s in snips if any(isinstance(i, dict) and i.get("code") == "title_truncation_risk" for i in s["issues"])
+        )
+        if sm["titles_truncation_risk"] != actual_t_risk:
+            _fail(
+                f"{smp}.titles_truncation_risk",
+                f"titles_truncation_risk ({sm['titles_truncation_risk']}) != actual ({actual_t_risk})",
+            )
+        actual_d_trunc = sum(
+            1 for s in snips if any(isinstance(i, dict) and i.get("code") == "desc_truncated_desktop" for i in s["issues"])
+        )
+        if sm["descs_truncated_desktop"] != actual_d_trunc:
+            _fail(
+                f"{smp}.descs_truncated_desktop",
+                f"descs_truncated_desktop ({sm['descs_truncated_desktop']}) != actual ({actual_d_trunc})",
+            )
+    if offset == 0 and returned_rows == total_rows:
+        for idx, opp in enumerate(opps):
+            opp_key = (opp.get("canonical_url"), opp.get("query"))
+            if opp_key not in rows_by_key:
+                _fail(
+                    f"{path}.opportunities[{idx}]",
+                    f"opportunity {opp_key!r} not found in full rows population",
+                )
+        flagged_rows = [r for r in rows if r["flagged"] is True]
+        actual_flagged_rows = len(flagged_rows)
+        if actual_flagged_rows != total_opps:
+            _fail(
+                f"{smp}.flagged_opportunities",
+                f"flagged_opportunities ({total_opps}) != count(rows[flagged=True]) ({actual_flagged_rows})",
+            )
+        if all("ctr_underperforming" in r for r in rows):
+            actual_underperf = sum(1 for r in rows if r["ctr_underperforming"] is True)
+            if sm["ctr_underperforming_count"] != actual_underperf:
+                _fail(
+                    f"{smp}.ctr_underperforming_count",
+                    f"ctr_underperforming_count ({sm['ctr_underperforming_count']}) != count(rows[ctr_underperforming=True]) ({actual_underperf})",
+                )
+        if ret_opps == total_opps:
+            flagged_row_keys = {(r.get("canonical_url"), r.get("query")) for r in flagged_rows}
+            if seen_opp_keys != flagged_row_keys:
+                _fail(
+                    f"{path}.opportunities",
+                    f"opportunities identity set {sorted(seen_opp_keys, key=str)!r} != rows[flagged=True] identity set {sorted(flagged_row_keys, key=str)!r}",
+                )
 
-    ws = _req_dict(_req_key(obj, "widths_source", path), f"{path}.widths_source")
-    wsp = f"{path}.widths_source"
-    ws_str_keys = ("schema", "version", "loaded_from", "disclaimer")
-    for sk in ws_str_keys:
-        _opt_str(ws, sk, wsp, nullable=True)
-    if "thresholds" in ws and ws["thresholds"] is not None:
-        wst = _req_dict(ws["thresholds"], f"{wsp}.thresholds")
-        for tk, tv in wst.items():
-            _req_str(tk, f"{wsp}.thresholds key", non_empty=True)
-            _req_num(tv, f"{wsp}.thresholds.{tk}", min_val=0.0)
-    _reject_unexpected_keys(ws, frozenset({*ws_str_keys, "thresholds"}), wsp)
 
-    jc = _req_dict(_req_key(obj, "join_contract", path), f"{path}.join_contract")
-    jcp = f"{path}.join_contract"
-    _req_str(_req_key(jc, "join_mode", jcp), f"{jcp}.join_mode", non_empty=True)
-    if "canonicalization_rules" in jc:
-        _req_list_of_strs(jc["canonicalization_rules"], f"{jcp}.canonicalization_rules", non_empty_items=True)
-    jc_ints = (
-        "gsc_rows_input",
-        "gsc_rows_evaluated",
-        "skipped_generative_ai_rows",
-        "skipped_out_of_range_rows",
-        "skipped_invalid_rows",
-        "pages_provided",
-        "joined_matches",
-        "unmatched_gsc_urls",
-    )
-    for ik in jc_ints:
-        _opt_int(jc, ik, jcp, min_val=0)
-    _reject_unexpected_keys(jc, frozenset({"join_mode", "canonicalization_rules", *jc_ints}), jcp)
+def _validate_ctr_offsets(
+    returned_rows,
+    offset,
+    total_rows,
+    pp,
+    ret_opps,
+    total_opps,
+    ret_snips,
+    total_snips,
+    snips_truncated,
+    byte_capped,
+    truncated,
+    next_offset_raw,
+    limit,
+):
+    if returned_rows > 0 and (offset >= total_rows or offset + returned_rows > total_rows):
+        _fail(
+            f"{pp}.offset",
+            f"offset ({offset}) + returned_rows ({returned_rows}) exceeds total_rows ({total_rows})",
+        )
+    if ret_opps > 0 and (offset >= total_opps or offset + ret_opps > total_opps):
+        _fail(
+            f"{pp}.offset",
+            f"offset ({offset}) + returned_opportunities ({ret_opps}) exceeds total_opportunities ({total_opps})",
+        )
+    if ret_snips > 0 and (offset >= total_snips or offset + ret_snips > total_snips):
+        _fail(
+            f"{pp}.offset",
+            f"offset ({offset}) + returned_page_snippets ({ret_snips}) exceeds total_page_snippets ({total_snips})",
+        )
+    # Explicit past-end empty-page pagination semantics (Astra R12-M3)
+    if offset >= total_rows and returned_rows != 0:
+        _fail(
+            f"{pp}.returned_rows",
+            f"offset ({offset}) >= total_rows ({total_rows}) requires returned_rows=0, got {returned_rows}",
+        )
+    if offset >= total_opps and ret_opps != 0:
+        _fail(
+            f"{pp}.returned_opportunities",
+            f"offset ({offset}) >= total_opportunities ({total_opps}) requires returned_opportunities=0, got {ret_opps}",
+        )
+    if offset >= total_snips and (ret_snips != 0 or snips_truncated is not False):
+        _fail(
+            f"{pp}.returned_page_snippets",
+            f"offset ({offset}) >= total_page_snippets ({total_snips}) requires returned_page_snippets=0 and page_snippets_truncated=False",
+        )
+    if offset >= max(total_rows, total_opps, total_snips):
+        if (
+            returned_rows != 0
+            or ret_opps != 0
+            or ret_snips != 0
+            or snips_truncated is not False
+            or byte_capped is not False
+            or truncated is not False
+            or next_offset_raw is not None
+        ):
+            _fail(
+                pp,
+                f"out-of-range offset ({offset}) >= max collection size ({max(total_rows, total_opps, total_snips)}) requires empty non-truncated page with next_offset=None",
+            )
+    avail_rows = max(0, min(limit, total_rows - offset))
+    avail_opps = max(0, min(limit, total_opps - offset))
+    avail_snips = max(0, min(limit, total_snips - offset))
+    if not byte_capped:
+        if returned_rows != avail_rows:
+            _fail(
+                f"{pp}.returned_rows",
+                f"returned_rows ({returned_rows}) != expected un-capped slice size ({avail_rows}) for offset={offset}, limit={limit}, total_rows={total_rows}",
+            )
+        if ret_opps != avail_opps:
+            _fail(
+                f"{pp}.returned_opportunities",
+                f"returned_opportunities ({ret_opps}) != expected un-capped slice size ({avail_opps}) for offset={offset}, limit={limit}, total_opportunities={total_opps}",
+            )
+        if ret_snips != avail_snips:
+            _fail(
+                f"{pp}.returned_page_snippets",
+                f"returned_page_snippets ({ret_snips}) != expected un-capped slice size ({avail_snips}) for offset={offset}, limit={limit}, total_page_snippets={total_snips}",
+            )
+    else:
+        # Canonical shared-width byte-capped pagination consistency matching ctr_audit_proto.py:1137-1169 (Astra R11-H1)
+        cand_max = max(avail_rows, avail_opps, avail_snips)
+        if cand_max < 2:
+            _fail(
+                f"{pp}.byte_capped",
+                f"byte_capped=True impossible when max available slice width cand_max={cand_max} < 2",
+            )
+        cap_width = max(returned_rows, ret_opps, ret_snips)
+        if cap_width < 1 or cap_width >= cand_max:
+            _fail(
+                pp,
+                f"byte_capped=True requires common capped slice width in [1, {cand_max - 1}], got max_returned={cap_width}",
+            )
+        if returned_rows != min(cap_width, avail_rows):
+            _fail(
+                f"{pp}.returned_rows",
+                f"byte_capped=True inconsistent returned_rows ({returned_rows}) != min(cap_width={cap_width}, avail_rows={avail_rows})",
+            )
+        if ret_opps != min(cap_width, avail_opps):
+            _fail(
+                f"{pp}.returned_opportunities",
+                f"byte_capped=True inconsistent returned_opportunities ({ret_opps}) != min(cap_width={cap_width}, avail_opps={avail_opps})",
+            )
+        if ret_snips != min(cap_width, avail_snips):
+            _fail(
+                f"{pp}.returned_page_snippets",
+                f"byte_capped=True inconsistent returned_page_snippets ({ret_snips}) != min(cap_width={cap_width}, avail_snips={avail_snips})",
+            )
 
-    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
-    smp = f"{path}.summary"
-    sm_req_ints = (
-        "total_gsc_rows",
-        "skipped_generative_ai_rows",
-        "skipped_out_of_range_rows",
-        "skipped_invalid_rows",
-        "ctr_mismatch_warnings",
-        "flagged_opportunities",
-        "ctr_underperforming_count",
-        "below_impressions_skipped",
-        "pages_audited",
-        "pages_with_snippet_issues",
-        "low_width_confidence_pages",
-        "titles_truncated_desktop",
-        "titles_truncation_risk",
-        "descs_truncated_desktop",
-    )
-    for ik in sm_req_ints:
-        _req_int(_req_key(sm, ik, smp), f"{smp}.{ik}", min_val=0)
-    total_missed_clicks = _req_num(
-        _req_key(sm, "total_estimated_missed_clicks", smp),
-        f"{smp}.total_estimated_missed_clicks",
-        min_val=0.0,
-    )
-    _reject_unexpected_keys(
-        sm,
-        frozenset({*sm_req_ints, "total_estimated_missed_clicks"}),
-        smp,
-    )
+    rows_trunc = (offset + returned_rows) < total_rows
+    opps_trunc = (offset + ret_opps) < total_opps
+    snips_trunc = (offset + ret_snips) < total_snips
+    if snips_truncated != snips_trunc:
+        _fail(
+            f"{pp}.page_snippets_truncated",
+            f"page_snippets_truncated ({snips_truncated}) != ((offset + returned_page_snippets) < total_page_snippets) ({snips_trunc})",
+        )
+    exp_truncated = rows_trunc or opps_trunc or snips_trunc or byte_capped
+    if truncated != exp_truncated:
+        _fail(
+            f"{pp}.truncated",
+            f"truncated ({truncated}) != expected ({exp_truncated}) given slice/total/byte_capped state",
+        )
+    if truncated:
+        exp_next = (
+            offset + returned_rows
+            if rows_trunc
+            else (
+                offset + ret_opps
+                if opps_trunc
+                else (offset + ret_snips if snips_trunc else None)
+            )
+        )
+        if next_offset_raw is None or next_offset_raw <= offset or next_offset_raw != exp_next:
+            _fail(
+                f"{pp}.next_offset",
+                f"truncated=True requires next_offset == {exp_next!r} (> offset={offset}), got {next_offset_raw!r}",
+            )
+    else:
+        if next_offset_raw is not None:
+            _fail(f"{pp}.next_offset", f"truncated=False requires next_offset=None, got {next_offset_raw!r}")
 
-    # ALL 14 pagination fields are strictly REQUIRED on ctr-audit.v1 (Astra R10-B1 + R10-H1)
-    pag = _req_dict(_req_key(obj, "pagination", path), f"{path}.pagination")
-    pp = f"{path}.pagination"
-    total_rows = _req_int(_req_key(pag, "total_rows", pp), f"{pp}.total_rows", min_val=0)
-    returned_rows = _req_int(_req_key(pag, "returned_rows", pp), f"{pp}.returned_rows", min_val=0)
-    total_opps = _req_int(_req_key(pag, "total_opportunities", pp), f"{pp}.total_opportunities", min_val=0)
-    ret_opps = _req_int(_req_key(pag, "returned_opportunities", pp), f"{pp}.returned_opportunities", min_val=0)
-    total_snips = _req_int(_req_key(pag, "total_page_snippets", pp), f"{pp}.total_page_snippets", min_val=0)
-    ret_snips = _req_int(_req_key(pag, "returned_page_snippets", pp), f"{pp}.returned_page_snippets", min_val=0)
-    snips_truncated = _req_bool(_req_key(pag, "page_snippets_truncated", pp), f"{pp}.page_snippets_truncated")
-    offset = _req_int(_req_key(pag, "offset", pp), f"{pp}.offset", min_val=0)
-    limit = _req_int(_req_key(pag, "limit", pp), f"{pp}.limit", min_val=1)
-    next_offset_raw = _req_key(pag, "next_offset", pp)
-    if next_offset_raw is not None:
-        _req_int(next_offset_raw, f"{pp}.next_offset", min_val=0)
-    byte_capped = _req_bool(_req_key(pag, "byte_capped", pp), f"{pp}.byte_capped")
-    _req_int(_req_key(pag, "max_response_bytes", pp), f"{pp}.max_response_bytes", min_val=1)
-    truncated = _req_bool(_req_key(pag, "truncated", pp), f"{pp}.truncated")
-    summary_only = _req_bool(_req_key(pag, "summary_only", pp), f"{pp}.summary_only")
-    _reject_unexpected_keys(
-        pag,
-        frozenset(
-            {
-                "total_rows",
-                "returned_rows",
-                "total_opportunities",
-                "returned_opportunities",
-                "total_page_snippets",
-                "returned_page_snippets",
-                "page_snippets_truncated",
-                "offset",
-                "limit",
-                "next_offset",
-                "byte_capped",
-                "max_response_bytes",
-                "truncated",
-                "summary_only",
-            }
-        ),
-        pp,
-    )
 
+
+def _validate_ctr_results(obj, path):
     th = _req_dict(_req_key(obj, "thresholds", path), f"{path}.thresholds")
     tp = f"{path}.thresholds"
     _opt_int(th, "min_impressions", tp, min_val=0)
@@ -2495,6 +2629,138 @@ def _validate_ctr_audit(payload: Any) -> None:
             snp,
         )
 
+    return opps, rows, rows_by_key, seen_opp_keys, snips
+
+
+def _validate_ctr_sources(obj, path):
+    wcv = _req_list(_req_key(obj, "width_confidence_values", path), f"{path}.width_confidence_values")
+    for idx, item in enumerate(wcv):
+        if item is not None:
+            _req_enum(item, WIDTH_CONFIDENCE_ENUM, f"{path}.width_confidence_values[{idx}]")
+
+    cs = _req_dict(_req_key(obj, "curve_source", path), f"{path}.curve_source")
+    cs_known = ("schema", "version", "curve_name", "source_note", "loaded_from", "disclaimer")
+    for sk in cs_known:
+        _opt_str(cs, sk, f"{path}.curve_source", nullable=True)
+    # Allow extra string-only metadata notes (dropped by P2 projection) while rejecting any non-scalar/list/dict
+    _validate_extra_scalar_only_keys(cs, frozenset(cs_known), f"{path}.curve_source")
+
+    ws = _req_dict(_req_key(obj, "widths_source", path), f"{path}.widths_source")
+    wsp = f"{path}.widths_source"
+    ws_str_keys = ("schema", "version", "loaded_from", "disclaimer")
+    for sk in ws_str_keys:
+        _opt_str(ws, sk, wsp, nullable=True)
+    if "thresholds" in ws and ws["thresholds"] is not None:
+        wst = _req_dict(ws["thresholds"], f"{wsp}.thresholds")
+        for tk, tv in wst.items():
+            _req_str(tk, f"{wsp}.thresholds key", non_empty=True)
+            _req_num(tv, f"{wsp}.thresholds.{tk}", min_val=0.0)
+    _reject_unexpected_keys(ws, frozenset({*ws_str_keys, "thresholds"}), wsp)
+
+    jc = _req_dict(_req_key(obj, "join_contract", path), f"{path}.join_contract")
+    jcp = f"{path}.join_contract"
+    _req_str(_req_key(jc, "join_mode", jcp), f"{jcp}.join_mode", non_empty=True)
+    if "canonicalization_rules" in jc:
+        _req_list_of_strs(jc["canonicalization_rules"], f"{jcp}.canonicalization_rules", non_empty_items=True)
+    jc_ints = (
+        "gsc_rows_input",
+        "gsc_rows_evaluated",
+        "skipped_generative_ai_rows",
+        "skipped_out_of_range_rows",
+        "skipped_invalid_rows",
+        "pages_provided",
+        "joined_matches",
+        "unmatched_gsc_urls",
+    )
+    for ik in jc_ints:
+        _opt_int(jc, ik, jcp, min_val=0)
+    _reject_unexpected_keys(jc, frozenset({"join_mode", "canonicalization_rules", *jc_ints}), jcp)
+
+
+def _validate_ctr_audit(payload: Any) -> None:
+    path = "ctr-audit"
+    obj = _req_dict(payload, path)
+    _req_schema(obj, "geo-seo-kit.ctr-audit.v1", path)
+    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
+    _req_literal(_req_key(obj, "ctr_unit", path), "fraction_0_to_1", f"{path}.ctr_unit")
+    _opt_str(obj, "source_path", path, nullable=True)
+    _opt_str(obj, "file_path", path, nullable=True)
+    _validate_ctr_sources(obj, path)
+
+    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
+    smp = f"{path}.summary"
+    sm_req_ints = (
+        "total_gsc_rows",
+        "skipped_generative_ai_rows",
+        "skipped_out_of_range_rows",
+        "skipped_invalid_rows",
+        "ctr_mismatch_warnings",
+        "flagged_opportunities",
+        "ctr_underperforming_count",
+        "below_impressions_skipped",
+        "pages_audited",
+        "pages_with_snippet_issues",
+        "low_width_confidence_pages",
+        "titles_truncated_desktop",
+        "titles_truncation_risk",
+        "descs_truncated_desktop",
+    )
+    for ik in sm_req_ints:
+        _req_int(_req_key(sm, ik, smp), f"{smp}.{ik}", min_val=0)
+    total_missed_clicks = _req_num(
+        _req_key(sm, "total_estimated_missed_clicks", smp),
+        f"{smp}.total_estimated_missed_clicks",
+        min_val=0.0,
+    )
+    _reject_unexpected_keys(
+        sm,
+        frozenset({*sm_req_ints, "total_estimated_missed_clicks"}),
+        smp,
+    )
+
+    # ALL 14 pagination fields are strictly REQUIRED on ctr-audit.v1 (Astra R10-B1 + R10-H1)
+    pag = _req_dict(_req_key(obj, "pagination", path), f"{path}.pagination")
+    pp = f"{path}.pagination"
+    total_rows = _req_int(_req_key(pag, "total_rows", pp), f"{pp}.total_rows", min_val=0)
+    returned_rows = _req_int(_req_key(pag, "returned_rows", pp), f"{pp}.returned_rows", min_val=0)
+    total_opps = _req_int(_req_key(pag, "total_opportunities", pp), f"{pp}.total_opportunities", min_val=0)
+    ret_opps = _req_int(_req_key(pag, "returned_opportunities", pp), f"{pp}.returned_opportunities", min_val=0)
+    total_snips = _req_int(_req_key(pag, "total_page_snippets", pp), f"{pp}.total_page_snippets", min_val=0)
+    ret_snips = _req_int(_req_key(pag, "returned_page_snippets", pp), f"{pp}.returned_page_snippets", min_val=0)
+    snips_truncated = _req_bool(_req_key(pag, "page_snippets_truncated", pp), f"{pp}.page_snippets_truncated")
+    offset = _req_int(_req_key(pag, "offset", pp), f"{pp}.offset", min_val=0)
+    limit = _req_int(_req_key(pag, "limit", pp), f"{pp}.limit", min_val=1)
+    next_offset_raw = _req_key(pag, "next_offset", pp)
+    if next_offset_raw is not None:
+        _req_int(next_offset_raw, f"{pp}.next_offset", min_val=0)
+    byte_capped = _req_bool(_req_key(pag, "byte_capped", pp), f"{pp}.byte_capped")
+    _req_int(_req_key(pag, "max_response_bytes", pp), f"{pp}.max_response_bytes", min_val=1)
+    truncated = _req_bool(_req_key(pag, "truncated", pp), f"{pp}.truncated")
+    summary_only = _req_bool(_req_key(pag, "summary_only", pp), f"{pp}.summary_only")
+    _reject_unexpected_keys(
+        pag,
+        frozenset(
+            {
+                "total_rows",
+                "returned_rows",
+                "total_opportunities",
+                "returned_opportunities",
+                "total_page_snippets",
+                "returned_page_snippets",
+                "page_snippets_truncated",
+                "offset",
+                "limit",
+                "next_offset",
+                "byte_capped",
+                "max_response_bytes",
+                "truncated",
+                "summary_only",
+            }
+        ),
+        pp,
+    )
+
+    opps, rows, rows_by_key, seen_opp_keys, snips = _validate_ctr_results(obj, path)
     # Cross-field pagination, offset/slice/continuation & aggregate reconciliation (Astra R9-B1 + R10-B1 + R10-H1)
     if returned_rows != len(rows):
         _fail(f"{pp}.returned_rows", f"returned_rows ({returned_rows}) != len(rows) ({len(rows)})")
@@ -2573,219 +2839,40 @@ def _validate_ctr_audit(payload: Any) -> None:
         if next_offset_raw is not None:
             _fail(f"{pp}.next_offset", "summary_only=True requires next_offset=None")
     else:
-        if returned_rows > 0 and (offset >= total_rows or offset + returned_rows > total_rows):
-            _fail(
-                f"{pp}.offset",
-                f"offset ({offset}) + returned_rows ({returned_rows}) exceeds total_rows ({total_rows})",
-            )
-        if ret_opps > 0 and (offset >= total_opps or offset + ret_opps > total_opps):
-            _fail(
-                f"{pp}.offset",
-                f"offset ({offset}) + returned_opportunities ({ret_opps}) exceeds total_opportunities ({total_opps})",
-            )
-        if ret_snips > 0 and (offset >= total_snips or offset + ret_snips > total_snips):
-            _fail(
-                f"{pp}.offset",
-                f"offset ({offset}) + returned_page_snippets ({ret_snips}) exceeds total_page_snippets ({total_snips})",
-            )
-        # Explicit past-end empty-page pagination semantics (Astra R12-M3)
-        if offset >= total_rows and returned_rows != 0:
-            _fail(
-                f"{pp}.returned_rows",
-                f"offset ({offset}) >= total_rows ({total_rows}) requires returned_rows=0, got {returned_rows}",
-            )
-        if offset >= total_opps and ret_opps != 0:
-            _fail(
-                f"{pp}.returned_opportunities",
-                f"offset ({offset}) >= total_opportunities ({total_opps}) requires returned_opportunities=0, got {ret_opps}",
-            )
-        if offset >= total_snips and (ret_snips != 0 or snips_truncated is not False):
-            _fail(
-                f"{pp}.returned_page_snippets",
-                f"offset ({offset}) >= total_page_snippets ({total_snips}) requires returned_page_snippets=0 and page_snippets_truncated=False",
-            )
-        if offset >= max(total_rows, total_opps, total_snips):
-            if (
-                returned_rows != 0
-                or ret_opps != 0
-                or ret_snips != 0
-                or snips_truncated is not False
-                or byte_capped is not False
-                or truncated is not False
-                or next_offset_raw is not None
-            ):
-                _fail(
-                    pp,
-                    f"out-of-range offset ({offset}) >= max collection size ({max(total_rows, total_opps, total_snips)}) requires empty non-truncated page with next_offset=None",
-                )
-        avail_rows = max(0, min(limit, total_rows - offset))
-        avail_opps = max(0, min(limit, total_opps - offset))
-        avail_snips = max(0, min(limit, total_snips - offset))
-        if not byte_capped:
-            if returned_rows != avail_rows:
-                _fail(
-                    f"{pp}.returned_rows",
-                    f"returned_rows ({returned_rows}) != expected un-capped slice size ({avail_rows}) for offset={offset}, limit={limit}, total_rows={total_rows}",
-                )
-            if ret_opps != avail_opps:
-                _fail(
-                    f"{pp}.returned_opportunities",
-                    f"returned_opportunities ({ret_opps}) != expected un-capped slice size ({avail_opps}) for offset={offset}, limit={limit}, total_opportunities={total_opps}",
-                )
-            if ret_snips != avail_snips:
-                _fail(
-                    f"{pp}.returned_page_snippets",
-                    f"returned_page_snippets ({ret_snips}) != expected un-capped slice size ({avail_snips}) for offset={offset}, limit={limit}, total_page_snippets={total_snips}",
-                )
-        else:
-            # Canonical shared-width byte-capped pagination consistency matching ctr_audit_proto.py:1137-1169 (Astra R11-H1)
-            cand_max = max(avail_rows, avail_opps, avail_snips)
-            if cand_max < 2:
-                _fail(
-                    f"{pp}.byte_capped",
-                    f"byte_capped=True impossible when max available slice width cand_max={cand_max} < 2",
-                )
-            cap_width = max(returned_rows, ret_opps, ret_snips)
-            if cap_width < 1 or cap_width >= cand_max:
-                _fail(
-                    pp,
-                    f"byte_capped=True requires common capped slice width in [1, {cand_max - 1}], got max_returned={cap_width}",
-                )
-            if returned_rows != min(cap_width, avail_rows):
-                _fail(
-                    f"{pp}.returned_rows",
-                    f"byte_capped=True inconsistent returned_rows ({returned_rows}) != min(cap_width={cap_width}, avail_rows={avail_rows})",
-                )
-            if ret_opps != min(cap_width, avail_opps):
-                _fail(
-                    f"{pp}.returned_opportunities",
-                    f"byte_capped=True inconsistent returned_opportunities ({ret_opps}) != min(cap_width={cap_width}, avail_opps={avail_opps})",
-                )
-            if ret_snips != min(cap_width, avail_snips):
-                _fail(
-                    f"{pp}.returned_page_snippets",
-                    f"byte_capped=True inconsistent returned_page_snippets ({ret_snips}) != min(cap_width={cap_width}, avail_snips={avail_snips})",
-                )
-
-        rows_trunc = (offset + returned_rows) < total_rows
-        opps_trunc = (offset + ret_opps) < total_opps
-        snips_trunc = (offset + ret_snips) < total_snips
-        if snips_truncated != snips_trunc:
-            _fail(
-                f"{pp}.page_snippets_truncated",
-                f"page_snippets_truncated ({snips_truncated}) != ((offset + returned_page_snippets) < total_page_snippets) ({snips_trunc})",
-            )
-        exp_truncated = rows_trunc or opps_trunc or snips_trunc or byte_capped
-        if truncated != exp_truncated:
-            _fail(
-                f"{pp}.truncated",
-                f"truncated ({truncated}) != expected ({exp_truncated}) given slice/total/byte_capped state",
-            )
-        if truncated:
-            exp_next = (
-                offset + returned_rows
-                if rows_trunc
-                else (
-                    offset + ret_opps
-                    if opps_trunc
-                    else (offset + ret_snips if snips_trunc else None)
-                )
-            )
-            if next_offset_raw is None or next_offset_raw <= offset or next_offset_raw != exp_next:
-                _fail(
-                    f"{pp}.next_offset",
-                    f"truncated=True requires next_offset == {exp_next!r} (> offset={offset}), got {next_offset_raw!r}",
-                )
-        else:
-            if next_offset_raw is not None:
-                _fail(f"{pp}.next_offset", f"truncated=False requires next_offset=None, got {next_offset_raw!r}")
-
+        _validate_ctr_offsets(
+            returned_rows=returned_rows,
+            offset=offset,
+            total_rows=total_rows,
+            pp=pp,
+            ret_opps=ret_opps,
+            total_opps=total_opps,
+            ret_snips=ret_snips,
+            total_snips=total_snips,
+            snips_truncated=snips_truncated,
+            byte_capped=byte_capped,
+            truncated=truncated,
+            next_offset_raw=next_offset_raw,
+            limit=limit,
+        )
         # Partial-page lower-bound invariants (even on paginated/byte-capped slices) (Astra R11-H1 + R12-B1)
-        returned_missed_sum = round(sum(float(o["estimated_missed_clicks"]) for o in opps), 2)
-        if total_missed_clicks + 1e-6 < returned_missed_sum:
-            _fail(
-                f"{smp}.total_estimated_missed_clicks",
-                f"total_estimated_missed_clicks ({total_missed_clicks}) < returned opportunities sum ({returned_missed_sum:.2f})",
-            )
-        returned_snip_flagged = sum(1 for s in snips if s["snippet_flagged"] is True)
-        if sm["pages_with_snippet_issues"] < returned_snip_flagged:
-            _fail(
-                f"{smp}.pages_with_snippet_issues",
-                f"pages_with_snippet_issues ({sm['pages_with_snippet_issues']}) < returned flagged page_snippets ({returned_snip_flagged})",
-            )
-
-        # Aggregate summary & full-population reconciliation when full slices are returned (Astra R11-B1 + R11-H1 + R12-B1)
-        if offset == 0 and ret_opps == total_opps:
-            if abs(total_missed_clicks - returned_missed_sum) > 1e-6:
-                _fail(
-                    f"{smp}.total_estimated_missed_clicks",
-                    f"total_estimated_missed_clicks ({total_missed_clicks}) != exact two-decimal sum(opportunities.estimated_missed_clicks) ({returned_missed_sum:.2f})",
-                )
-        if offset == 0 and ret_snips == total_snips:
-            if sm["pages_with_snippet_issues"] != returned_snip_flagged:
-                _fail(
-                    f"{smp}.pages_with_snippet_issues",
-                    f"pages_with_snippet_issues ({sm['pages_with_snippet_issues']}) != count(page_snippets[snippet_flagged=True]) ({returned_snip_flagged})",
-                )
-            actual_low_wc = sum(1 for s in snips if s.get("width_confidence") == "low")
-            if sm["low_width_confidence_pages"] != actual_low_wc:
-                _fail(
-                    f"{smp}.low_width_confidence_pages",
-                    f"low_width_confidence_pages ({sm['low_width_confidence_pages']}) != count(width_confidence=='low') ({actual_low_wc})",
-                )
-            actual_t_trunc = sum(
-                1 for s in snips if any(isinstance(i, dict) and i.get("code") == "title_truncated_desktop" for i in s["issues"])
-            )
-            if sm["titles_truncated_desktop"] != actual_t_trunc:
-                _fail(
-                    f"{smp}.titles_truncated_desktop",
-                    f"titles_truncated_desktop ({sm['titles_truncated_desktop']}) != actual ({actual_t_trunc})",
-                )
-            actual_t_risk = sum(
-                1 for s in snips if any(isinstance(i, dict) and i.get("code") == "title_truncation_risk" for i in s["issues"])
-            )
-            if sm["titles_truncation_risk"] != actual_t_risk:
-                _fail(
-                    f"{smp}.titles_truncation_risk",
-                    f"titles_truncation_risk ({sm['titles_truncation_risk']}) != actual ({actual_t_risk})",
-                )
-            actual_d_trunc = sum(
-                1 for s in snips if any(isinstance(i, dict) and i.get("code") == "desc_truncated_desktop" for i in s["issues"])
-            )
-            if sm["descs_truncated_desktop"] != actual_d_trunc:
-                _fail(
-                    f"{smp}.descs_truncated_desktop",
-                    f"descs_truncated_desktop ({sm['descs_truncated_desktop']}) != actual ({actual_d_trunc})",
-                )
-        if offset == 0 and returned_rows == total_rows:
-            for idx, opp in enumerate(opps):
-                opp_key = (opp.get("canonical_url"), opp.get("query"))
-                if opp_key not in rows_by_key:
-                    _fail(
-                        f"{path}.opportunities[{idx}]",
-                        f"opportunity {opp_key!r} not found in full rows population",
-                    )
-            flagged_rows = [r for r in rows if r["flagged"] is True]
-            actual_flagged_rows = len(flagged_rows)
-            if actual_flagged_rows != total_opps:
-                _fail(
-                    f"{smp}.flagged_opportunities",
-                    f"flagged_opportunities ({total_opps}) != count(rows[flagged=True]) ({actual_flagged_rows})",
-                )
-            if all("ctr_underperforming" in r for r in rows):
-                actual_underperf = sum(1 for r in rows if r["ctr_underperforming"] is True)
-                if sm["ctr_underperforming_count"] != actual_underperf:
-                    _fail(
-                        f"{smp}.ctr_underperforming_count",
-                        f"ctr_underperforming_count ({sm['ctr_underperforming_count']}) != count(rows[ctr_underperforming=True]) ({actual_underperf})",
-                    )
-            if ret_opps == total_opps:
-                flagged_row_keys = {(r.get("canonical_url"), r.get("query")) for r in flagged_rows}
-                if seen_opp_keys != flagged_row_keys:
-                    _fail(
-                        f"{path}.opportunities",
-                        f"opportunities identity set {sorted(seen_opp_keys, key=str)!r} != rows[flagged=True] identity set {sorted(flagged_row_keys, key=str)!r}",
-                    )
+        _validate_ctr_totals(
+            opps=opps,
+            total_missed_clicks=total_missed_clicks,
+            smp=smp,
+            snips=snips,
+            sm=sm,
+            offset=offset,
+            ret_opps=ret_opps,
+            total_opps=total_opps,
+            ret_snips=ret_snips,
+            total_snips=total_snips,
+            returned_rows=returned_rows,
+            total_rows=total_rows,
+            rows_by_key=rows_by_key,
+            path=path,
+            rows=rows,
+            seen_opp_keys=seen_opp_keys,
+        )
 
     _reject_unexpected_keys(
         obj,
@@ -2815,98 +2902,7 @@ def _validate_ctr_audit(payload: Any) -> None:
     validate_search_diagnostics(obj, path)
 
 
-def _validate_cro_audit(payload: Any) -> None:
-    path = "cro-audit"
-    obj = _req_dict(payload, path)
-    _req_schema(obj, "geo-seo-kit.cro-audit.v1", path)
-    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
-    _req_bool(_req_key(obj, "crawl_status_applied", path), f"{path}.crawl_status_applied")
-    _req_str(_req_key(obj, "disclaimer", path), f"{path}.disclaimer", non_empty=True)
-    _req_semver(_req_key(obj, "page_type_rules_version", path), f"{path}.page_type_rules_version")
-    _req_literal(_req_key(obj, "placement_model", path), "static_html_opening_dom", f"{path}.placement_model")
-
-    # ALL 6 summary fields are strictly REQUIRED & non-null (Astra R10-B1 + R10-H1)
-    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
-    smp = f"{path}.summary"
-    _req_int(_req_key(sm, "total_pages", smp), f"{smp}.total_pages", min_val=0)
-    _req_int(_req_key(sm, "passed_pages", smp), f"{smp}.passed_pages", min_val=0)
-    _req_int(_req_key(sm, "failed_pages", smp), f"{smp}.failed_pages", min_val=0)
-    _req_int(_req_key(sm, "excluded_unusable_ctas_total", smp), f"{smp}.excluded_unusable_ctas_total", min_val=0)
-    _req_num(_req_key(sm, "pass_rate_pct", smp), f"{smp}.pass_rate_pct", min_val=0.0, max_val=100.0)
-    bpt = _req_dict(_req_key(sm, "by_page_type", smp), f"{smp}.by_page_type")
-    for tk, tv in bpt.items():
-        _req_str(tk, f"{smp}.by_page_type key", non_empty=True)
-        tp = f"{smp}.by_page_type[{tk!r}]"
-        tvo = _req_dict(tv, tp)
-        for ik in ("total", "passed", "failed"):
-            _req_int(_req_key(tvo, ik, tp), f"{tp}.{ik}", min_val=0)
-        _reject_unexpected_keys(tvo, frozenset({"total", "passed", "failed"}), tp)
-    _reject_unexpected_keys(
-        sm,
-        frozenset({"total_pages", "passed_pages", "failed_pages", "excluded_unusable_ctas_total", "pass_rate_pct", "by_page_type"}),
-        smp,
-    )
-
-    if "evaluation_metrics" in obj and obj["evaluation_metrics"] is not None:
-        em = _req_dict(obj["evaluation_metrics"], f"{path}.evaluation_metrics")
-        emp = f"{path}.evaluation_metrics"
-        _opt_str(em, "positive_class", emp, non_empty=True)
-        for ik in ("labelled_count", "tp", "fp", "tn", "fn"):
-            _opt_int(em, ik, emp, min_val=0)
-        for nk in ("precision", "recall", "f1", "accuracy"):
-            _opt_num(em, nk, emp, min_val=0.0, max_val=1.0, nullable=True)
-        if "per_page_type" in em and em["per_page_type"] is not None:
-            ppt = _req_dict(em["per_page_type"], f"{emp}.per_page_type")
-            for ptk, ptv in ppt.items():
-                _req_str(ptk, f"{emp}.per_page_type key", non_empty=True)
-                ptp = f"{emp}.per_page_type[{ptk!r}]"
-                pto = _req_dict(ptv, ptp)
-                for ik in ("tp", "fp", "tn", "fn"):
-                    _opt_int(pto, ik, ptp, min_val=0)
-                _reject_unexpected_keys(pto, frozenset({"tp", "fp", "tn", "fn"}), ptp)
-        _reject_unexpected_keys(
-            em,
-            frozenset({"positive_class", "labelled_count", "tp", "fp", "tn", "fn", "precision", "recall", "f1", "accuracy", "per_page_type"}),
-            emp,
-        )
-
-    if "finding_level_metrics" in obj and obj["finding_level_metrics"] is not None:
-        fm = _req_dict(obj["finding_level_metrics"], f"{path}.finding_level_metrics")
-        fmp = f"{path}.finding_level_metrics"
-        for ik in ("labelled_pages", "exact_page_finding_matches", "tp", "fp", "tn", "fn"):
-            _opt_int(fm, ik, fmp, min_val=0)
-        for nk in ("precision", "recall", "f1", "exact_match_rate"):
-            _opt_num(fm, nk, fmp, min_val=0.0, max_val=1.0, nullable=True)
-        if "per_finding_code" in fm and fm["per_finding_code"] is not None:
-            pfc = _req_dict(fm["per_finding_code"], f"{fmp}.per_finding_code")
-            for fk, fv in pfc.items():
-                _req_str(fk, f"{fmp}.per_finding_code key", non_empty=True)
-                fkp = f"{fmp}.per_finding_code[{fk!r}]"
-                fko = _req_dict(fv, fkp)
-                for ik in ("tp", "fp", "fn"):
-                    _opt_int(fko, ik, fkp, min_val=0)
-                _reject_unexpected_keys(fko, frozenset({"tp", "fp", "fn"}), fkp)
-        _reject_unexpected_keys(
-            fm,
-            frozenset(
-                {
-                    "labelled_pages",
-                    "exact_page_finding_matches",
-                    "tp",
-                    "fp",
-                    "tn",
-                    "fn",
-                    "precision",
-                    "recall",
-                    "f1",
-                    "exact_match_rate",
-                    "per_finding_code",
-                }
-            ),
-            fmp,
-        )
-
-    pages = _req_list_of_dicts(_req_key(obj, "pages", path), f"{path}.pages")
+def _validate_cro_pages(pages, path):
     for idx, pg in enumerate(pages):
         pp = f"{path}.pages[{idx}]"
         _req_str(_req_key(pg, "url", pp), f"{pp}.url")
@@ -3080,6 +3076,101 @@ def _validate_cro_audit(payload: Any) -> None:
             pp,
         )
 
+
+def _validate_cro_audit(payload: Any) -> None:
+    path = "cro-audit"
+    obj = _req_dict(payload, path)
+    _req_schema(obj, "geo-seo-kit.cro-audit.v1", path)
+    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
+    _req_bool(_req_key(obj, "crawl_status_applied", path), f"{path}.crawl_status_applied")
+    _req_str(_req_key(obj, "disclaimer", path), f"{path}.disclaimer", non_empty=True)
+    _req_semver(_req_key(obj, "page_type_rules_version", path), f"{path}.page_type_rules_version")
+    _req_literal(_req_key(obj, "placement_model", path), "static_html_opening_dom", f"{path}.placement_model")
+
+    # ALL 6 summary fields are strictly REQUIRED & non-null (Astra R10-B1 + R10-H1)
+    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
+    smp = f"{path}.summary"
+    _req_int(_req_key(sm, "total_pages", smp), f"{smp}.total_pages", min_val=0)
+    _req_int(_req_key(sm, "passed_pages", smp), f"{smp}.passed_pages", min_val=0)
+    _req_int(_req_key(sm, "failed_pages", smp), f"{smp}.failed_pages", min_val=0)
+    _req_int(_req_key(sm, "excluded_unusable_ctas_total", smp), f"{smp}.excluded_unusable_ctas_total", min_val=0)
+    _req_num(_req_key(sm, "pass_rate_pct", smp), f"{smp}.pass_rate_pct", min_val=0.0, max_val=100.0)
+    bpt = _req_dict(_req_key(sm, "by_page_type", smp), f"{smp}.by_page_type")
+    for tk, tv in bpt.items():
+        _req_str(tk, f"{smp}.by_page_type key", non_empty=True)
+        tp = f"{smp}.by_page_type[{tk!r}]"
+        tvo = _req_dict(tv, tp)
+        for ik in ("total", "passed", "failed"):
+            _req_int(_req_key(tvo, ik, tp), f"{tp}.{ik}", min_val=0)
+        _reject_unexpected_keys(tvo, frozenset({"total", "passed", "failed"}), tp)
+    _reject_unexpected_keys(
+        sm,
+        frozenset({"total_pages", "passed_pages", "failed_pages", "excluded_unusable_ctas_total", "pass_rate_pct", "by_page_type"}),
+        smp,
+    )
+
+    if "evaluation_metrics" in obj and obj["evaluation_metrics"] is not None:
+        em = _req_dict(obj["evaluation_metrics"], f"{path}.evaluation_metrics")
+        emp = f"{path}.evaluation_metrics"
+        _opt_str(em, "positive_class", emp, non_empty=True)
+        for ik in ("labelled_count", "tp", "fp", "tn", "fn"):
+            _opt_int(em, ik, emp, min_val=0)
+        for nk in ("precision", "recall", "f1", "accuracy"):
+            _opt_num(em, nk, emp, min_val=0.0, max_val=1.0, nullable=True)
+        if "per_page_type" in em and em["per_page_type"] is not None:
+            ppt = _req_dict(em["per_page_type"], f"{emp}.per_page_type")
+            for ptk, ptv in ppt.items():
+                _req_str(ptk, f"{emp}.per_page_type key", non_empty=True)
+                ptp = f"{emp}.per_page_type[{ptk!r}]"
+                pto = _req_dict(ptv, ptp)
+                for ik in ("tp", "fp", "tn", "fn"):
+                    _opt_int(pto, ik, ptp, min_val=0)
+                _reject_unexpected_keys(pto, frozenset({"tp", "fp", "tn", "fn"}), ptp)
+        _reject_unexpected_keys(
+            em,
+            frozenset({"positive_class", "labelled_count", "tp", "fp", "tn", "fn", "precision", "recall", "f1", "accuracy", "per_page_type"}),
+            emp,
+        )
+
+    if "finding_level_metrics" in obj and obj["finding_level_metrics"] is not None:
+        fm = _req_dict(obj["finding_level_metrics"], f"{path}.finding_level_metrics")
+        fmp = f"{path}.finding_level_metrics"
+        for ik in ("labelled_pages", "exact_page_finding_matches", "tp", "fp", "tn", "fn"):
+            _opt_int(fm, ik, fmp, min_val=0)
+        for nk in ("precision", "recall", "f1", "exact_match_rate"):
+            _opt_num(fm, nk, fmp, min_val=0.0, max_val=1.0, nullable=True)
+        if "per_finding_code" in fm and fm["per_finding_code"] is not None:
+            pfc = _req_dict(fm["per_finding_code"], f"{fmp}.per_finding_code")
+            for fk, fv in pfc.items():
+                _req_str(fk, f"{fmp}.per_finding_code key", non_empty=True)
+                fkp = f"{fmp}.per_finding_code[{fk!r}]"
+                fko = _req_dict(fv, fkp)
+                for ik in ("tp", "fp", "fn"):
+                    _opt_int(fko, ik, fkp, min_val=0)
+                _reject_unexpected_keys(fko, frozenset({"tp", "fp", "fn"}), fkp)
+        _reject_unexpected_keys(
+            fm,
+            frozenset(
+                {
+                    "labelled_pages",
+                    "exact_page_finding_matches",
+                    "tp",
+                    "fp",
+                    "tn",
+                    "fn",
+                    "precision",
+                    "recall",
+                    "f1",
+                    "exact_match_rate",
+                    "per_finding_code",
+                }
+            ),
+            fmp,
+        )
+
+    pages = _req_list_of_dicts(_req_key(obj, "pages", path), f"{path}.pages")
+    _validate_cro_pages(pages, path)
+
     # Cross-field CRO summary <-> pages consistency & exact rounding parity (Astra R9-B1 + R10-B1 + R10-H1)
     total_pages = sm["total_pages"]
     passed_pages = sm["passed_pages"]
@@ -3167,6 +3258,28 @@ def _validate_cro_audit(payload: Any) -> None:
         ),
         path,
     )
+
+
+def _validate_engine_percentages(pct_engine_maps, obj, path, engine_keys, engines):
+    for map_k, eng_field in pct_engine_maps:
+        m = _req_dict(_req_key(obj, map_k, path), f"{path}.{map_k}")
+        if set(m.keys()) != engine_keys:
+            _fail(
+                f"{path}.{map_k}",
+                f"key set {sorted(m.keys())!r} != engines key set {sorted(engine_keys)!r}",
+            )
+        for ek, ev in m.items():
+            _req_str(ek, f"{path}.{map_k} key", non_empty=True)
+            if ev is not None:
+                _req_num(ev, f"{path}.{map_k}[{ek!r}]", min_val=0.0, max_val=100.0)
+            eng_val = engines[ek][eng_field]
+            if (ev is None) != (eng_val is None) or (
+                ev is not None and eng_val is not None and abs(float(ev) - float(eng_val)) > 1e-6
+            ):
+                _fail(
+                    f"{path}.{map_k}[{ek!r}]",
+                    f"value ({ev!r}) != engines[{ek!r}].{eng_field} ({eng_val!r})",
+                )
 
 
 def _validate_cohort_retention(payload: Any) -> None:
@@ -3262,25 +3375,7 @@ def _validate_cohort_retention(payload: Any) -> None:
         ("d7_retention_by_engine", "d7_retention_pct"),
         ("d30_retention_by_engine", "d30_retention_pct"),
     )
-    for map_k, eng_field in pct_engine_maps:
-        m = _req_dict(_req_key(obj, map_k, path), f"{path}.{map_k}")
-        if set(m.keys()) != engine_keys:
-            _fail(
-                f"{path}.{map_k}",
-                f"key set {sorted(m.keys())!r} != engines key set {sorted(engine_keys)!r}",
-            )
-        for ek, ev in m.items():
-            _req_str(ek, f"{path}.{map_k} key", non_empty=True)
-            if ev is not None:
-                _req_num(ev, f"{path}.{map_k}[{ek!r}]", min_val=0.0, max_val=100.0)
-            eng_val = engines[ek][eng_field]
-            if (ev is None) != (eng_val is None) or (
-                ev is not None and eng_val is not None and abs(float(ev) - float(eng_val)) > 1e-6
-            ):
-                _fail(
-                    f"{path}.{map_k}[{ek!r}]",
-                    f"value ({ev!r}) != engines[{ek!r}].{eng_field} ({eng_val!r})",
-                )
+    _validate_engine_percentages(pct_engine_maps, obj, path, engine_keys, engines)
 
     m_dp = _req_dict(_req_key(obj, "direct_paid_users_by_engine", path), f"{path}.direct_paid_users_by_engine")
     if set(m_dp.keys()) != engine_keys:
@@ -3609,63 +3704,7 @@ def _reconcile_decay_item_trajectory(
             )
 
 
-def _validate_content_decay(payload: Any) -> None:
-    path = "content-decay"
-    obj = _req_dict(payload, path)
-    _req_schema(obj, "geo-seo-kit.content-decay.v1", path)
-    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
-    _req_str(_req_key(obj, "granularity", path), f"{path}.granularity", non_empty=True)
-    _req_iso_date(_req_key(obj, "reference_date", path), f"{path}.reference_date")
-    _req_int(_req_key(obj, "window_days", path), f"{path}.window_days", min_val=1)
-    _req_bool(_req_key(obj, "windows_comparable", path), f"{path}.windows_comparable")
-    _validate_str_or_scalar_dict_list(_req_key(obj, "warnings", path), f"{path}.warnings")
-
-    th = _req_dict(_req_key(obj, "thresholds", path), f"{path}.thresholds")
-    tp = f"{path}.thresholds"
-    min_baseline_clicks = _req_int(_req_key(th, "min_baseline_clicks", tp), f"{tp}.min_baseline_clicks", min_val=0)
-    drop_threshold_pct = _req_num(_req_key(th, "drop_threshold_pct", tp), f"{tp}.drop_threshold_pct")
-    drop_threshold_ratio = _req_num(_req_key(th, "drop_threshold_ratio", tp), f"{tp}.drop_threshold_ratio")
-    if abs(drop_threshold_ratio - (drop_threshold_pct / 100.0)) > 1e-6:
-        _fail(
-            f"{tp}.drop_threshold_ratio",
-            f"drop_threshold_ratio ({drop_threshold_ratio}) != drop_threshold_pct / 100 ({drop_threshold_pct / 100.0})",
-        )
-    th_ints = ("consecutive_windows_required", "gsc_finalization_lag_days", "stale_days_enrichment_only")
-    for ik in th_ints:
-        _req_int(_req_key(th, ik, tp), f"{tp}.{ik}", min_val=0)
-    _req_str(_req_key(th, "comparison_mode", tp), f"{tp}.comparison_mode", non_empty=True)
-    _reject_unexpected_keys(
-        th,
-        frozenset({"min_baseline_clicks", "drop_threshold_pct", "drop_threshold_ratio", *th_ints, "comparison_mode"}),
-        tp,
-    )
-
-    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
-    smp = f"{path}.summary"
-    sm_req_ints = (
-        "total_evaluated",
-        "decay_flagged_count",
-        "healthy_count",
-        "incomparable_windows_count",
-        "incomplete_window_count",
-        "insufficient_baseline_count",
-        "recovered_blip_count",
-        "single_window_drop_watch_count",
-        "stabilized_after_drop_count",
-        "stale_healthy_not_flagged_count",
-    )
-    for ik in sm_req_ints:
-        _req_int(_req_key(sm, ik, smp), f"{smp}.{ik}", min_val=0)
-    _reject_unexpected_keys(
-        sm,
-        frozenset(sm_req_ints),
-        smp,
-    )
-
-    wins = _req_list_of_dicts(_req_key(obj, "windows", path), f"{path}.windows")
-    # Decay window cardinality, chronology, duration & provenance reconciliation matching P6 (Astra R12-M1)
-    if len(wins) < 3:
-        _fail(f"{path}.windows", f"content-decay requires at least 3 windows, got {len(wins)}")
+def _validate_decay_windows(obj, wins, path):
     ref_date = dt.date.fromisoformat(obj["reference_date"])
     top_window_days = obj["window_days"]
     prev_end_d: dt.date | None = None
@@ -3742,6 +3781,67 @@ def _validate_content_decay(payload: Any) -> None:
             ),
             wp,
         )
+    return window_ids
+
+
+def _validate_content_decay(payload: Any) -> None:
+    path = "content-decay"
+    obj = _req_dict(payload, path)
+    _req_schema(obj, "geo-seo-kit.content-decay.v1", path)
+    _req_bool(_req_key(obj, "ok", path), f"{path}.ok")
+    _req_str(_req_key(obj, "granularity", path), f"{path}.granularity", non_empty=True)
+    _req_iso_date(_req_key(obj, "reference_date", path), f"{path}.reference_date")
+    _req_int(_req_key(obj, "window_days", path), f"{path}.window_days", min_val=1)
+    _req_bool(_req_key(obj, "windows_comparable", path), f"{path}.windows_comparable")
+    _validate_str_or_scalar_dict_list(_req_key(obj, "warnings", path), f"{path}.warnings")
+
+    th = _req_dict(_req_key(obj, "thresholds", path), f"{path}.thresholds")
+    tp = f"{path}.thresholds"
+    min_baseline_clicks = _req_int(_req_key(th, "min_baseline_clicks", tp), f"{tp}.min_baseline_clicks", min_val=0)
+    drop_threshold_pct = _req_num(_req_key(th, "drop_threshold_pct", tp), f"{tp}.drop_threshold_pct")
+    drop_threshold_ratio = _req_num(_req_key(th, "drop_threshold_ratio", tp), f"{tp}.drop_threshold_ratio")
+    if abs(drop_threshold_ratio - (drop_threshold_pct / 100.0)) > 1e-6:
+        _fail(
+            f"{tp}.drop_threshold_ratio",
+            f"drop_threshold_ratio ({drop_threshold_ratio}) != drop_threshold_pct / 100 ({drop_threshold_pct / 100.0})",
+        )
+    th_ints = ("consecutive_windows_required", "gsc_finalization_lag_days", "stale_days_enrichment_only")
+    for ik in th_ints:
+        _req_int(_req_key(th, ik, tp), f"{tp}.{ik}", min_val=0)
+    _req_str(_req_key(th, "comparison_mode", tp), f"{tp}.comparison_mode", non_empty=True)
+    _reject_unexpected_keys(
+        th,
+        frozenset({"min_baseline_clicks", "drop_threshold_pct", "drop_threshold_ratio", *th_ints, "comparison_mode"}),
+        tp,
+    )
+
+    sm = _req_dict(_req_key(obj, "summary", path), f"{path}.summary")
+    smp = f"{path}.summary"
+    sm_req_ints = (
+        "total_evaluated",
+        "decay_flagged_count",
+        "healthy_count",
+        "incomparable_windows_count",
+        "incomplete_window_count",
+        "insufficient_baseline_count",
+        "recovered_blip_count",
+        "single_window_drop_watch_count",
+        "stabilized_after_drop_count",
+        "stale_healthy_not_flagged_count",
+    )
+    for ik in sm_req_ints:
+        _req_int(_req_key(sm, ik, smp), f"{smp}.{ik}", min_val=0)
+    _reject_unexpected_keys(
+        sm,
+        frozenset(sm_req_ints),
+        smp,
+    )
+
+    wins = _req_list_of_dicts(_req_key(obj, "windows", path), f"{path}.windows")
+    # Decay window cardinality, chronology, duration & provenance reconciliation matching P6 (Astra R12-M1)
+    if len(wins) < 3:
+        _fail(f"{path}.windows", f"content-decay requires at least 3 windows, got {len(wins)}")
+    window_ids = _validate_decay_windows(obj, wins, path)
 
     # Exact cross-window provenance comparability matching P6 decay_and_telemetry_proto.py:2443-2473 (Astra R12-M1)
     compared_wins = wins[-3:]

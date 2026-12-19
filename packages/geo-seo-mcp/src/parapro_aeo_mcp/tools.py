@@ -1,97 +1,141 @@
 """Tool catalogue and argument validation shared by both wire formats."""
 
-import hashlib
 import math
 import re
-
 from typing import Any
 
-from parapro_aeo import cohort_retention, cro_audit, ctr_audit
+from parapro_aeo import (
+    cohort_retention,
+    cro_audit,
+    ctr_audit,
+    fanout,
+    freshness_integrity,
+    profiles_audit,
+)
+from parapro_aeo.bounded import (
+    brand,
+    citations,
+    claims,
+    content,
+    gsc_delta,
+    history,
+    join,
+    links,
+    logs,
+    markup,
+    monitoring,
+    priorities,
+    queries,
+    surfaces,
+    traffic,
+)
 from parapro_aeo.common import DEFAULT_DEADLINE_S
 
 from . import network, schemas
-from .ai_search_upgrades import (
-    audit_dead_cited_urls_mcp,
-    audit_entity_profiles_mcp,
-    compare_surfaces_mcp,
-    trace_wrong_claims_mcp,
-)
-from .analysis import Page, audit_llm_accuracy, check_brand_claims, lint_html, normalize
-from .audits import (
-    analyze_bot_logs,
-    analyze_link_graph,
-    attribute_ai_traffic,
-    diff_brand_audits,
-    join_gsc_ai,
-    mine_gsc_queries,
-    prioritize_findings,
-    score_brand_audit,
-)
-from .fanout import analyze_fanout
-from .freshness_integrity import audit_freshness_integrity
-from .gsc_delta import classify_gsc_delta
-from .history import summarize_visibility_history
-from .parity_schema import audit_schema, check_md_parity
 from .semantic_audit import audit_semantic_clusters
-from .watch_scoreboard import compute_seo_scoreboard, evaluate_publish_watch
+
+MAX_LOG_LINES = 5_000
+MAX_HTML_CHARS = 1_000_000
 
 
-def lint_url(url):
-    response, robots = network.fetch(url)
-    if response.media not in {"text/html", "application/xhtml+xml"}:
-        raise ValueError("Expected HTML")
-    report = lint_html(response.text(), response.url, response.headers)
-    if robots.get("status") in ("unavailable", "unrecognized"):
-        report["issues"].append("robots_txt_unavailable")
-    if any(status == "disallowed" for status in robots.get("ai_crawlers", {}).values()):
-        report["issues"].append("ai_crawler_blocked")
-    report["ok"] = not report["issues"]
-    return {**report, "url": response.url, "robots_txt": robots}
+def handle_lint_html(**arguments):
+    return content.lint_html(max_html_chars=MAX_HTML_CHARS, **arguments)
 
 
-def check_source_freshness(url, prior=None):
-    if prior is not None and prior.get("url", url) != url:
-        raise ValueError("Prior snapshot belongs to a different URL")
-    response, robots = network.fetch(url)
-    if response.media in {"text/html", "application/xhtml+xml"}:
-        data = Page(response.text()).visible.encode()
-        mode = "visible-html"
-    elif response.media.startswith("text/") or response.media in {
-        "application/json",
-        "application/xml",
-    }:
-        data = normalize(response.text()).encode()
-        mode = "text"
-    elif response.media == "application/pdf":
-        data = response.body
-        if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
-            raise ValueError("Incomplete PDF")
-        mode = "binary-pdf"
-    else:
-        raise ValueError("Unsupported media type")
-    if not data:
-        raise ValueError("Source contains no extractable content")
-    snapshot = {
-        "url": url,
-        "final_url": response.url,
-        "normalization": mode,
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "etag": response.headers.get("etag"),
-        "last_modified": response.headers.get("last-modified"),
-    }
-    diff = {
-        key: {"before": value, "after": snapshot[key]}
-        for key, value in (prior or {}).items()
-        if value != snapshot[key]
-    }
-    return {
-        "snapshot": snapshot,
-        "changed": bool(diff) if prior else None,
-        "content_changed": ("sha256" in diff) if prior else None,
-        "headers_changed": bool(set(diff) & {"etag", "last_modified"}) if prior else None,
-        "diff": diff,
-        "robots_txt": robots,
-    }
+def handle_lint_url(**arguments):
+    return content.lint_url(fetch=network.fetch, max_html_chars=MAX_HTML_CHARS, **arguments)
+
+
+def handle_check_brand_claims(**arguments):
+    return content.check_brand_claims(**arguments)
+
+
+def handle_audit_llm_accuracy(**arguments):
+    return content.audit_llm_accuracy(**arguments)
+
+
+def handle_check_source_freshness(**arguments):
+    return content.check_source_freshness(fetch=network.fetch, **arguments)
+
+
+def handle_score_brand_audit(**arguments):
+    return brand.score_brand_audit(**arguments)
+
+
+def handle_mine_gsc_queries(**arguments):
+    return queries.mine_gsc_queries(**arguments)
+
+
+def handle_analyze_bot_logs(**arguments):
+    return logs.analyze_bot_logs(max_lines=MAX_LOG_LINES, **arguments)
+
+
+def handle_attribute_ai_traffic(**arguments):
+    return traffic.attribute_ai_traffic(**arguments)
+
+
+def handle_analyze_link_graph(**arguments):
+    return links.analyze_link_graph(**arguments)
+
+
+def handle_join_gsc_ai(**arguments):
+    return join.join_gsc_ai(**arguments)
+
+
+def handle_diff_brand_audits(**arguments):
+    return brand.diff_brand_audits(**arguments)
+
+
+def handle_prioritize_findings(**arguments):
+    return priorities.prioritize_findings(**arguments)
+
+
+def handle_check_md_parity(**arguments):
+    return markup.check_md_parity(**arguments)
+
+
+def handle_audit_schema(**arguments):
+    return markup.audit_schema(**arguments)
+
+
+def handle_analyze_fanout(**arguments):
+    return fanout.analyze_fanout(compact=True, **arguments)
+
+
+def handle_audit_freshness_integrity(**arguments):
+    return freshness_integrity.audit_freshness_integrity(**arguments)
+
+
+def handle_classify_gsc_delta(**arguments):
+    return gsc_delta.classify_gsc_delta(**arguments)
+
+
+def handle_trace_wrong_claims(**arguments):
+    return claims.trace_wrong_claims_mcp(**arguments)
+
+
+def handle_compare_surfaces(**arguments):
+    return surfaces.compare_surfaces_mcp(**arguments)
+
+
+def handle_audit_dead_cited_urls(**arguments):
+    return citations.audit_dead_cited_urls_mcp(**arguments)
+
+
+def handle_audit_entity_profiles(**arguments):
+    return profiles_audit.audit_entity_profiles(max_identifiers=profiles_audit.MAX_IDENTIFIERS, **arguments)
+
+
+def handle_evaluate_publish_watch(**arguments):
+    return monitoring.evaluate_publish_watch(**arguments)
+
+
+def handle_compute_seo_scoreboard(**arguments):
+    return monitoring.compute_seo_scoreboard(**arguments)
+
+
+def handle_summarize_visibility_history(**arguments):
+    return history.summarize_visibility_history(**arguments)
 
 
 def obj(properties, *required):
@@ -286,13 +330,13 @@ TOOLS = {
     ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",
-        obj({"html": string(), "canonical_url": URL, "llms_txt": string()}, "html"),
-        lint_html,
+        obj({"html": string(MAX_HTML_CHARS), "canonical_url": URL, "llms_txt": string()}, "html"),
+        handle_lint_html,
     ),
     "aeo_lint_url": (
         "Read a public HTTPS page subject to robots.txt and run HTML checks.",
         obj({"url": URL}, "url"),
-        lint_url,
+        handle_lint_url,
     ),
     "aeo_check_brand_claims": (
         "Compare one brand's HTML, plain text or parsed JSON-LD against facts and literal phrases.",
@@ -310,17 +354,17 @@ TOOLS = {
             "content",
             "facts",
         ),
-        check_brand_claims,
+        handle_check_brand_claims,
     ),
     "aeo_audit_llm_accuracy": (
         "Flag affirmative false claims, legal risks and missing or unlisted citations offline.",
         obj({"answer": string(), "rules": RULES}, "answer", "rules"),
-        audit_llm_accuracy,
+        handle_audit_llm_accuracy,
     ),
     "aeo_check_source_freshness": (
         "Read one public HTTPS source. Compare normalized SHA-256 and headers with a prior snapshot.",
         obj({"url": URL, "prior": PRIOR}, "url"),
-        check_source_freshness,
+        handle_check_source_freshness,
     ),
     "aeo_score_brand_audit": (
         "Score multi-run LLM brand answers offline for mention/recommendation/first-pick consensus, unbranded vs branded separation, open questions, pricing/fact drift, and offending cited URLs.",
@@ -362,7 +406,7 @@ TOOLS = {
             "brand",
             "answers",
         ),
-        score_brand_audit,
+        handle_score_brand_audit,
     ),
     "aeo_mine_gsc_queries": (
         "Filter exported Google Search Console query rows offline with conversational (7+ words) and question-prefix regexes.",
@@ -387,13 +431,13 @@ TOOLS = {
             },
             "rows",
         ),
-        mine_gsc_queries,
+        handle_mine_gsc_queries,
     ),
     "aeo_analyze_bot_logs": (
         "Analyze Combined or JSONL server logs offline for 2026 AI crawlers, silent blocks, spoofed Chrome/58 or disguised-browser UAs, optional offline CIDR ip_ranges verification, RFC 9421 Signature-Agent Web Bot Auth, clean-room query fan-out session bundling, Cloudflare AI categories, explicit Accept: text/markdown vs */* wildcard breakdown, and optional sitemap AI bot coverage diff.",
         obj(
             {
-                "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=5000), "minItems": 1},
+                "lines": {**array({"type": "string", "maxLength": 16_384}, max_items=MAX_LOG_LINES), "minItems": 1},
                 "sitemap_urls": array(string(2048), max_items=5000),
                 "sitemap_xml": string(),
                 "ip_ranges": {"type": "object", "minProperties": 1},
@@ -401,7 +445,7 @@ TOOLS = {
             },
             "lines",
         ),
-        analyze_bot_logs,
+        handle_analyze_bot_logs,
     ),
     "aeo_attribute_ai_traffic": (
         "Join AI-referred visits/leads/revenue with optional bot hit counts, citation rates, and self-reported dark-traffic survey reconciliation offline.",
@@ -505,7 +549,7 @@ TOOLS = {
             },
             "referrals",
         ),
-        attribute_ai_traffic,
+        handle_attribute_ai_traffic,
     ),
     "aeo_analyze_link_graph": (
         "Compute internal link-graph click depth, orphan pages, PageRank equity, and internal-link recommendations offline.",
@@ -529,7 +573,7 @@ TOOLS = {
             },
             "pages",
         ),
-        analyze_link_graph,
+        handle_analyze_link_graph,
     ),
     "aeo_join_gsc_ai": (
         "Join Google Search Console query rows with AI prompt consensus offline to surface AI blindspots.",
@@ -559,7 +603,7 @@ TOOLS = {
             "gsc_rows",
             "ai_prompts",
         ),
-        join_gsc_ai,
+        handle_join_gsc_ai,
     ),
     "aeo_diff_brand_audits": (
         "Compare baseline vs current multi-run brand-audit prompt consensus offline to verify lift vs run-to-run noise.",
@@ -579,7 +623,7 @@ TOOLS = {
             "baseline_prompts",
             "current_prompts",
         ),
-        diff_brand_audits,
+        handle_diff_brand_audits,
     ),
     "aeo_prioritize_findings": (
         "Rank site-verifier findings, link-graph orphans, GSC blindspots, and zero-mention prompts into a Top-N action queue offline.",
@@ -617,7 +661,7 @@ TOOLS = {
             ),
             "minProperties": 1,
         },
-        prioritize_findings,
+        handle_prioritize_findings,
     ),
     "aeo_check_md_parity": (
         "Audit HTML <-> Markdown heading/word parity, Vary: Accept, RFC 8288 Link, X-Robots-Tag, x-markdown-tokens, Content-Signal/Usage, and cookie bypass offline.",
@@ -638,7 +682,7 @@ TOOLS = {
             ),
             "minProperties": 1,
         },
-        check_md_parity,
+        handle_check_md_parity,
     ),
     "aeo_audit_schema": (
         "Audit Schema.org JSON-LD syntax, required/recommended fields, @id graph integrity (duplicates, dangling refs, cycles), and noindex leakage offline.",
@@ -660,7 +704,7 @@ TOOLS = {
             ),
             "minProperties": 1,
         },
-        audit_schema,
+        handle_audit_schema,
     ),
     "aeo_analyze_fanout": (
         "Analyze exported AI search query fan-out traces (ChatGPT SSE, OpenAI Responses, Gemini Grounding, Claude Web Search, or normalized JSON) offline for query frequency, modifiers, pulled-vs-cited funnel conversion, competitor queries, and Rob Hallam brand visibility buckets.",
@@ -678,7 +722,7 @@ TOOLS = {
             },
             "traces",
         ),
-        analyze_fanout,
+        handle_analyze_fanout,
     ),
     "aeo_audit_freshness_integrity": (
         "Audit QRG Section 9.4 (Dec 10, 2026) freshness integrity offline across sitemap <lastmod> and page JSON-LD datePublished/dateModified (uniform build dates, future dates, inverted dates, >30-day mismatch).",
@@ -728,7 +772,7 @@ TOOLS = {
             ),
             "minProperties": 1,
         },
-        audit_freshness_integrity,
+        handle_audit_freshness_integrity,
     ),
     "aeo_classify_gsc_delta": (
         "Classify Google Search Console Compare Pages click deltas offline (scope=overall or scope=generativeAi with strict position-leak rejection and dimensionless AI share) into POSITION, DEMAND, CTR_AIO, GAIN, FLAT, or MIXED buckets with Google Search Status Dashboard rollout timeline overlay.",
@@ -814,7 +858,7 @@ TOOLS = {
             ),
             "minProperties": 1,
         },
-        classify_gsc_delta,
+        handle_classify_gsc_delta,
     ),
     "aeo_trace_wrong_claims": (
         "Check LLM answers against canonical brand_facts and trace observed wrong claims back to the offline cited_pages that seeded them.",
@@ -850,7 +894,7 @@ TOOLS = {
             },
             "brand_facts",
         ),
-        trace_wrong_claims_mcp,
+        handle_trace_wrong_claims,
     ),
     "aeo_compare_surfaces": (
         "Compare automated API brand-audit snapshots against signed-in consumer-app or fanout snapshots offline on matching prompts.",
@@ -884,7 +928,7 @@ TOOLS = {
             "api_snapshot",
             "app_snapshot",
         ),
-        compare_surfaces_mcp,
+        handle_compare_surfaces,
     ),
     "aeo_audit_dead_cited_urls": (
         "Audit AI-cited URLs offline against crawl_pages for 404/410/5xx dead links, 401/403/429 blocks, noindex directives, robots.txt blocks, canonical mismatches, and redirect chains.",
@@ -918,7 +962,7 @@ TOOLS = {
             "cited_urls",
             "crawl_pages",
         ),
-        audit_dead_cited_urls_mcp,
+        handle_audit_dead_cited_urls,
     ),
     "aeo_audit_entity_profiles": (
         "Audit external directory and social entity profiles offline against canonical brand specifications for consistency, drift, forbidden terms, and namesake confusion.",
@@ -969,7 +1013,7 @@ TOOLS = {
             "canonical_entity",
             "profiles",
         ),
-        audit_entity_profiles_mcp,
+        handle_audit_entity_profiles,
     ),
     "aeo_evaluate_publish_watch": (
         "Evaluate post-publish HTML health (title, meta description, canonical, JSON-LD, ignoring SVG titles) and overall + generativeAi traffic regressions offline with strict GSC 3-day lag waiting_for_data and confirmed-zero rollback alerts.",
@@ -1021,7 +1065,7 @@ TOOLS = {
             },
             "items",
         ),
-        evaluate_publish_watch,
+        handle_evaluate_publish_watch,
     ),
     "aeo_compute_seo_scoreboard": (
         "Compute offline multi-week non-brand linear growth curves, generativeAi search scoreboards (with AI_DATA_START 2026-05-18, position-leak data_error guard, dimensionless AI share, partial_window/stale flags), and unified 4-track + tracks_ai views.",
@@ -1108,7 +1152,7 @@ TOOLS = {
             },
             "weeks",
         ),
-        compute_seo_scoreboard,
+        handle_compute_seo_scoreboard,
     ),
     "aeo_audit_semantic_clusters": (
         "Audit pages offline for semantic cannibalization (TF-IDF/BM25 or single/dual-model vectors), broken cluster internal-link gaps, category/site semantic outliers, H2/sentence-safe fan-out passage coverage with bare-pronoun anaphora warnings, deterministic 2D PCA coordinates, and per-page dispositions.",
@@ -1201,7 +1245,7 @@ TOOLS = {
             },
             "snapshots",
         ),
-        summarize_visibility_history,
+        handle_summarize_visibility_history,
     ),
 }
 
@@ -1216,7 +1260,7 @@ def catalogue():
                 "readOnlyHint": True,
                 "destructiveHint": False,
                 "idempotentHint": True,
-                "openWorldHint": handler in (lint_url, check_source_freshness),
+                "openWorldHint": handler in (handle_lint_url, handle_check_source_freshness),
             },
         }
         for name, (description, schema, handler) in TOOLS.items()
@@ -1234,6 +1278,17 @@ def _reject_nonfinite_nested(value, path):
             _reject_nonfinite_nested(child, path)
 
 
+_JSON_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "boolean": bool,
+    "null": type(None),
+    "integer": int,
+    "number": (int, float),
+}
+
+
 def validate(value, schema, path="arguments"):
     """Validate only the JSON Schema keywords used in the catalogue."""
     if "anyOf" in schema:
@@ -1244,43 +1299,55 @@ def validate(value, schema, path="arguments"):
             except ValueError:
                 continue
         raise ValueError(f"Invalid {path}")
-    types = {
-        "object": dict,
-        "array": list,
-        "string": str,
-        "boolean": bool,
-        "null": type(None),
-        "integer": int,
-        "number": (int, float),
-    }
     kind = schema["type"]
     names = [kind] if isinstance(kind, str) else kind
     allowed = tuple(
         t
         for n in names
-        for t in (types[n] if isinstance(types[n], tuple) else (types[n],))
+        for t in (_JSON_TYPES[n] if isinstance(_JSON_TYPES[n], tuple) else (_JSON_TYPES[n],))
     )
     if type(value) not in allowed:
         raise ValueError(f"Invalid type for {path}")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if isinstance(value, float):
-            if not math.isfinite(value):
-                raise ValueError(f"Non-finite number for {path}")
-        elif "number" in names:
-            try:
-                fval = float(value)
-            except OverflowError as exc:
-                raise ValueError(f"Number out of range for {path}") from exc
-            if not math.isfinite(fval):
-                raise ValueError(f"Non-finite number for {path}")
-        if "minimum" in schema and value < schema["minimum"]:
-            raise ValueError(f"Value below minimum for {path}")
-        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
-            raise ValueError(f"Value not above exclusiveMinimum for {path}")
-        if "maximum" in schema and value > schema["maximum"]:
-            raise ValueError(f"Value above maximum for {path}")
-        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
-            raise ValueError(f"Value not below exclusiveMaximum for {path}")
+        _validate_number(value, schema, names, path)
+    elif isinstance(value, (dict, list)):
+        _validate_container(value, schema, path)
+    if isinstance(value, str):
+        pattern = schema.get("pattern")
+        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
+            raise ValueError(f"Invalid string for {path}")
+        if pattern is not None:
+            matched = (
+                re.fullmatch(pattern[1:-1], value)
+                if pattern.startswith("^") and pattern.endswith("$")
+                else re.search(pattern, value)
+            )
+            if not matched:
+                raise ValueError(f"Invalid string for {path}")
+
+
+def _validate_number(value, schema, names, path):
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite number for {path}")
+    elif "number" in names:
+        try:
+            fval = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"Number out of range for {path}") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite number for {path}")
+    if "minimum" in schema and value < schema["minimum"]:
+        raise ValueError(f"Value below minimum for {path}")
+    if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+        raise ValueError(f"Value not above exclusiveMinimum for {path}")
+    if "maximum" in schema and value > schema["maximum"]:
+        raise ValueError(f"Value above maximum for {path}")
+    if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+        raise ValueError(f"Value not below exclusiveMaximum for {path}")
+
+
+def _validate_container(value, schema, path):
     if isinstance(value, dict):
         if len(value) < schema.get("minProperties", 0):
             raise ValueError(f"Empty {path}")
@@ -1303,18 +1370,6 @@ def validate(value, schema, path="arguments"):
             raise ValueError(f"Invalid list size for {path}")
         for child in value:
             validate(child, schema["items"], path)
-    if isinstance(value, str):
-        pattern = schema.get("pattern")
-        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
-            raise ValueError(f"Invalid string for {path}")
-        if pattern is not None:
-            matched = (
-                re.fullmatch(pattern[1:-1], value)
-                if pattern.startswith("^") and pattern.endswith("$")
-                else re.search(pattern, value)
-            )
-            if not matched:
-                raise ValueError(f"Invalid string for {path}")
 
 
 def call(name, arguments):

@@ -7,7 +7,7 @@ two pinned sibling packages. Git on PATH is required for approvals.
 ## Quickstart
 
 ```sh
-python -m pip install geo-seo-studio==0.7.0
+python -m pip install geo-seo-studio==1.0.0
 geo-seo-studio --self-test
 geo-seo-studio serve
 ```

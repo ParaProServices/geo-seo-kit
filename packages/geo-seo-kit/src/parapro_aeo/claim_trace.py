@@ -936,6 +936,43 @@ def find_target_prices(
     return out
 
 
+def _canonical_fact_specs(brand_facts):
+    req_facts_list = _require_list(brand_facts.get("required_facts"), "brand_facts.required_facts")
+    canon_claims_list = _require_list(brand_facts.get("canonical_claims"), "brand_facts.canonical_claims")
+    canonical_specs: list[dict[str, Any]] = []
+    seen_canonical_ids: set[str] = set()
+    for raw_fact in req_facts_list + canon_claims_list:
+        if isinstance(raw_fact, str) and raw_fact.strip():
+            spec_id = _slug(raw_fact)
+            if spec_id not in seen_canonical_ids:
+                seen_canonical_ids.add(spec_id)
+                canonical_specs.append(
+                    {
+                        "id": spec_id,
+                        "claim": raw_fact.strip(),
+                        "patterns": [raw_fact.strip()],
+                    }
+                )
+        elif isinstance(raw_fact, dict):
+            claim_txt = str(raw_fact.get("claim") or raw_fact.get("fact") or "").strip()
+            raw_pats = _require_list(raw_fact.get("patterns"), "brand_facts.required_facts.patterns")
+            pats = [str(p).strip() for p in raw_pats if str(p).strip()]
+            if not pats and claim_txt:
+                pats = [claim_txt]
+            if claim_txt or pats:
+                spec_id = str(raw_fact.get("id") or _slug(claim_txt or pats[0]))
+                if spec_id not in seen_canonical_ids:
+                    seen_canonical_ids.add(spec_id)
+                    canonical_specs.append(
+                        {
+                            "id": spec_id,
+                            "claim": claim_txt or pats[0],
+                            "patterns": pats,
+                        }
+                    )
+    return canonical_specs
+
+
 def check_ground_truth_facts(
     answers: list[dict[str, Any]],
     brand_facts: dict[str, Any],
@@ -974,39 +1011,7 @@ def check_ground_truth_facts(
     answers_with_wrong: set[int] = set()
 
     # Canonical claims / required facts coverage tracking (deduplicated by id, keeping first occurrence).
-    req_facts_list = _require_list(brand_facts.get("required_facts"), "brand_facts.required_facts")
-    canon_claims_list = _require_list(brand_facts.get("canonical_claims"), "brand_facts.canonical_claims")
-    canonical_specs: list[dict[str, Any]] = []
-    seen_canonical_ids: set[str] = set()
-    for raw_fact in req_facts_list + canon_claims_list:
-        if isinstance(raw_fact, str) and raw_fact.strip():
-            spec_id = _slug(raw_fact)
-            if spec_id not in seen_canonical_ids:
-                seen_canonical_ids.add(spec_id)
-                canonical_specs.append(
-                    {
-                        "id": spec_id,
-                        "claim": raw_fact.strip(),
-                        "patterns": [raw_fact.strip()],
-                    }
-                )
-        elif isinstance(raw_fact, dict):
-            claim_txt = str(raw_fact.get("claim") or raw_fact.get("fact") or "").strip()
-            raw_pats = _require_list(raw_fact.get("patterns"), "brand_facts.required_facts.patterns")
-            pats = [str(p).strip() for p in raw_pats if str(p).strip()]
-            if not pats and claim_txt:
-                pats = [claim_txt]
-            if claim_txt or pats:
-                spec_id = str(raw_fact.get("id") or _slug(claim_txt or pats[0]))
-                if spec_id not in seen_canonical_ids:
-                    seen_canonical_ids.add(spec_id)
-                    canonical_specs.append(
-                        {
-                            "id": spec_id,
-                            "claim": claim_txt or pats[0],
-                            "patterns": pats,
-                        }
-                    )
+    canonical_specs = _canonical_fact_specs(brand_facts)
     canonical_affirmed = {spec["id"]: 0 for spec in canonical_specs}
     canonical_contradicted = {spec["id"]: 0 for spec in canonical_specs}
 

@@ -52,7 +52,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Homepage", project["urls"])
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
-        self.assertEqual(__version__, "0.7.0")
+        self.assertEqual(__version__, "1.0.0")
         self.assertEqual(len(cli.COMMANDS), 36)
         help_text = self.invoke("--help")
         for name in (

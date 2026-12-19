@@ -243,33 +243,113 @@ def many(value):
     return value if isinstance(value, list) else [value]
 
 
-def check(text, brand, data, kind=""):
-    domain = resolve_brand(brand, data)
-    facts = data["brands"][domain]
-    require(data.get("operator"), "Claims require an operator")
-    identity = data["operator"]
-    name, operator = facts["canonical_name"], identity["name"]
-    filing = identity.get("filing_number")
-    publisher = identity.get("publisher_id")
-    status = facts.get("launch_status", "live")
-    parts, blocks = parse(text, kind)
-    hits = []
-    patterns = [
-        ("forbidden", re.escape(x))
-        for x in facts.get("forbidden_mischaracterizations", [])
-    ]
-    patterns.extend(("forbidden", x) for x in facts.get("forbidden_patterns", []))
-    if status != "live":
-        patterns.append(("launch", LAUNCH))
-    if status == "preview":
-        patterns.append(("launch", UPLOAD))
-    compiled_patterns = [(code, _compile_claim_pattern(raw_pat)) for code, raw_pat in patterns]
+def _check_schema_identity(
+    node,
+    operator_role,
+    name,
+    filing,
+    flag,
+    path,
+    operator,
+    publisher,
+    domain,
+    identity,
+    data,
+    facts,
+):
+    types = {schema_name(t) for t in many(node.get("@type", [])) if isinstance(t, str)}
+    org = "Organization" in types or operator_role
+    product = types.intersection(
+        {"Brand", "WebSite", "WebApplication", "SoftwareApplication", "Product"}
+    )
+    if (
+        org
+        and "name" in node
+        and filing
+        and not node.get("identifier")
+        and "Organization" in types
+    ):
+        flag("filing_missing", path, "No operator identifier")
+    if org or product:
+        expected = operator if org else name
+        if "name" in node and node["name"] != expected:
+            flag("entity", path + ".name", node["name"])
+        if publisher and org and "@id" in node and node["@id"] != publisher:
+            flag("publisher", path + ".@id", node["@id"])
+        if (
+            product
+            and isinstance(node.get("url"), str)
+            and host(node["url"]) not in ("", domain)
+        ):
+            flag("entity", path + ".url", node["url"])
+    if "legalName" in node and node["legalName"] != operator:
+        flag("entity", path + ".legalName", node["legalName"])
+    for prop in ("publisher", "provider", "operator"):
+        for value in many(node.get(prop)):
+            if isinstance(value, str) and value not in {publisher, operator}:
+                flag("entity", path + "." + prop, value)
+    for item in many(node.get("identifier", [])):
+        if isinstance(item, dict):
+            if not re.search(
+                identity.get("identifier_pattern", "filing|registration"),
+                str(item.get("propertyID", "")),
+                re.I,
+            ) and not (
+                org
+                and "propertyID" not in item
+                and str(item.get("value", "")).isdigit()
+            ):
+                continue
+            value = str(item.get("value", ""))
+        elif org and str(item).isdigit():
+            value = str(item)
+        else:
+            continue
+        if filing and value != filing:
+            flag("filing", path + ".identifier", value)
+    for entry in many(node.get("sameAs", [])):
+        link = str(
+            entry.get("@id", entry.get("url", entry.get("name", "")))
+            if isinstance(entry, dict)
+            else entry
+        )
 
-    def flag(code, location, evidence):
-        row = dict(code=code, location=location, evidence=str(evidence))
-        if row not in hits:
-            hits.append(row)
+        excluded = any(
+            link in spec.get("excluded_identities", [])
+            or any(
+                host(link) == d or host(link).endswith("." + d)
+                for d in spec.get("excluded_hosts", [])
+            )
+            or link.rstrip("/").split("/")[-1] in spec.get("excluded_ids", [])
+            for spec in data["brands"].values()
+        )
+        if excluded or (
+            host(link) in data["brands"] and (org or host(link) != domain)
+        ):
+            flag("identity", path + ".sameAs", link)
+    for area in many(node.get("areaServed", [])):
+        value = area.get("name") if isinstance(area, dict) else area
+        if (
+            value
+            and "allowed_areas" in facts
+            and value not in facts["allowed_areas"]
+        ):
+            flag("scope", path + ".areaServed", value)
 
+
+def _claim_checker(
+    facts,
+    flag,
+    domain,
+    name,
+    data,
+    operator,
+    identity,
+    filing,
+    status,
+    parts,
+    compiled_patterns,
+):
     def claims(location, raw):
         t = clean(raw).replace("’", "'")
         if location == "link":
@@ -380,6 +460,49 @@ def check(text, brand, data, kind=""):
                         location,
                         clause[: max(0, m.start())][-50:] + m[0] + after[:55],
                     )
+    return claims
+
+
+def check(text, brand, data, kind=""):
+    domain = resolve_brand(brand, data)
+    facts = data["brands"][domain]
+    require(data.get("operator"), "Claims require an operator")
+    identity = data["operator"]
+    name, operator = facts["canonical_name"], identity["name"]
+    filing = identity.get("filing_number")
+    publisher = identity.get("publisher_id")
+    status = facts.get("launch_status", "live")
+    parts, blocks = parse(text, kind)
+    hits = []
+    patterns = [
+        ("forbidden", re.escape(x))
+        for x in facts.get("forbidden_mischaracterizations", [])
+    ]
+    patterns.extend(("forbidden", x) for x in facts.get("forbidden_patterns", []))
+    if status != "live":
+        patterns.append(("launch", LAUNCH))
+    if status == "preview":
+        patterns.append(("launch", UPLOAD))
+    compiled_patterns = [(code, _compile_claim_pattern(raw_pat)) for code, raw_pat in patterns]
+
+    def flag(code, location, evidence):
+        row = dict(code=code, location=location, evidence=str(evidence))
+        if row not in hits:
+            hits.append(row)
+
+    claims = _claim_checker(
+        facts=facts,
+        flag=flag,
+        domain=domain,
+        name=name,
+        data=data,
+        operator=operator,
+        identity=identity,
+        filing=filing,
+        status=status,
+        parts=parts,
+        compiled_patterns=compiled_patterns,
+    )
 
     def graph_items(items, path):
         # A shared mesh includes sibling sites. Only scope by node ID when
@@ -412,84 +535,20 @@ def check(text, brand, data, kind=""):
             return
         if not isinstance(node, dict):
             return
-        types = {schema_name(t) for t in many(node.get("@type", [])) if isinstance(t, str)}
-        org = "Organization" in types or operator_role
-        product = types.intersection(
-            {"Brand", "WebSite", "WebApplication", "SoftwareApplication", "Product"}
+        _check_schema_identity(
+            node=node,
+            operator_role=operator_role,
+            name=name,
+            filing=filing,
+            flag=flag,
+            path=path,
+            operator=operator,
+            publisher=publisher,
+            domain=domain,
+            identity=identity,
+            data=data,
+            facts=facts,
         )
-        if (
-            org
-            and "name" in node
-            and filing
-            and not node.get("identifier")
-            and "Organization" in types
-        ):
-            flag("filing_missing", path, "No operator identifier")
-        if org or product:
-            expected = operator if org else name
-            if "name" in node and node["name"] != expected:
-                flag("entity", path + ".name", node["name"])
-            if publisher and org and "@id" in node and node["@id"] != publisher:
-                flag("publisher", path + ".@id", node["@id"])
-            if (
-                product
-                and isinstance(node.get("url"), str)
-                and host(node["url"]) not in ("", domain)
-            ):
-                flag("entity", path + ".url", node["url"])
-        if "legalName" in node and node["legalName"] != operator:
-            flag("entity", path + ".legalName", node["legalName"])
-        for prop in ("publisher", "provider", "operator"):
-            for value in many(node.get(prop)):
-                if isinstance(value, str) and value not in {publisher, operator}:
-                    flag("entity", path + "." + prop, value)
-        for item in many(node.get("identifier", [])):
-            if isinstance(item, dict):
-                if not re.search(
-                    identity.get("identifier_pattern", "filing|registration"),
-                    str(item.get("propertyID", "")),
-                    re.I,
-                ) and not (
-                    org
-                    and "propertyID" not in item
-                    and str(item.get("value", "")).isdigit()
-                ):
-                    continue
-                value = str(item.get("value", ""))
-            elif org and str(item).isdigit():
-                value = str(item)
-            else:
-                continue
-            if filing and value != filing:
-                flag("filing", path + ".identifier", value)
-        for entry in many(node.get("sameAs", [])):
-            link = str(
-                entry.get("@id", entry.get("url", entry.get("name", "")))
-                if isinstance(entry, dict)
-                else entry
-            )
-
-            excluded = any(
-                link in spec.get("excluded_identities", [])
-                or any(
-                    host(link) == d or host(link).endswith("." + d)
-                    for d in spec.get("excluded_hosts", [])
-                )
-                or link.rstrip("/").split("/")[-1] in spec.get("excluded_ids", [])
-                for spec in data["brands"].values()
-            )
-            if excluded or (
-                host(link) in data["brands"] and (org or host(link) != domain)
-            ):
-                flag("identity", path + ".sameAs", link)
-        for area in many(node.get("areaServed", [])):
-            value = area.get("name") if isinstance(area, dict) else area
-            if (
-                value
-                and "allowed_areas" in facts
-                and value not in facts["allowed_areas"]
-            ):
-                flag("scope", path + ".areaServed", value)
         for prop, value in node.items():
             if prop in {
                 "about",
