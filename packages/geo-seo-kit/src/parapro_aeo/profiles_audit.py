@@ -16,6 +16,8 @@ from .common import emit, md, read_json, report_options, require
 
 Report = dict[str, Any]
 
+MAX_IDENTIFIERS = 64
+
 STATUS_ORDER = {
     "UNREACHABLE": 0,
     "CONFUSED": 1,
@@ -254,10 +256,12 @@ def _normalize_string_list(raw: Any, label: str) -> list[str]:
     return out
 
 
-def _normalize_identifiers(raw: Any) -> tuple[dict[str, str], list[str]]:
+def _normalize_identifiers(raw: Any, *, max_identifiers: int | None = None) -> tuple[dict[str, str], list[str]]:
     if raw is None:
         return {}, []
     if isinstance(raw, dict):
+        if max_identifiers is not None:
+            require(len(raw) <= max_identifiers, f"canonical_entity.identifiers exceeds maximum of {max_identifiers} entries")
         id_map: dict[str, str] = {}
         values: list[str] = []
         seen: set[str] = set()
@@ -318,6 +322,7 @@ def audit_entity_profiles(
     canonical_entity: dict[str, Any],
     profiles: list[dict[str, Any]],
     *,
+    max_identifiers: int | None = None,
     fetch_live: bool = False,
     allow_private: bool = False,
     timeout_s: float = 15.0,
@@ -345,7 +350,7 @@ def audit_entity_profiles(
         canonical_entity.get("namesake_confusion_terms"),
         "canonical_entity.namesake_confusion_terms",
     )
-    identifiers_map, identifier_values = _normalize_identifiers(canonical_entity.get("identifiers"))
+    identifiers_map, identifier_values = _normalize_identifiers(canonical_entity.get("identifiers"), max_identifiers=max_identifiers)
 
     brand_pattern = _term_pattern(brand)
 

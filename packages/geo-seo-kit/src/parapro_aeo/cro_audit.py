@@ -2104,6 +2104,8 @@ audit_page = audit_html_cro
 def run_cro_audit_batch(
     pages: list[dict[str, Any]],
     *,
+    max_pages: int | None = None,
+    max_html_chars: int | None = None,
     default_page_type: str = "landing",
     opening_dom_max_chars: int = DEFAULT_OPENING_DOM_MAX_CHARS,
     max_form_fields: int = DEFAULT_MAX_FORM_FIELDS,
@@ -2113,6 +2115,8 @@ def run_cro_audit_batch(
     """Run CRO audit over a list of page dicts ({url, html, page_type?, expected_pass?, expected_findings?})."""
     if budget is not None:
         budget.check("run_cro_audit_batch")
+    if max_pages is not None and len(pages) > max_pages:
+        raise ValueError("Invalid list size for arguments.pages")
     crawl_idx = _build_crawl_status_index(crawl_status)
     results: list[dict[str, Any]] = []
     by_type: dict[str, dict[str, int]] = {}
@@ -2120,6 +2124,8 @@ def run_cro_audit_batch(
     for p in pages:
         if budget is not None:
             budget.check("run_cro_audit_batch.page")
+        if max_html_chars is not None and len(p["html"]) > max_html_chars:
+            raise ValueError("Invalid string for arguments.pages.html")
         pt = str(p.get("page_type") or default_page_type)
         res = audit_html_cro(
             str(p.get("html") or ""),
@@ -2275,8 +2281,11 @@ def audit_conversion_readiness_mcp(
     budget = DeadlineBudget.from_seconds(timeout_seconds)
     validate_json_schema(payload, MCP_AUDIT_CONVERSION_READINESS_INPUT_SCHEMA)
     budget.check("aeo_audit_conversion_readiness")
+    limits = MCP_AUDIT_CONVERSION_READINESS_INPUT_SCHEMA["properties"]["pages"]
     return run_cro_audit_batch(
         pages,
+        max_pages=limits["maxItems"],
+        max_html_chars=limits["items"]["properties"]["html"]["maxLength"],
         default_page_type=str(default_page_type),
         opening_dom_max_chars=int(opening_dom_max_chars),
         max_form_fields=int(max_form_fields),

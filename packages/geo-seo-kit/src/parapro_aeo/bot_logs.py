@@ -246,7 +246,7 @@ def _first_present(mapping, *keys):
     return None
 
 
-def _lookup_header(obj, target_name):
+def _lookup_header(obj, target_name, *, strings_only=False):
     target = target_name.lower()
     containers = [obj.get("headers"), obj.get("requestHeaders"), obj.get("request_headers")]
     proxy = obj.get("proxy")
@@ -256,6 +256,8 @@ def _lookup_header(obj, target_name):
         if not isinstance(container, dict):
             continue
         for k, v in container.items():
+            if strings_only and not isinstance(v, str):
+                continue
             if str(k).lower() == target and v is not None and str(v).strip():
                 return str(v).strip()
     return None
@@ -868,26 +870,33 @@ def _bundle_fanout_sessions(
     *,
     bundle_sessions_ms: int,
     top_pairs_limit: int = DEFAULT_FANOUT_TOP_PAIRS,
+    first_seen_limit: int | None = None,
 ) -> dict[str, Any]:
     """Group consecutive live-fetcher hits from the same (bot, ip) within bundle_sessions_ms."""
     sessions: list[list[str]] = []
     pair_counts: Counter[tuple[str, str]] = Counter()
     window = float(bundle_sessions_ms)
 
-    for _key, events in sorted(live_events.items()):
-        events.sort(key=lambda item: (item[0], item[1]))
+    def unique(paths):
+        if first_seen_limit is not None:
+            return list(dict.fromkeys(paths))
+        return sorted(set(paths))
+
+    for events in live_events.values():
+        # Stable chronological order is significant for the first-seen cap.
+        events = sorted(events, key=lambda item: item[0])
         current_paths: list[str] = []
         prev_ts: float | None = None
         for ts_ms, path in events:
             if prev_ts is not None and (ts_ms - prev_ts) > window:
                 if current_paths:
-                    sessions.append(sorted(set(current_paths)))
+                    sessions.append(unique(current_paths))
                 current_paths = [path]
             else:
                 current_paths.append(path)
             prev_ts = ts_ms
         if current_paths:
-            sessions.append(sorted(set(current_paths)))
+            sessions.append(unique(current_paths))
 
     multi_page = 0
     total_pages = 0
@@ -895,7 +904,7 @@ def _bundle_fanout_sessions(
         total_pages += len(unique_paths)
         if len(unique_paths) >= 2:
             multi_page += 1
-            capped = unique_paths[:50]
+            capped = sorted(unique_paths[:first_seen_limit]) if first_seen_limit is not None else unique_paths[:50]
             for i in range(len(capped)):
                 for j in range(i + 1, len(capped)):
                     pair_counts[(capped[i], capped[j])] += 1
@@ -925,6 +934,7 @@ def _bundle_fanout_sessions(
 def analyze_bot_logs(
     lines,
     *,
+    max_lines: int | None = 50_000,
     top_paths=10,
     sitemap_urls: list[str] | None = None,
     ip_ranges_dir: Path | str | None = None,
@@ -1020,7 +1030,9 @@ def analyze_bot_logs(
 
     # Repeated agents need only one ordered scan of BOT_PATTERNS per batch.
     agents = {}
-    for line in lines:
+    for index, line in enumerate(lines):
+        if max_lines is not None and index >= max_lines:
+            raise ValueError(f"Log input exceeds {max_lines} lines")
         if not str(line).strip():
             continue
         total_lines += 1
@@ -1587,6 +1599,7 @@ def run(args):
     bundle_sessions_ms = getattr(args, "bundle_sessions_ms", 500)
     report = analyze_bot_logs(
         lines,
+        max_lines=None,  # CLI files retain the existing byte limit.
         top_paths=args.top_paths,
         sitemap_urls=sitemap_urls,
         ip_ranges_dir=ip_ranges_dir,

@@ -1641,6 +1641,7 @@ def _compute_group_row_sums_fast(
 def run_semantic_audit(
     pages: list[dict[str, Any]],
     *,
+    max_pages: int = MAX_PAGES,
     vectors: dict[str, dict[str, list[float]]] | None = None,
     fanout: Any = None,
     links: Any = None,
@@ -1651,7 +1652,7 @@ def run_semantic_audit(
 ) -> dict[str, Any]:
     """Run offline stdlib semantic clustering, cannibalization, link-gap, outlier, and passage fan-out audit."""
     require(isinstance(pages, list) and len(pages) > 0, "pages must be a non-empty list")
-    require(len(pages) <= MAX_PAGES, f"pages count ({len(pages)}) exceeds maximum ({MAX_PAGES})")
+    require(len(pages) <= max_pages, f"pages count ({len(pages)}) exceeds maximum ({max_pages})")
 
     cannibal_th = _validate_finite_float(cannibal_threshold, "cannibal_threshold", lo=0.0, hi=1.0)
     link_gap_th = _validate_finite_float(link_gap_threshold, "link_gap_threshold", lo=0.0, hi=1.0)

@@ -372,14 +372,20 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                 if action.get("url"):
                     pulled_urls.extend(_extract_url_list(action["url"]))
             elif itype == "message":
-                for block in item.get("content") or []:
+                blocks = item.get("content")
+                if blocks is not None and not isinstance(blocks, list):
+                    raise ValueError(f"Trace #{idx} output.message.content must be a list")
+                for block in blocks or []:
                     if not isinstance(block, dict):
                         continue
                     btype = str(block.get("type") or "")
                     if btype in ("output_text", "text"):
                         if isinstance(block.get("text"), str) and block["text"].strip():
                             answer_chunks.append(block["text"].strip())
-                        for ann in block.get("annotations") or []:
+                        annotations = block.get("annotations")
+                        if annotations is not None and not isinstance(annotations, list):
+                            raise ValueError(f"Trace #{idx} output.message.content.annotations must be a list")
+                        for ann in annotations or []:
                             if isinstance(ann, dict) and ann.get("type") == "url_citation":
                                 cited_urls.extend(_extract_url_list(ann))
 
@@ -481,7 +487,10 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
             for msg in raw["messages"]:
                 if not isinstance(msg, dict):
                     continue
-                role = str(msg.get("role") or (msg.get("author") or {}).get("role") or "").lower()
+                author = msg.get("author")
+                if author is not None and not isinstance(author, dict):
+                    raise ValueError(f"Trace #{idx} messages.author must be a JSON object")
+                role = str(msg.get("role") or (author or {}).get("role") or "").lower()
                 if role == "user" and not prompt:
                     pt = " ".join(_extract_text_parts(msg.get("content")))
                     if pt:
@@ -501,7 +510,10 @@ def _detect_and_parse_trace(raw: dict[str, Any], idx: int) -> dict[str, Any]:
                 if not isinstance(node, dict) or not isinstance(node.get("message"), dict):
                     continue
                 msg = node["message"]
-                role = str((msg.get("author") or {}).get("role") or "").lower()
+                author = msg.get("author")
+                if author is not None and not isinstance(author, dict):
+                    raise ValueError(f"Trace #{idx} mapping.message.author must be a JSON object")
+                role = str((author or {}).get("role") or "").lower()
                 if role == "user" and not prompt:
                     pt = " ".join(_extract_text_parts(msg.get("content")))
                     if pt:
@@ -744,6 +756,7 @@ def analyze_fanout(
     brand: str = "",
     domain: str = "",
     aliases: list[str] | None = None,
+    compact: bool = False,
 ) -> Report:
     """Analyze exported AI search query fan-out traces offline and classify Rob Hallam funnel buckets."""
     raw_list: list[Any]
@@ -1060,7 +1073,7 @@ def analyze_fanout(
             "total_pulled_domains": len(pulled_domains_report),
             "total_cited_urls": len(unique_cited_set),
             "total_cited_domains": len(cited_domains_report),
-            "unmatched_cited_urls": len(unmatched_cited_set),
+            **({} if compact else {"unmatched_cited_urls": len(unmatched_cited_set)}),
             "pulled_to_cited_rate_pct": overall_rate,
             "brand_bucket": overall_bucket,
             "brand_fanout_queries": len(brand_queries_seen),
@@ -1089,7 +1102,7 @@ def analyze_fanout(
         "funnel": {
             "pulled_urls": sorted(unique_pulled_set),
             "cited_urls": sorted(unique_cited_set),
-            "unmatched_cited_urls": sorted(unmatched_cited_set),
+            **({} if compact else {"unmatched_cited_urls": sorted(unmatched_cited_set)}),
             "pulled_domains": pulled_domains_report,
             "cited_domains": cited_domains_report,
             "pulled_to_cited_rate_pct": overall_rate,

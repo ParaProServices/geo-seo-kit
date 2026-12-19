@@ -23,7 +23,7 @@ A binding includes constants and module aliases. The two conditional `_dot_seq` 
   `test_issue25_26_regressions.py`. The bounded markup report resolves fragments against
   the supplied canonical URL and retains the wire graph layout. Both use Kit's vocabulary.
 * The log tool accepts 5,000 lines. Supply a 50,000-line Kit evaluation limit for the benchmark.
-  The tag's CLI streams logs without an enforced line count. Preserve streaming by default.
+  Kit's bounded batch default is 50,000 lines. The CLI retains the tag's byte limit without a line cap.
   The HTML tool limit is 1,000,000 characters. Preserve separate per-page and batch limits.
 
 ## MCP public API and compatibility
@@ -34,7 +34,7 @@ Use the Kit entries below for Python migration. Only `__init__`, `__main__`, `to
 `schemas` own transport or schema wiring. `network` and `semantic_audit` resolve patchable
 dependencies at call time. `analysis`, `audits`, `freshness_integrity`, `gsc_delta`, `history`,
 `parity_schema` and `watch_scoreboard` retain only imports used by existing regression tests.
-The only shared transport function spellings allowed are `__main__.main`, `tools.string` and
+The network and semantic shims forward calls under their legacy names. The other shared transport names are `__main__.main`, `tools.string` and
 `tools.validate`. No length exception is required.
 
 ## Qualified decisions
@@ -60,18 +60,18 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.__main__.main@249` | function | `parapro_aeo.__main__.main@4`, `parapro_aeo.cli.main@201`, `parapro_aeo.pre_commit.main@552` | Keep transport | `parapro_aeo_mcp.__main__.main` |
 | `parapro_aeo_mcp.ai_search_upgrades._WORD_RE@17` | binding | `parapro_aeo.join_gsc._WORD_RE@14`, `parapro_aeo.profiles_audit._WORD_RE@26` | Reuse Kit | `parapro_aeo.join_gsc._WORD_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._PRICE_RE@18` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._PRICE_RE` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_PAGES@19` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_CITED_PAGES` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_PAGE_CHARS@20` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_CITED_PAGE_CHARS` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_CRAWL_PAGES@21` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_CRAWL_PAGES` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_CRAWL_HTML_CHARS@22` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_CRAWL_HTML_CHARS` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_BRAND_FACTS_LIST@23` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_BRAND_FACTS_LIST` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_PAGES@19` | binding | Only in MCP | Reuse Kit | `parapro_aeo.claim_trace.MAX_CITED_PAGES` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_PAGE_CHARS@20` | binding | Only in MCP | Reuse Kit | `parapro_aeo.claim_trace.MAX_CITED_PAGE_CHARS` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_CRAWL_PAGES@21` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.citations._MAX_CRAWL_PAGES` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_CRAWL_HTML_CHARS@22` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.citations._MAX_CRAWL_HTML_CHARS` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_BRAND_FACTS_LIST@23` | binding | Only in MCP | Reuse Kit | `parapro_aeo.claim_trace.MAX_BRAND_FACTS_LIST` |
 | `parapro_aeo_mcp.ai_search_upgrades._MAX_SNAPSHOT_ROWS@24` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_SNAPSHOT_ROWS` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_ENTRIES@25` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_CITED_ENTRIES` |
-| `parapro_aeo_mcp.ai_search_upgrades._MAX_IDENTIFIERS@26` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MAX_IDENTIFIERS` |
-| `parapro_aeo_mcp.ai_search_upgrades._MCP_REGEX_DISALLOWED_MSG@28` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MCP_REGEX_DISALLOWED_MSG` |
-| `parapro_aeo_mcp.ai_search_upgrades._require@31` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._require` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_CITED_ENTRIES@25` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.citations._MAX_CITED_ENTRIES` |
+| `parapro_aeo_mcp.ai_search_upgrades._MAX_IDENTIFIERS@26` | binding | Only in MCP | Reuse Kit | `parapro_aeo.profiles_audit.MAX_IDENTIFIERS` |
+| `parapro_aeo_mcp.ai_search_upgrades._MCP_REGEX_DISALLOWED_MSG@28` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._MCP_REGEX_DISALLOWED_MSG` |
+| `parapro_aeo_mcp.ai_search_upgrades._require@31` | function | Only in MCP | Reuse Kit | `parapro_aeo.common.require` |
 | `parapro_aeo_mcp.ai_search_upgrades._require_str@36` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._require_str` |
-| `parapro_aeo_mcp.ai_search_upgrades._require_list@42` | function | `parapro_aeo.claim_trace._require_list@244` | Move bounded contract | `parapro_aeo.bounded.entities._require_list` |
+| `parapro_aeo_mcp.ai_search_upgrades._require_list@42` | function | `parapro_aeo.claim_trace._require_list@244` | Reuse Kit | `parapro_aeo.claim_trace._require_list` |
 | `parapro_aeo_mcp.ai_search_upgrades._parse_finite_pct@51` | function | `parapro_aeo.brand_audit._parse_finite_pct@179` | Reuse Kit | `parapro_aeo.brand_audit._parse_finite_pct` |
 | `parapro_aeo_mcp.ai_search_upgrades._safe_url_hostname@60` | function | `parapro_aeo.cited_urls._safe_url_hostname@67` | Reuse Kit | `parapro_aeo.cited_urls._safe_url_hostname` |
 | `parapro_aeo_mcp.ai_search_upgrades._norm_price@67` | function | `parapro_aeo.brand_audit._norm_price@167`, `parapro_aeo.claim_trace._norm_price@232` | Reuse Kit | `parapro_aeo.brand_audit._norm_price` |
@@ -89,7 +89,7 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.ai_search_upgrades._UNKNOWN_BRAND_RE@162` | binding | `parapro_aeo.brand_audit._UNKNOWN_BRAND_RE@50` | Reuse Kit | `parapro_aeo.brand_audit._UNKNOWN_BRAND_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._NEG_PRE_ENTITY_RE@166` | binding | `parapro_aeo.brand_audit._NEG_PRE_ENTITY_RE@54` | Reuse Kit | `parapro_aeo.brand_audit._NEG_PRE_ENTITY_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._NEG_POST_ENTITY_RE@172` | binding | `parapro_aeo.brand_audit._NEG_POST_ENTITY_RE@66` | Reuse Kit | `parapro_aeo.brand_audit._NEG_POST_ENTITY_RE` |
-| `parapro_aeo_mcp.ai_search_upgrades._MD_LINK_RE@178` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._MD_LINK_RE` |
+| `parapro_aeo_mcp.ai_search_upgrades._MD_LINK_RE@178` | binding | Only in MCP | Reuse Kit | `parapro_aeo.brand_audit._MARKDOWN_LINK_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._POS_SENTIMENT_RE@179` | binding | `parapro_aeo.brand_audit._POS_SENTIMENT_RE@72` | Reuse Kit | `parapro_aeo.brand_audit._POS_SENTIMENT_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._NEG_SENTIMENT_RE@183` | binding | `parapro_aeo.brand_audit._NEG_SENTIMENT_RE@76` | Reuse Kit | `parapro_aeo.brand_audit._NEG_SENTIMENT_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._NEGATED_NEG_SENTIMENT_RE@187` | binding | `parapro_aeo.brand_audit._NEGATED_NEG_SENTIMENT_RE@80` | Reuse Kit | `parapro_aeo.brand_audit._NEGATED_NEG_SENTIMENT_RE` |
@@ -100,12 +100,12 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.ai_search_upgrades._find_entity_spans@295` | function | `parapro_aeo.brand_audit._find_entity_spans@308` | Reuse Kit | `parapro_aeo.brand_audit._find_entity_spans` |
 | `parapro_aeo_mcp.ai_search_upgrades._avoid_line_flags@354` | function | `parapro_aeo.brand_audit._avoid_line_flags@371` | Reuse Kit | `parapro_aeo.brand_audit._avoid_line_flags` |
 | `parapro_aeo_mcp.ai_search_upgrades._normalize_apostrophes@372` | function | `parapro_aeo.claim_trace._normalize_apostrophes@427` | Move bounded contract | `parapro_aeo.bounded.entities._normalize_apostrophes` |
-| `parapro_aeo_mcp.ai_search_upgrades._normalize_markdown_links@376` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._normalize_markdown_links` |
+| `parapro_aeo_mcp.ai_search_upgrades._normalize_markdown_links@376` | function | Only in MCP | Reuse Kit | `parapro_aeo.brand_audit._strip_markdown_links` |
 | `parapro_aeo_mcp.ai_search_upgrades._clause_around@395` | function | `parapro_aeo.brand_audit._clause_around@395` | Reuse Kit | `parapro_aeo.brand_audit._clause_around` |
 | `parapro_aeo_mcp.ai_search_upgrades._classify_span@439` | function | `parapro_aeo.brand_audit._classify_span@457` | Reuse Kit | `parapro_aeo.brand_audit._classify_span` |
 | `parapro_aeo_mcp.ai_search_upgrades.extract_entity_signals@492` | function | `parapro_aeo.brand_audit.extract_entity_signals@513` | Reuse Kit | `parapro_aeo.brand_audit.extract_entity_signals` |
 | `parapro_aeo_mcp.ai_search_upgrades.is_branded_prompt@565` | function | `parapro_aeo.brand_audit.is_branded_prompt@588` | Move bounded contract | `parapro_aeo.bounded.entities.is_branded_prompt` |
-| `parapro_aeo_mcp.ai_search_upgrades.classify_branded_sentiment@594` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities.classify_branded_sentiment` |
+| `parapro_aeo_mcp.ai_search_upgrades.classify_branded_sentiment@594` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims.classify_branded_sentiment` |
 | `parapro_aeo_mcp.ai_search_upgrades._CLAUSE_BOUNDARY_RE@624` | binding | `parapro_aeo.claim_trace._CLAUSE_BOUNDARY_RE@18` | Move bounded contract | `parapro_aeo.bounded.claims._CLAUSE_BOUNDARY_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._SUFFIX_BOUNDARY_RE@628` | binding | `parapro_aeo.claim_trace._SUFFIX_BOUNDARY_RE@22` | Move bounded contract | `parapro_aeo.bounded.claims._SUFFIX_BOUNDARY_RE` |
 | `parapro_aeo_mcp.ai_search_upgrades._NEGATION_PREFIX_RE@629` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._NEGATION_PREFIX_RE` |
@@ -123,7 +123,7 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.ai_search_upgrades._BUILTIN_NO_PREDICTIVE_PAT@686` | binding | `parapro_aeo.claim_trace._BUILTIN_NO_PREDICTIVE_PAT@123` | Move bounded contract | `parapro_aeo.bounded.claims._BUILTIN_NO_PREDICTIVE_PAT` |
 | `parapro_aeo_mcp.ai_search_upgrades._BUILTIN_RULE_PATTERNS_BY_ID@691` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._BUILTIN_RULE_PATTERNS_BY_ID` |
 | `parapro_aeo_mcp.ai_search_upgrades._BUILTIN_FACT_PATTERNS@701` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._BUILTIN_FACT_PATTERNS` |
-| `parapro_aeo_mcp.ai_search_upgrades._DIRECTORY_HOSTS@703` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._DIRECTORY_HOSTS` |
+| `parapro_aeo_mcp.ai_search_upgrades._DIRECTORY_HOSTS@703` | binding | Only in MCP | Reuse Kit | `parapro_aeo.claim_trace.DIRECTORY_HOSTS` |
 | `parapro_aeo_mcp.ai_search_upgrades._ClaimTextExtractor@723` | class | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._ClaimTextExtractor` |
 | `parapro_aeo_mcp.ai_search_upgrades._feed_html@778` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._feed_html` |
 | `parapro_aeo_mcp.ai_search_upgrades._strip_html_text@786` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._strip_html_text` |
@@ -138,8 +138,8 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.ai_search_upgrades._compile_fact_rules@991` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims._compile_fact_rules` |
 | `parapro_aeo_mcp.ai_search_upgrades._parse_price_spec@1185` | function | `parapro_aeo.claim_trace._parse_price_spec@862` | Reuse Kit | `parapro_aeo.claim_trace._parse_price_spec` |
 | `parapro_aeo_mcp.ai_search_upgrades.check_ground_truth_facts@1219` | function | `parapro_aeo.claim_trace.check_ground_truth_facts@939` | Move bounded contract | `parapro_aeo.bounded.claims.check_ground_truth_facts` |
-| `parapro_aeo_mcp.ai_search_upgrades._recommend_outreach_action@1467` | function | `parapro_aeo.claim_trace._recommend_outreach_action@1224` | Move bounded contract | `parapro_aeo.bounded.claims._recommend_outreach_action` |
-| `parapro_aeo_mcp.ai_search_upgrades._normalize_cited_pages@1494` | function | `parapro_aeo.claim_trace._normalize_cited_pages@1251` | Move bounded contract | `parapro_aeo.bounded.claims._normalize_cited_pages` |
+| `parapro_aeo_mcp.ai_search_upgrades._recommend_outreach_action@1467` | function | `parapro_aeo.claim_trace._recommend_outreach_action@1224` | Reuse Kit | `parapro_aeo.claim_trace._recommend_outreach_action` |
+| `parapro_aeo_mcp.ai_search_upgrades._normalize_cited_pages@1494` | function | `parapro_aeo.claim_trace._normalize_cited_pages@1251` | Reuse Kit | `parapro_aeo.claim_trace._normalize_cited_pages` |
 | `parapro_aeo_mcp.ai_search_upgrades.trace_wrong_claims_mcp@1535` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.claims.trace_wrong_claims_mcp` |
 | `parapro_aeo_mcp.ai_search_upgrades._normalize_prompt_key@1756` | function | `parapro_aeo.brand_audit._normalize_prompt_key@640` | Reuse Kit | `parapro_aeo.brand_audit._normalize_prompt_key` |
 | `parapro_aeo_mcp.ai_search_upgrades._normalize_citation_url@1761` | function | `parapro_aeo.brand_audit._normalize_citation_url@645` | Reuse Kit | `parapro_aeo.brand_audit._normalize_citation_url` |
@@ -234,9 +234,9 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.analysis._strip_paired_md_url_delimiters@851` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.content._strip_paired_md_url_delimiters` |
 | `parapro_aeo_mcp.analysis.cited_urls@872` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.content.cited_urls` |
 | `parapro_aeo_mcp.analysis.audit_llm_accuracy@923` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.content.audit_llm_accuracy` |
-| `parapro_aeo_mcp.audits.LONG_CONVERSATIONAL_REGEX@26` | binding | `parapro_aeo.gsc.LONG_CONVERSATIONAL_REGEX@35` | Move bounded contract | `parapro_aeo.bounded.brand.LONG_CONVERSATIONAL_REGEX` |
+| `parapro_aeo_mcp.audits.LONG_CONVERSATIONAL_REGEX@26` | binding | `parapro_aeo.gsc.LONG_CONVERSATIONAL_REGEX@35` | Move bounded contract | `parapro_aeo.bounded.queries.LONG_CONVERSATIONAL_REGEX` |
 | `parapro_aeo_mcp.audits.QUESTION_PREFIX_REGEX@27` | binding | `parapro_aeo.gsc.QUESTION_PREFIX_REGEX@36` | Reuse Kit | `parapro_aeo.gsc.QUESTION_PREFIX_REGEX` |
-| `parapro_aeo_mcp.audits._LONG_RE@29` | binding | `parapro_aeo.gsc._LONG_RE@38` | Move bounded contract | `parapro_aeo.bounded.brand._LONG_RE` |
+| `parapro_aeo_mcp.audits._LONG_RE@29` | binding | `parapro_aeo.gsc._LONG_RE@38` | Move bounded contract | `parapro_aeo.bounded.queries._LONG_RE` |
 | `parapro_aeo_mcp.audits._QUESTION_RE@30` | binding | `parapro_aeo.gsc._QUESTION_RE@39` | Reuse Kit | `parapro_aeo.gsc._QUESTION_RE` |
 | `parapro_aeo_mcp.audits._WORD_RE@31` | binding | `parapro_aeo.join_gsc._WORD_RE@14`, `parapro_aeo.profiles_audit._WORD_RE@26` | Move bounded contract | `parapro_aeo.bounded.brand._WORD_RE` |
 | `parapro_aeo_mcp.audits._PRICE_RE@32` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.entities._PRICE_RE` |
@@ -308,7 +308,7 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.audits._ENGINE_ALIASES@2028` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._ENGINE_ALIASES` |
 | `parapro_aeo_mcp.audits._BOUNDED_ENGINE_ALIASES@2055` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._BOUNDED_ENGINE_ALIASES` |
 | `parapro_aeo_mcp.audits._BOUNDED_ENGINE_PATTERNS@2080` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._BOUNDED_ENGINE_PATTERNS` |
-| `parapro_aeo_mcp.audits._GOOGSRC_ROW_KEYS@2084` | binding | `parapro_aeo.attribution._GOOGSRC_ROW_KEYS@79` | Move bounded contract | `parapro_aeo.bounded.traffic._GOOGSRC_ROW_KEYS` |
+| `parapro_aeo_mcp.audits._GOOGSRC_ROW_KEYS@2084` | binding | `parapro_aeo.attribution._GOOGSRC_ROW_KEYS@79` | Reuse Kit | `parapro_aeo.attribution._GOOGSRC_ROW_KEYS` |
 | `parapro_aeo_mcp.audits._REFERRAL_SOURCE_KEYS@2100` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._REFERRAL_SOURCE_KEYS` |
 | `parapro_aeo_mcp.audits._COMPLETED_CONVERSION_EVENTS@2117` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._COMPLETED_CONVERSION_EVENTS` |
 | `parapro_aeo_mcp.audits._LEAD_EVENTS@2142` | binding | Only in MCP | Move bounded contract | `parapro_aeo.bounded.traffic._LEAD_EVENTS` |
@@ -419,13 +419,13 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.gsc_delta._parse_iso_date@127` | function | `parapro_aeo.gsc._parse_iso_date@539`, `parapro_aeo.gsc_delta._parse_iso_date@212`, `parapro_aeo.gsc_scoreboard._parse_iso_date@118`, `parapro_aeo.watch._parse_iso_date@182` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._parse_iso_date` |
 | `parapro_aeo_mcp.gsc_delta._parse_int@142` | function | `parapro_aeo.gsc._parse_int@43`, `parapro_aeo.gsc_delta._parse_int@227` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._parse_int` |
 | `parapro_aeo_mcp.gsc_delta._parse_float@177` | function | `parapro_aeo.gsc._parse_float@54`, `parapro_aeo.gsc_delta._parse_float@262` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._parse_float` |
-| `parapro_aeo_mcp.gsc_delta._select_before_after_cols@204` | function | `parapro_aeo.gsc_delta._select_before_after_cols@295` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._select_before_after_cols` |
+| `parapro_aeo_mcp.gsc_delta._select_before_after_cols@204` | function | `parapro_aeo.gsc_delta._select_before_after_cols@295` | Reuse Kit | `parapro_aeo.gsc_delta._select_before_after_cols` |
 | `parapro_aeo_mcp.gsc_delta._normalize_branded_classification@281` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.gsc_delta._normalize_branded_classification` |
 | `parapro_aeo_mcp.gsc_delta._resolve_branded_classification@294` | function | `parapro_aeo.gsc_delta._resolve_branded_classification@172` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._resolve_branded_classification` |
 | `parapro_aeo_mcp.gsc_delta._parse_csv@315` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.gsc_delta._parse_csv` |
 | `parapro_aeo_mcp.gsc_delta._validated_end_date@404` | function | `parapro_aeo.gsc_delta._validated_end_date@751` | Reuse Kit | `parapro_aeo.gsc_delta._validated_end_date` |
 | `parapro_aeo_mcp.gsc_delta._parse_incidents@420` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.gsc_delta._parse_incidents` |
-| `parapro_aeo_mcp.gsc_delta._merge_timeline@475` | function | `parapro_aeo.gsc_delta._merge_timeline@767` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._merge_timeline` |
+| `parapro_aeo_mcp.gsc_delta._merge_timeline@475` | function | `parapro_aeo.gsc_delta._merge_timeline@767` | Reuse Kit | `parapro_aeo.gsc_delta._merge_timeline` |
 | `parapro_aeo_mcp.gsc_delta._window_overlaps_update@526` | function | `parapro_aeo.gsc_delta._window_overlaps_update@1013` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._window_overlaps_update` |
 | `parapro_aeo_mcp.gsc_delta._find_clean_baseline_end@534` | function | `parapro_aeo.gsc_delta._find_clean_baseline_end@1027` | Reuse Kit | `parapro_aeo.gsc_delta._find_clean_baseline_end` |
 | `parapro_aeo_mcp.gsc_delta._is_forbidden_ai_position_key@546` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.gsc_delta._is_forbidden_ai_position_key` |
@@ -504,8 +504,8 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.parity_schema._PRICE_SPEC_TYPES@79` | binding | `parapro_aeo.schema_audit._PRICE_SPEC_TYPES@72` | Move bounded contract | `parapro_aeo.bounded.markup._PRICE_SPEC_TYPES` |
 | `parapro_aeo_mcp.parity_schema._clean@90` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.markup._clean` |
 | `parapro_aeo_mcp.parity_schema._words@94` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.markup._words` |
-| `parapro_aeo_mcp.parity_schema._strip_md_inline@98` | function | `parapro_aeo.md_parity._strip_md_inline@31` | Move bounded contract | `parapro_aeo.bounded.markup._strip_md_inline` |
-| `parapro_aeo_mcp.parity_schema._norm_heading@108` | function | `parapro_aeo.md_parity._norm_heading@25` | Move bounded contract | `parapro_aeo.bounded.markup._norm_heading` |
+| `parapro_aeo_mcp.parity_schema._strip_md_inline@98` | function | `parapro_aeo.md_parity._strip_md_inline@31` | Reuse Kit | `parapro_aeo.md_parity._strip_md_inline` |
+| `parapro_aeo_mcp.parity_schema._norm_heading@108` | function | `parapro_aeo.md_parity._norm_heading@25` | Reuse Kit | `parapro_aeo.md_parity._norm_heading` |
 | `parapro_aeo_mcp.parity_schema._HtmlExtractor@114` | class | Only in MCP | Move bounded contract | `parapro_aeo.bounded.markup._HtmlExtractor` |
 | `parapro_aeo_mcp.parity_schema._extract_markdown@228` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.markup._extract_markdown` |
 | `parapro_aeo_mcp.parity_schema._has_noindex@291` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.markup._has_noindex` |
@@ -673,7 +673,7 @@ The only shared transport function spellings allowed are `__main__.main`, `tools
 | `parapro_aeo_mcp.watch_scoreboard._unpack_page_collection@1355` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.monitoring._unpack_page_collection` |
 | `parapro_aeo_mcp.watch_scoreboard._norm_branded_classification@1401` | function | `parapro_aeo.gsc_delta._norm_branded_classification@146` | Move bounded contract | `parapro_aeo.bounded.monitoring._norm_branded_classification` |
 | `parapro_aeo_mcp.watch_scoreboard._resolve_branded_classification@1414` | function | `parapro_aeo.gsc_delta._resolve_branded_classification@172` | Move bounded contract | `parapro_aeo.bounded.monitoring._resolve_branded_classification` |
-| `parapro_aeo_mcp.watch_scoreboard._norm_search_type@1435` | function | `parapro_aeo.gsc_delta._norm_search_type@160` | Move bounded contract | `parapro_aeo.bounded.monitoring._norm_search_type` |
-| `parapro_aeo_mcp.watch_scoreboard._resolve_search_type@1446` | function | `parapro_aeo.gsc_delta._resolve_search_type@189` | Move bounded contract | `parapro_aeo.bounded.monitoring._resolve_search_type` |
+| `parapro_aeo_mcp.watch_scoreboard._norm_search_type@1435` | function | `parapro_aeo.gsc_delta._norm_search_type@160` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._norm_search_type` |
+| `parapro_aeo_mcp.watch_scoreboard._resolve_search_type@1446` | function | `parapro_aeo.gsc_delta._resolve_search_type@189` | Move bounded contract | `parapro_aeo.bounded.gsc_delta._resolve_search_type` |
 | `parapro_aeo_mcp.watch_scoreboard._weeks_have_explicit_branded_classification@1457` | function | Only in MCP | Move bounded contract | `parapro_aeo.bounded.monitoring._weeks_have_explicit_branded_classification` |
 | `parapro_aeo_mcp.watch_scoreboard.compute_seo_scoreboard@1484` | function | `parapro_aeo.gsc_scoreboard.compute_seo_scoreboard@1628` | Move bounded contract | `parapro_aeo.bounded.monitoring.compute_seo_scoreboard` |
