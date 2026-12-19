@@ -52,7 +52,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Homepage", project["urls"])
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
-        self.assertEqual(__version__, "0.6.1")
+        self.assertEqual(__version__, "0.7.0")
         self.assertEqual(len(cli.COMMANDS), 36)
         help_text = self.invoke("--help")
         for name in (
@@ -589,9 +589,10 @@ class CommandTests(unittest.TestCase):
 
     def test_wheel_matches_source_if_built(self):
         # K4: built wheel must byte-match src/parapro_aeo/* and ship licenses & examples
-        wheels = sorted((ROOT / "dist").glob("geo_seo_kit-*.whl"))
+        wheelhouse = Path(os.environ.get("GEO_SEO_WHEELHOUSE", ROOT / "dist"))
+        wheels = sorted(wheelhouse.glob(f"geo_seo_kit-{__version__}-*.whl"))
         if not wheels:
-            self.skipTest("No wheel in dist/")
+            self.skipTest("No current geo_seo_kit-*.whl in wheelhouse")
         with zipfile.ZipFile(wheels[-1]) as zf:
             names = set(zf.namelist())
             self.assertIn("parapro_aeo/schema.json", names)

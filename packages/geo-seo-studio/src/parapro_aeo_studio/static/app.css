@@ -1,0 +1,45 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f7f6; color: #152f30; font: 16px/1.5 system-ui, sans-serif; }
+.wrap { max-width: 1160px; margin: auto; padding: 0 24px; }
+header { background: #123536; color: white; }
+.bar, .actions { display: flex; align-items: center; gap: 12px; }
+header .bar { height: 68px; justify-content: space-between; }
+.mark { background: #bcf5ce; color: #123536; margin-right: 8px; padding: 4px 9px; border-radius: 6px; }
+.local { font-size: 14px; color: #bcf5ce; }
+.local::before { content: "● "; }
+h1 { margin: 36px 0 0; font-size: clamp(28px, 4vw, 40px); letter-spacing: -.04em; }
+h2 { margin: 0 0 16px; font-size: 21px; }
+p { margin: 4px 0 20px; color: #456161; }
+form, section, #explorer { border: 1px solid #d0dcda; border-radius: 12px; background: white; padding: 22px; }
+form.bar { padding: 14px 22px; }
+label, button, summary { font-weight: 600; font-size: 14px; }
+section label { display: block; margin-bottom: 6px; }
+input, textarea, pre, button { font: inherit; border-radius: 7px; padding: 10px 14px; }
+input, textarea, pre { width: 100%; min-width: 0; color: inherit; border: 1px solid #bdcdca; }
+input[type=file] { font-size: 14px; }
+#token { flex: 1; }
+#status { margin: 14px 0; font-weight: 600; color: #12604e; overflow-wrap: anywhere; }
+#status.error { color: #9c3225; }
+.workspace { display: grid; gap: 18px; grid-template-columns: 1fr 1fr; }
+section { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+section input, textarea { margin-bottom: 16px; }
+textarea, pre { flex: 1; min-height: 220px; background: #f7faf9; font: 14px/1.65 ui-monospace, monospace; }
+pre { margin: 0 0 16px; max-height: 480px; overflow: auto; }
+#diff { background: #142e30; color: #e6f5ed; border: 0; }
+.add { color: #95efbc; }
+.remove { color: #ffb8aa; }
+button, summary { cursor: pointer; }
+button { font-weight: 600; color: #fff; background: #086555; border: 1px solid #086555; }
+.secondary { background: #fff; color: #086555; }
+button:hover:enabled { background: #124440; color: white; }
+button:disabled { background: #ebf0ef; color: #647675; border-color: #d0dcda; cursor: default; }
+.actions { flex-wrap: wrap; }
+#explorer { margin: 18px 0 36px; }
+summary { padding: 5px 0; font-size: 16px; overflow-wrap: anywhere; }
+#tools details { border-top: 1px solid #d0dcda; padding: 6px 0; }
+@media (max-width: 800px) {
+  .workspace { grid-template-columns: 1fr; }
+  form.bar { flex-direction: column; align-items: stretch; }
+  .wrap { padding: 0 14px; }
+  section { padding: 16px; }
+}

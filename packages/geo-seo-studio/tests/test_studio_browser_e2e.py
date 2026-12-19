@@ -1,0 +1,93 @@
+"""End-to-end browser contract with a live server, child MCP and independent Git."""
+
+import json
+import os
+import subprocess
+
+import pytest
+
+from conftest import EOLS, HTML, page_bytes
+
+
+@pytest.fixture(scope="module")
+def browser():
+    from playwright.sync_api import Error, sync_playwright
+
+    with sync_playwright() as playwright:
+        try:
+            chromium = playwright.chromium.launch(headless=True)
+        except Error as exc:
+            if os.environ.get("CI", "").lower() == "true" or "Executable doesn't exist" not in str(exc):
+                raise
+            pytest.skip("Run python -m playwright install chromium")
+        try:
+            yield chromium
+        finally:
+            chromium.close()
+
+
+def test_download(browser, client, tmp_path):
+    from playwright.sync_api import expect
+
+    page = browser.new_page(accept_downloads=True)
+    requests, errors = [], []
+    page.on("request", lambda req: requests.append(req.url))
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    response = page.goto(client.url)
+    assert response.status == 200
+    page.fill("#token", client.token)
+    page.get_by_role("button", name="Connect").click()
+    expect(page.locator("#tools details")).to_have_count(27)
+    expect(page.locator("#token")).to_have_value("")
+    expect(page.locator("#download")).to_be_disabled()
+    tag = '<meta name="robots" content="noindex">'
+    target = tmp_path / "article.html"
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True)
+    for kind in EOLS:
+        source = page_bytes(kind, tag)
+        target.write_bytes(source)
+        # Select the same path again after changing its bytes on disk.
+        with page.expect_file_chooser() as picker:
+            page.click("#file")
+        with page.expect_response("**/ag-ui") as stream:
+            picker.value.set_files(target)
+            expect(page.locator("#status")).to_contain_text("File loaded")
+            page.click("#audit")
+        assert stream.value.request.method == "POST"
+        assert stream.value.headers["content-type"].startswith("text/event-stream")
+        expect(page.locator("#diff")).to_contain_text("index, follow")
+        expect(page.locator("#download")).to_be_disabled()
+        with page.expect_response("**/ag-ui") as approval:
+            page.click("#approve")
+        expect(page.locator("#download")).to_be_enabled()
+        with page.expect_download() as save:
+            page.click("#download")
+        download = save.value
+        assert download.suggested_filename == "article.html.patch"
+        patch = tmp_path / download.suggested_filename
+        download.save_as(patch)
+        last = approval.value.body().strip().split(b"\n\n")[-1]
+        result = json.loads(last.removeprefix(b"data: "))["result"]
+        assert result["status"] == "APPROVED_PATCH_READY"
+        assert patch.read_bytes() == result["patch"].encode()
+        for flags in (["--check"], []):
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=false", "apply", *flags, str(patch)], cwd=tmp_path, check=True
+            )
+        assert target.read_bytes() == source.replace(b"noindex", b"index, follow")
+    for button, code, message in [("reject", 200, "REJECTED"), ("approve", 422, "PATCH_VERIFICATION_FAILED")]:
+        page.fill("#html", HTML + '<meta name="googlebot" content="noindex">')
+        page.click("#audit")
+        expect(page.locator("#status")).to_have_text("AWAITING HUMAN APPROVAL")
+        with page.expect_response("**/ag-ui") as decision:
+            page.click("#" + button)
+        assert decision.value.status == code
+        expect(page.locator("#status")).to_have_text(message)
+        expect(page.locator("#download")).to_be_disabled()
+    assert not errors
+    assert all(url.startswith(client.url + "/") and client.token not in url for url in requests)
+    assert (
+        page.evaluate("Object.keys(window.localStorage).length + Object.keys(window.sessionStorage).length")
+        == 0
+    )
+    page.close()

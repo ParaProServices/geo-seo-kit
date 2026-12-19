@@ -175,7 +175,7 @@ class PluginTests(TempCase):
         for rel in SKILL_ROOTS:
             (self.root / rel).rename(self.root / Path(rel).parent.name)
         self.assertTrue(self.validate("--root", self.root)["checks"]["codex_skills_sync"]["skipped"])
-        for cmd, args in (("uvx", ["geo-seo-kit-mcp==0.6.1"]), ("geo-seo-kit-mcp", [])):
+        for cmd, args in (("uvx", ["geo-seo-kit-mcp==0.7.0"]), ("geo-seo-kit-mcp", [])):
             for rel in (CLAUDE, CODEX):
                 manifest = read_json(self.root / rel)
                 manifest["mcpServers"]["geo_seo"].update(command=cmd, args=args, env={})
