@@ -21,7 +21,9 @@ _TAG_END = re.compile(r"[ \t\r\n\f]*/?>")
 _COMMENT_CLOSE = re.compile(r"--!?>")
 _SAFE_UNQUOTED = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9,:_-]*[A-Za-z0-9])?")
 _SUSPICIOUS_PREFIX = re.compile(r"""<[A-Za-z][^>]*["']|<[^\s>]*["']|<!--|<!\[""")
-_HTML_INTEGRATION_POINTS = frozenset({"foreignobject", "desc", "annotation-xml"})
+_SVG_HTML_INTEGRATION_POINTS = frozenset({"foreignobject", "desc", "title"})
+_MATHML_TEXT_INTEGRATION_POINTS = frozenset({"mi", "mo", "mn", "ms", "mtext"})
+_HTML_INTEGRATION_ENCODINGS = frozenset({"text/html", "application/xhtml+xml"})
 _FOREIGN_BREAKOUT = frozenset(
     {
         "b",
@@ -183,16 +185,23 @@ class _MetaTagSpanLocator(HTMLParser):
         self.edits = []
         self.restricted = False
         self.containers = []
-        self.foreign = []
-        self.integration_points = []
+        self.foreign_stack = []
+        self._tag_started_in_foreign = None
         self.suspicious_prefix = False
         self.feed(html)
         self.close()
 
+    @property
+    def _in_foreign(self):
+        return bool(self.foreign_stack) and self.foreign_stack[-1][0] == "foreign"
+
     def set_cdata_mode(self, elem, *args, **kwargs):
-        # Inside SVG/MathML foreign content (outside HTML integration points), HTML5 does not
+        # Inside SVG/MathML foreign content (outside HTML/MathML integration points), HTML5 does not
         # switch to RCDATA/RAWTEXT for <title>/<style>/<textarea>, so nested <meta> stays live.
-        if self.foreign and not self.integration_points:
+        in_foreign = (
+            self._tag_started_in_foreign if self._tag_started_in_foreign is not None else self._in_foreign
+        )
+        if in_foreign:
             return
         super().set_cdata_mode(elem, *args, **kwargs)
 
@@ -202,13 +211,13 @@ class _MetaTagSpanLocator(HTMLParser):
 
     def parse_html_declaration(self, i):
         # In HTML namespace (outside SVG/MathML), <![CDATA[... is a bogus comment ending at first '>'.
-        if self.rawdata.startswith("<![", i) and (not self.foreign or self.integration_points):
+        if self.rawdata.startswith("<![", i) and not self._in_foreign:
             gt = self.rawdata.find(">", i + 2)
             return gt + 1 if gt != -1 else -1
         return super().parse_html_declaration(i)
 
     def parse_marked_section(self, i, report=1):
-        if not self.foreign or self.integration_points:
+        if not self._in_foreign:
             gt = self.rawdata.find(">", i + 2)
             return gt + 1 if gt != -1 else -1
         return super().parse_marked_section(i, report)
@@ -225,8 +234,12 @@ class _MetaTagSpanLocator(HTMLParser):
         return match.end()
 
     def parse_starttag(self, i):
-        end = super().parse_starttag(i)
-        if end >= 0 and (not self.foreign or self.integration_points):
+        self._tag_started_in_foreign = self._in_foreign
+        try:
+            end = super().parse_starttag(i)
+        finally:
+            self._tag_started_in_foreign = None
+        if end >= 0 and not self._in_foreign:
             if self.lasttag == "plaintext":
                 return len(self.rawdata)
             if self.lasttag == "script":
@@ -236,17 +249,17 @@ class _MetaTagSpanLocator(HTMLParser):
     def handle_endtag(self, tag):
         if self.containers and tag == self.containers[-1]:
             self.containers.pop()
-        if self.integration_points and tag == self.integration_points[-1]:
-            self.integration_points.pop()
-        if self.foreign and tag == self.foreign[-1]:
-            self.foreign.pop()
-            self.integration_points.clear()
+            return
+        if self.containers:
+            return
+        if self.foreign_stack and tag == self.foreign_stack[-1][1]:
+            self.foreign_stack.pop()
 
     def handle_startendtag(self, tag, attrs):
         # In HTML a trailing slash does not close a non-void element.
         if tag == "template":
             self.handle_starttag(tag, attrs)
-        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers and (not self.foreign or self.integration_points):
+        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers and not self._in_foreign:
             self.set_cdata_mode(tag)
         else:
             super().handle_startendtag(tag, attrs)
@@ -257,14 +270,32 @@ class _MetaTagSpanLocator(HTMLParser):
             return
         if self.containers:
             return
-        if tag in ("svg", "math"):
-            self.foreign.append(tag)
-            return
-        if self.foreign and tag in _HTML_INTEGRATION_POINTS:
-            self.integration_points.append(tag)
-            return
-        if self.foreign and not self.integration_points and tag in _FOREIGN_BREAKOUT:
-            self.foreign.clear()
+        if not self._in_foreign:
+            if tag in ("svg", "math"):
+                self.foreign_stack.append(("foreign", tag))
+                return
+        else:
+            ns = self.foreign_stack[-1][1]
+            if tag == ns:
+                self.foreign_stack.append(("foreign", tag))
+                return
+            if ns == "svg" and tag in _SVG_HTML_INTEGRATION_POINTS:
+                self.foreign_stack.append(("html_ip", tag))
+                return
+            if ns == "math":
+                if tag in _MATHML_TEXT_INTEGRATION_POINTS:
+                    self.foreign_stack.append(("math_tip", tag))
+                    return
+                if tag == "annotation-xml":
+                    enc = next(((v or "").strip().lower() for k, v in attrs if k == "encoding"), "")
+                    if enc in _HTML_INTEGRATION_ENCODINGS:
+                        self.foreign_stack.append(("html_ip", tag))
+                        return
+            if tag in _FOREIGN_BREAKOUT or (
+                tag == "font" and any(k in ("color", "face", "size") for k, _ in attrs)
+            ):
+                while self.foreign_stack and self.foreign_stack[-1][0] == "foreign":
+                    self.foreign_stack.pop()
         if tag != "meta":
             return
         names = [(v or "").strip().lower() for k, v in attrs if k == "name"]
