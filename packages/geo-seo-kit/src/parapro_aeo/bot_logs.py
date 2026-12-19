@@ -2,10 +2,11 @@
 
 from bisect import bisect_right
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import ipaddress
 import json
+import locale
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -646,6 +647,32 @@ class _BotIpIndex:
         return False
 
 
+_CLF_TIMESTAMP = re.compile(
+    r"(\d{1,2})/([a-zA-Z]{3})/(\d{4}):(\d{1,2}):(\d{1,2}):(\d{1,2})"
+    r"(?:(?:\.(\d{1,6}))?\s+([+-])([01]\d|2[0-3]):?([0-5]\d))?",
+    re.ASCII,
+)
+_MONTH_NUMBER = {name: i for i, name in enumerate(
+    "jan feb mar apr may jun jul aug sep oct nov dec".split(), 1
+)}
+
+
+def _combined_timestamp(match):
+    day, month, year, hour, minute, second, fraction, sign, hours, minutes = match.groups()
+    month = _MONTH_NUMBER.get(month.lower())
+    if not month or int(year) < 1970 or locale.setlocale(locale.LC_TIME) != "C":
+        return None
+    offset = int(hours or 0) * 60 + int(minutes or 0)
+    zone = timezone(timedelta(minutes=-offset if sign == "-" else offset)) if offset else timezone.utc
+    try:
+        stamp = datetime(int(year), month, int(day), int(hour), int(minute), int(second),
+                         int(fraction.ljust(6, "0")) if fraction else 0, zone)
+    except ValueError:
+        return None
+    # Splitting seconds and microseconds into two floats changes exact window boundaries.
+    return stamp.timestamp() * 1000.0
+
+
 def _parse_timestamp_ms(raw_ts: Any) -> float | None:
     if raw_ts is None or isinstance(raw_ts, bool):
         return None
@@ -665,6 +692,9 @@ def _parse_timestamp_ms(raw_ts: Any) -> float | None:
     text = str(raw_ts).strip()
     if not text:
         return None
+    if "/" in text and (match := _CLF_TIMESTAMP.fullmatch(text)):
+        if (stamp := _combined_timestamp(match)) is not None:
+            return stamp
     # Numeric string
     if re.fullmatch(r"\d+(?:\.\d+)?", text):
         try:
@@ -988,6 +1018,8 @@ def analyze_bot_logs(
     bot_ip_indices: dict[str, _BotIpIndex | None] = {}
     ip_verify_cache: dict[tuple[str, str], str] = {}
 
+    # Repeated agents need only one ordered scan of BOT_PATTERNS per batch.
+    agents = {}
     for line in lines:
         if not str(line).strip():
             continue
@@ -1016,7 +1048,12 @@ def analyze_bot_logs(
         if cf_cat:
             cf_categories[cf_cat] += 1
 
-        bot, role = identify_bot(ua)
+        if ua in agents:
+            bot, role = agents[ua]
+        else:
+            bot, role = identify_bot(ua)
+            if len(agents) < 256 and len(ua) <= 1024:
+                agents[ua] = (bot, role)
 
         is_chrome_58 = bool(SPOOFED_CHROME58_RE.search(ua))
         line_spoof_reasons = []
