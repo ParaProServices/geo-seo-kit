@@ -33,7 +33,7 @@ RULE_KEYS = RULE_LIST_KEYS | {"require_citation"}
 HTTPS_URL = re.compile(r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$")
 SECTIONS = ("When to use", "Inputs", "CLI", "MCP", "Workflow", "Verification",
             "Failure modes", "Guardrails", "Output")
-FILES = {"README.md", "LICENSE", "validate_skills.py", "test_validate_skills.py",
+FILES = {"README.md", "LICENSE", "fixtures/plugin_eval.json", "validate_skills.py", "test_validate_skills.py",
          "validate_plugin.py", "test_plugin_and_hooks.py", "install.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
 OPTIONAL_ROOT_FILES = {".gitignore", ".gitattributes"}
 OPTIONAL_ROOT_DIRS = {".git", ".github"}
@@ -352,7 +352,7 @@ def validate(root=ROOT, *, strict=True):
     root = Path(root)
     if not root.is_dir():
         return ["cannot read release directory"]
-    expected_dirs = {"skills", *(f"skills/{name}" for name in SKILLS)}
+    expected_dirs = {"fixtures", "skills", *(f"skills/{name}" for name in SKILLS)}
 
     def read_known_file(path, item):
         seen_files.add(path)
@@ -392,7 +392,7 @@ def validate(root=ROOT, *, strict=True):
         if strict:
             visit(root)
         else:
-            for d in ("skills", *(f"skills/{name}" for name in SKILLS)):
+            for d in sorted(expected_dirs):
                 dpath = root / d
                 if is_linked(dpath):
                     errors.append("linked entry in release")

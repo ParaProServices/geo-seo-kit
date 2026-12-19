@@ -33,6 +33,7 @@ from .common import (
     validate_no_linked_ancestors,
 )
 from .contract_validator import validate_artifact
+from .gsc import query_warnings, transition_metadata
 
 CTR_AUDIT_SCHEMA = "geo-seo-kit.ctr-audit.v1"
 MCP_CTR_AUDIT_TOOL_NAME = "aeo_audit_serp_ctr"
@@ -114,6 +115,7 @@ MCP_AUDIT_SERP_CTR_INPUT_SCHEMA: dict[str, Any] = {
                     "ctr": {"type": ["number", "string", "null"]},
                     "position": {"type": ["number", "null"], "minimum": 0},
                     "scope": {"type": ["string", "null"], "maxLength": 64},
+                    "page_clicks": {"type": "integer", "minimum": 0},
                 },
                 "required": ["clicks", "impressions"],
                 "additionalProperties": False,
@@ -136,6 +138,9 @@ MCP_AUDIT_SERP_CTR_INPUT_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        "transition_kind": {"type": "string", "enum": ["domain", "url"]},
+        "pre_window_end": {"type": "string", "maxLength": 10},
+        "post_window_start": {"type": "string", "maxLength": 10},
         "min_impressions": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
         "max_position": {"type": "number", "minimum": 1.0, "maximum": 100.0},
         "deficit_ratio": {"type": "number", "minimum": 0.01, "maximum": 1.0},
@@ -539,6 +544,9 @@ def _normalize_gsc_record(r: dict[str, Any], *, default_scope: str | None = None
     scope = str(scope_raw).strip() if scope_raw not in (None, "") else None
     clicks = int(round(_parse_number(r.get("clicks", 0))))
     impressions = int(round(_parse_number(r.get("impressions", 0))))
+    page_clicks = r.get("page_clicks", r.get("page clicks"))
+    if isinstance(page_clicks, str):
+        page_clicks = int(page_clicks.strip().replace(",", "")) if page_clicks.strip() else None
     raw_pos = r.get("position")
     position: float | None
     if raw_pos is None or str(raw_pos).strip() == "":
@@ -551,6 +559,8 @@ def _normalize_gsc_record(r: dict[str, Any], *, default_scope: str | None = None
         "canonical_url": canonicalize_url(url) if url else None,
         "query": query or None,
         "scope": scope,
+        **({"clicks_complete": False} if r.get("clicks") in (None, "") or r.get("clicks_complete") is False else {}),
+        **({"page_clicks": page_clicks} if page_clicks is not None else {}),
         "clicks": clicks,
         "impressions": impressions,
         "ctr": r.get("ctr"),
@@ -784,6 +794,9 @@ def run_ctr_audit(
     offset: int = DEFAULT_OFFSET,
     summary_only: bool = False,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    transition_kind: str | None = None,
+    pre_window_end: str | None = None,
+    post_window_start: str | None = None,
     budget: DeadlineBudget | None = None,
 ) -> dict[str, Any]:
     """Run SERP CTR deficit and approximate pixel-width snippet audit.
@@ -846,6 +859,16 @@ def run_ctr_audit(
         pages_by_canon[sa["canonical_url"]] = sa
 
     normalized_input_rows = [_normalize_gsc_record(r) for r in gsc_rows]
+
+    diagnostics = transition_metadata(transition_kind, pre_window_end, post_window_start)
+    if any("page_clicks" in row for row in normalized_input_rows):
+        warnings = query_warnings(
+            (r["canonical_url"], r["query"], r["clicks"] if r.get("clicks_complete", True) else None,
+             r.get("page_clicks"))
+            for r in normalized_input_rows if r["scope"] in (None, "web")
+        )
+        if warnings:
+            diagnostics["query_warnings"] = warnings
 
     skipped_generative_ai_rows = 0
     skipped_invalid_rows = 0
@@ -1037,6 +1060,7 @@ def run_ctr_audit(
     snippet_flagged_pages = [s for s in snippet_audits if s["snippet_flagged"]]
 
     base_envelope: dict[str, Any] = {
+        **diagnostics,
         "ok": True,
         "schema": CTR_AUDIT_SCHEMA,
         "ctr_unit": "fraction_0_to_1",
@@ -1220,6 +1244,9 @@ def audit_serp_ctr_mcp(
     limit: int = DEFAULT_LIMIT,
     offset: int = DEFAULT_OFFSET,
     summary_only: bool = False,
+    transition_kind: str | None = None,
+    pre_window_end: str | None = None,
+    post_window_start: str | None = None,
     timeout_seconds: float = DEFAULT_DEADLINE_S,
 ) -> dict[str, Any]:
     """Thin MCP handler for `aeo_audit_serp_ctr` with explicit typed parameters matching `MCP_AUDIT_SERP_CTR_INPUT_SCHEMA`."""
@@ -1235,6 +1262,10 @@ def audit_serp_ctr_mcp(
         "summary_only": summary_only,
         "timeout_seconds": timeout_seconds,
     }
+    for name, value in (("transition_kind", transition_kind), ("pre_window_end", pre_window_end),
+                        ("post_window_start", post_window_start)):
+        if value is not None:
+            payload[name] = value
     if pages is not None:
         payload["pages"] = pages
     budget = DeadlineBudget.from_seconds(timeout_seconds)
@@ -1243,6 +1274,7 @@ def audit_serp_ctr_mcp(
     return run_ctr_audit(
         rows,
         pages=pages,
+        transition_kind=transition_kind, pre_window_end=pre_window_end, post_window_start=post_window_start,
         min_impressions=int(min_impressions),
         max_position=float(max_position),
         deficit_ratio=float(deficit_ratio),
@@ -1270,6 +1302,9 @@ def _parse_max_position_arg(raw: str) -> float:
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--transition-kind", choices=("domain", "url"))
+    parser.add_argument("--pre-window-end", help="Last day of pre-migration window (YYYY-MM-DD)")
+    parser.add_argument("--post-window-start", help="First day of post-migration window (YYYY-MM-DD)")
     parser.add_argument("--gsc", required=True, help="Path to GSC CSV or JSON file")
     parser.add_argument("--pages-json", help="Optional path to pages JSON (with url, title/meta_description or html)")
     parser.add_argument("--curve-json", help="Optional path to custom CTR curve JSON")
@@ -1302,6 +1337,9 @@ def run(args: argparse.Namespace) -> int:
         pages=pages,
         curve=curve,
         widths_cfg=widths,
+        transition_kind=getattr(args, "transition_kind", None),
+        pre_window_end=getattr(args, "pre_window_end", None),
+        post_window_start=getattr(args, "post_window_start", None),
         min_impressions=args.min_impressions,
         max_position=args.max_position,
         deficit_ratio=args.deficit_ratio,

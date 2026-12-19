@@ -295,6 +295,8 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
         expected_findings = [
             ("robots_disallowed_paths", (base + "/blog", base + "/blog/post-1")),
             ("robots_disallowed_in_sitemap", (base + "/blog/post-1",)),
+            ("robots_noindex_contradiction", (base + "/meta-noindex",)),
+            ("robots_noindex_contradiction", (base + "/header-noindex",)),
             ("page_noindex", (base + "/meta-noindex",)),
             ("page_x_robots_noindex", (base + "/header-noindex",)),
             ("canonical_mismatch", (base + "/wrong-canonical",)),
@@ -303,6 +305,7 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
             ("duplicate_description", (base + "/dup-a", base + "/dup-b")),
             ("broken_internal_link", (base + "/broken-link-404",)),
             ("page_fetch_failed", (base + "/broken-link-404",)),
+            ("removal_state_mismatch", (base + "/broken-link-404",)),
             ("sitemap_broken_url", (base + "/sitemap-gone-404",)),
             ("invalid_json_ld", (base + "/wrong-canonical",)),
             ("missing_alt", (base + "/missing-tags",)),

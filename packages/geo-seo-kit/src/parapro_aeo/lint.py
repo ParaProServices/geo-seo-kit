@@ -1151,6 +1151,7 @@ def audit(
     *,
     robots_txt: str | None = None,
     llms_txt: str | None = None,
+    sitemap_urls: list[str] | None = None,
 ) -> Report:
     terms = (profile or {}).get("restricted_terms", [])
     pages: list[Report] = []
@@ -1222,6 +1223,21 @@ def audit(
                 f"Cannot parse input ({type(exc).__name__}: {exc}).",
                 "error",
             )
+    listed = {normalized(u) for u in sitemap_urls or []}
+    for page in pages:
+        if not any(f["code"] == "V02.noindex" for f in page["findings"]):
+            continue
+        decision = page.get("policy", {}).get("agents", {}).get("Googlebot", {}).get("decision")
+        reasons = []
+        if decision == "disallow":
+            reasons.append("Googlebot cannot see noindex because robots.txt blocks fetching this URL")
+        elif decision == "allow":
+            reasons.append("robots.txt allows Googlebot to fetch a noindex page")
+        if listed and page["final_url"] and normalized(page["final_url"]) in listed:
+            reasons.append("the sitemap lists this noindex URL")
+        if reasons:
+            issue(page, "robots_noindex_contradiction", ". ".join(reasons) +
+                  ". Verify intent. Keep intentionally retired pages crawlable and out of sitemaps.")
     languages = (profile or {}).get("language_pair", ["en", "es"])
     pairs = parity(pages, languages)
     llms_steering: dict[str, Any] | None = None
@@ -1401,6 +1417,9 @@ def configure(parser):
         "--html-file", type=Path, help="Audit one UTF-8 file without network requests."
     )
     parser.add_argument(
+        "--sitemap-url", action="append", default=[], help="Page URL listed in a sitemap, repeatable."
+    )
+    parser.add_argument(
         "--robots-file",
         type=Path,
         help="Optional UTF-8 robots.txt file to evaluate offline with --html-file.",
@@ -1446,7 +1465,8 @@ def run(args):
         raise ValueError("Supply --url, --urls-file or --html-file")
     if args.llms_txt_file:
         llms_txt = read_text(args.llms_txt_file)
-    report = audit(urls, html, profile, robots_txt=robots_txt, llms_txt=llms_txt)
+    report = audit(urls, html, profile, robots_txt=robots_txt, llms_txt=llms_txt,
+                   sitemap_urls=getattr(args, "sitemap_url", None))
     emit(
         args,
         report,

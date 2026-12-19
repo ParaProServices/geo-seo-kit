@@ -95,6 +95,35 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def evidence_hash(excerpt):
+    """Hash the case-sensitive UTF-8 excerpt after collapsing whitespace."""
+    return sha(" ".join(string(excerpt, "fact excerpt").split()).encode("utf-8"))
+
+
+def _fact_hashes(facts, *, ledger=False, lines=None):
+    require(isinstance(facts, list), "Invalid fact list")
+    hashes = {}
+    for fact in facts:
+        fields(fact, ["id"], optional=("evidence_hash", "excerpt", "marker"), label="fact")
+        key = string(fact["id"], "fact id")
+        require(key not in hashes, "Duplicate fact id")
+        require(len(fact) == 2, "Invalid fact: supply one excerpt, marker or evidence_hash")
+        if ledger or "evidence_hash" in fact:
+            digest = fact.get("evidence_hash")
+            require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "Invalid evidence_hash")
+        elif "excerpt" in fact:
+            digest = evidence_hash(fact["excerpt"])
+        else:
+            marker = string(fact["marker"], "fact marker")
+            digest = None
+            if lines is not None:
+                matches = [line for line in lines if marker in line]
+                require(len(matches) == 1, f"Expected exactly one line for fact {key}")
+                digest = evidence_hash(matches[0])
+        hashes[key] = digest
+    return hashes
+
+
 def _validate_sources(sources):
     require(isinstance(sources, list) and sources, "Empty or invalid registry")
     ids, urls = set(), set()
@@ -114,7 +143,11 @@ def _validate_sources(sources):
             "text": [],
         }[scope]
         optional = ("category", "marker") if scope == "text" else ("category",)
-        fields(source, ["id", "url", "title", "scope", *extra], optional=optional, label="source")
+        fields(source, ["id", "url", "title", "scope", *extra], optional=(*optional, "facts"), label="source")
+        if "facts" in source:
+            _fact_hashes(source["facts"])
+            if any("marker" in fact for fact in source["facts"]):
+                require(scope in ("main", "text"), "Fact markers require main or text scope")
         key = source["id"]
         url = normalized(source["url"])
         parsed = parse_url(url)
@@ -543,6 +576,7 @@ def fetch(source, directory=None, *, store_snapshot=False):
         "content_type": None,
         "sha256": None,
     }
+    facts = row.pop("facts", None)
     try:
         parse_deadline = None
         if directory:
@@ -575,6 +609,11 @@ def fetch(source, directory=None, *, store_snapshot=False):
             source, body, deadline=parse_deadline
         )
         row["sha256"] = sha(canonical)
+        if facts is not None:
+            if any("marker" in fact for fact in facts):
+                require(snap_lines is not None and not snap_truncated, "Incomplete text for fact markers")
+            hashes = _fact_hashes(facts, lines=snap_lines)
+            row["facts"] = [{"id": key, "evidence_hash": digest} for key, digest in sorted(hashes.items())]
         if store_snapshot:
             if snap_lines is not None:
                 row["snapshot_lines"] = snap_lines
@@ -704,6 +743,8 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                 or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
             ):
                 raise ValueError(f"invalid previous source in {label}")
+            if "facts" in row:
+                _fact_hashes(row["facts"], ledger=True)
             old[row["id"]] = row
 
     rows: list[dict] = []
@@ -717,6 +758,7 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
             row = fetch(source, directory)
         rows.append(row)
         before = old.pop(row["id"], None)
+        drift = []
         row["last_change_detected_at_utc"] = None
         if "error" in row:
             state = "error"
@@ -731,7 +773,10 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
             state = "reconfigured"
         else:
             row["last_change_detected_at_utc"] = before["last_change_detected_at_utc"]
-            if row["sha256"] != before["sha256"]:
+            prior = _fact_hashes(before.get("facts", []), ledger=True)
+            current = _fact_hashes(row.get("facts", []), ledger=True)
+            drift = sorted(key for key in prior.keys() & current.keys() if prior[key] != current[key])
+            if drift or row["sha256"] != before["sha256"]:
                 state = "changed"
                 row["last_change_detected_at_utc"] = row["checked_at_utc"]
             elif any(
@@ -747,6 +792,8 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                 diff_details = _compute_source_diff(before, row)
                 if diff_details:
                     change_entry.update(diff_details)
+            if drift:
+                change_entry["evidence_hash_drift"] = drift
             changes.append(change_entry)
     changes.extend(
         {"id": key, "state": "removed", "previous": row} for key, row in old.items()
@@ -807,6 +854,8 @@ def render_changelog(report, checksum=None):
                     f"- Current SHA-256: `{cur.get('sha256') or '-'}`",
                 ]
             )
+            for fact_id in ch.get("evidence_hash_drift", []):
+                lines.append(f"- Changed fact evidence for {md(fact_id)}")
             added = ch.get("prefixes_added") or []
             removed = ch.get("prefixes_removed") or []
             if added or removed:
@@ -885,6 +934,8 @@ def render(report, checksum):
             f"- {md(change['id'])} - {change['state']}"
             + (f" (prior SHA-256 {before['sha256']})" if before else "")
         )
+        for fact_id in change.get("evidence_hash_drift", []):
+            lines.append(f"  - Changed fact evidence for {md(fact_id)}")
     for row in report["sources"]:
         lines.extend(
             [

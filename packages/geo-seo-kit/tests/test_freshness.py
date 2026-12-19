@@ -106,6 +106,46 @@ class ValidationTests(unittest.TestCase):
         )
 
 
+class FactEvidence(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = self.root / "rates.txt"
+        self.file.write_text("Rate 10%\nOther facts", encoding="utf-8")
+        self.source = dict(id="rates", url="https://example.com/rates", title="Rates", scope="text")
+
+    def capture(self, facts, previous=None):
+        sources = freshness._validate_sources([{**self.source, "facts": facts}])
+        return freshness.capture(sources, previous, self.root)
+
+    def test_excerpt_canonicalization_and_silent_drift(self):
+        facts = [dict(id="rate", excerpt=" Rate  10% "), dict(id="term", evidence_hash="a" * 64)]
+        base = self.capture(facts)
+        stored = base["sources"][0]["facts"]
+        self.assertEqual(stored[0], dict(id="rate", evidence_hash=freshness.sha(b"Rate 10%")))
+        facts[0]["excerpt"] = "Rate\n10%"
+        self.assertFalse(self.capture(facts[::-1], base)["diff"])
+        facts[0]["excerpt"] = "Rate 20%"
+        report = self.capture(facts, base)
+        self.assertEqual(report["review_ids"], ["rates"])
+        self.assertEqual(report["diff"][0]["evidence_hash_drift"], ["rate"])
+        self.assertEqual(report["sources"][0]["sha256"], base["sources"][0]["sha256"])
+
+    def test_live_fact_marker_and_invalid_ledger(self):
+        facts = [dict(id="rate", marker="Rate")]
+        base = self.capture(facts)
+        self.file.write_text("Rate 25%\nOther facts", encoding="utf-8")
+        self.assertEqual(self.capture(facts, base)["diff"][0]["evidence_hash_drift"], ["rate"])
+        base["sources"][0]["facts"][0]["evidence_hash"] = "bad"
+        with self.assertRaisesRegex(ValueError, "evidence_hash"):
+            self.capture(facts, base)
+
+    def test_reject_ambiguous_evidence(self):
+        for facts in ([dict(id="a", evidence_hash="bad")], [dict(id="a", excerpt="x")] * 2,
+                      [dict(id="a", excerpt="x", marker="x")]):
+            with self.subTest(facts=facts), self.assertRaisesRegex(ValueError, "Invalid fact|evidence_hash|Duplicate fact"):
+                self.capture(facts)
+
+
 class FreshnessTests(unittest.TestCase):
     def setUp(self):
         self.sources = freshness.load_sources(EX / "sources.json")

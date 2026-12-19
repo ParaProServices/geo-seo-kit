@@ -2,6 +2,19 @@
 
 Public HTTPS site diagnostics and portable Agent Skills (`skills/setup-*/SKILL.md`) for verifying Search Console readiness, Bing Webmaster / IndexNow key hosting, Next.js App Router SSR & structured data, DNS SPF/DMARC/BIMI publication, and open-source release hygiene. Python 3.12+, standard library only.
 
+## Indexing and removal review in 0.6.1
+
+The verifier checks the final URL against Googlebot rules and observed sitemap entries. A crawlable page may intentionally serve `noindex`. Review `robots_noindex_contradiction` against publishing intent. A robots block can prevent Googlebot from seeing a directive. The verifier respects its own crawl restrictions and never assumes a blocked page contains a tag.
+
+| Observed response | Page `removal_state` | Operator action |
+| --- | --- | --- |
+| HTTP 410 | `permanent_removal` | Confirm permanent removal and update internal links and sitemaps. |
+| HTTP 200 with noindex | `soft_retirement` | Keep the page crawlable while retiring it from search. |
+| HTTP 503 | `temporary_outage` | Send `Retry-After` in seconds or as an HTTP date and restore service promptly. |
+| HTTP 404 or 500 | `review_removal` or `review_outage` | Confirm intent before changing status. Investigate unexpected failures. |
+
+A missing or malformed `Retry-After` on a 503, a 404 or a 500 triggers `removal_state_mismatch`. These observations do not change the site.
+
 ## Install
 
 ```sh

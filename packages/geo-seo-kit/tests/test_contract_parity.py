@@ -166,6 +166,79 @@ class ContractParity(unittest.TestCase):
                 self.assertEqual(report_dashboard.run(args), 1)
             self.assertFalse(out.exists())
 
+    def test_optional_query_gap_and_migration_are_additive(self):
+        rows = [dict(url=SITE, query=q, clicks=c, page_clicks=100, impressions=1000, position=3)
+                for q, c in (("guide", 30), ("setup", 40), ("ExampleBrand", 80))]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "archive.json"
+            doc = gsc.archive_gsc_page_window(
+                path, rows, site=SITE, window_start="2026-04-01", window_end="2026-04-28",
+                reference_date="2026-05-03", brand_filter_mode="brand_regex", brand_regex="ExampleBrand",
+                transition_kind="url", pre_window_end="2026-03-01")
+            self.assertEqual(gsc.load_gsc_page_archive(path), doc)
+        validate_artifact("gsc-page-archive.v1", doc)
+        window = doc["windows"][0]
+        self.assertEqual(window["records"][0]["non_brand_clicks"], 70)
+        warning, = window["query_warnings"]
+        self.assertEqual(warning["code"], "gsc_anonymized_query_gap")
+        self.assertEqual(warning["visible_query_clicks"], 70)
+        self.assertEqual(window["transition_guard"]["days_apart"], 31)
+        self.assertTrue(window["transition_guard"]["active"])
+        for key in ("days_apart", "active"):
+            bad = deepcopy(doc)
+            bad["windows"][0]["transition_guard"][key] = 91
+            with self.assertRaises(ValueError):
+                gsc.validate_gsc_page_archive(bad)
+            with self.assertRaises(ContractValidationError):
+                validate_artifact("gsc-page-archive.v1", bad)
+
+    def test_page_warning_only_with_complete_query_evidence(self):
+        row = dict(url=SITE, query="guide", clicks=2, page_clicks=40, branded_classification="NON_BRANDED")
+        with tempfile.TemporaryDirectory() as tmp:
+            for other in (dict(row, clicks=None), dict(row, query=None), dict(row, clicks_complete=False)):
+                doc = gsc.archive_gsc_page_window(
+                    Path(tmp) / "pages.json", [row, other], site=SITE, window_start="2026-04-01",
+                    window_end="2026-04-28", reference_date="2026-05-03",
+                    brand_filter_mode="gsc_branded_classification")
+                self.assertNotIn("query_warnings", doc["windows"][0])
+        with self.assertRaises(ValueError):
+            ctr.run_ctr_audit([row], transition_kind="url")
+
+    def test_ctr_gap_per_page_before_filters(self):
+        rows = [dict(url=SITE + p, query=q, clicks=c, page_clicks=100, impressions=500, position=pos)
+                for p, q, c, pos in (("/a", "one", 10, 1), ("/a", "two", 50, 80),
+                                     ("/b", "three", 81, 1))]
+        rows.append(dict(rows[0], scope="generativeAi", clicks=80))
+        result = ctr.run_ctr_audit(rows)
+        warning, = result["query_warnings"]
+        self.assertEqual(warning, dict(url=SITE + "/a", code="gsc_anonymized_query_gap",
+                                      visible_query_clicks=60, page_clicks=100))
+        warning["visible_query_clicks"] = 120
+        with self.assertRaises(ContractValidationError):
+            validate_artifact("ctr-audit", result)
+        with self.assertRaises(ValueError):
+            ctr.run_ctr_audit([rows[0], dict(rows[1], page_clicks=90)])
+
+    def test_ctr_missing_query_clicks_are_unknown(self):
+        for missing in (None, ""):
+            rows = [dict(url=SITE, query="docs", clicks=20, page_clicks=100, impressions=200, position=1),
+                    dict(url=SITE, query="help", clicks=missing, impressions=200, position=2)]
+            self.assertNotIn("query_warnings", ctr.run_ctr_audit(rows))
+
+    def test_ctr_guard_boundaries_and_opt_in(self):
+        rows = [dict(url=SITE, query="docs", clicks=20, impressions=200, position=1)]
+        plain = ctr.run_ctr_audit(rows)
+        self.assertNotIn("query_warnings", plain)
+        self.assertNotIn("transition_guard", plain)
+        for start, active in (("2026-03-31", True), ("2026-04-01", False)):
+            result = ctr.run_ctr_audit(rows, transition_kind="domain", pre_window_end="2026-01-01",
+                                       post_window_start=start)
+            self.assertIs(result["transition_guard"]["active"], active)
+            self.assertEqual(result["rows"], plain["rows"])
+        with self.assertRaises(ValueError):
+            ctr.run_ctr_audit(rows, transition_kind="url", pre_window_end="2026-01-02",
+                              post_window_start="2026-01-01")
+
     def test_live_snapshot(self):
         self.assertEqual(len(FAMILIES), 19)
         self.assertEqual(len(set(FAMILIES.values())), 17)

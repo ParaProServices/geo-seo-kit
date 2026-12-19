@@ -1,0 +1,41 @@
+{
+  "triggers": {
+    "geo-audit": "public-url seo/aeo/geo audit",
+    "geo-plan": "prioritize geo/seo/aeo audit findings",
+    "geo-ship": "locally verify minimal geo/seo remediation patches",
+    "geo-compound": "diffing visibility history",
+    "aeo-audit-suite": "full aeo or geo review",
+    "aeo-citation-outreach-ops": "citation outreach",
+    "aeo-claim-consistency": "publisher facts",
+    "aeo-extractability-audit": "answer capsules",
+    "aeo-llm-hallucination-audit": "brand hallucinations",
+    "aeo-source-freshness-watch": "compare primary sources",
+    "setup-bing-webmaster-indexnow": "bing webmaster tools",
+    "setup-dns-dmarc-bimi-trust": "dmarc and bimi",
+    "setup-google-search-console": "google search console",
+    "setup-nextjs-aeo-ssr": "next.js app router",
+    "setup-open-source-mcp-and-dataset-release": "mcp registry"
+  },
+  "prompts": [
+    {"prompt": "Run a public-URL SEO/AEO/GEO audit on https://example.org/.", "expected": "geo-audit"},
+    {"prompt": "Prioritize GEO/SEO/AEO audit findings for this quarter.", "expected": "geo-plan"},
+    {"prompt": "Apply and locally verify minimal GEO/SEO remediation patches.", "expected": "geo-ship"},
+    {"prompt": "Measure the release by diffing visibility history against our baseline.", "expected": "geo-compound"},
+    {"prompt": "Run a full AEO or GEO review and assign owners.", "expected": "aeo-audit-suite"},
+    {"prompt": "Review unsent citation outreach drafts.", "expected": "aeo-citation-outreach-ops"},
+    {"prompt": "Do our publisher facts agree across directories?", "expected": "aeo-claim-consistency"},
+    {"prompt": "Inspect answer capsules in the server HTML.", "expected": "aeo-extractability-audit"},
+    {"prompt": "Score these captured answers for brand hallucinations.", "expected": "aeo-llm-hallucination-audit"},
+    {"prompt": "Compare primary sources with last week's captures.", "expected": "aeo-source-freshness-watch"},
+    {"prompt": "Guide Bing Webmaster Tools verification for example.net.", "expected": "setup-bing-webmaster-indexnow"},
+    {"prompt": "Review DMARC and BIMI records for example.org.", "expected": "setup-dns-dmarc-bimi-trust"},
+    {"prompt": "Submit the sitemap in Google Search Console.", "expected": "setup-google-search-console"},
+    {"prompt": "Check Next.js App Router metadata streaming.", "expected": "setup-nextjs-aeo-ssr"},
+    {"prompt": "Prepare an MCP Registry release checklist.", "expected": "setup-open-source-mcp-and-dataset-release"},
+    {"prompt": "Summarize the release meeting.", "expected": null},
+    {"prompt": "Plan a product launch survey.", "expected": null},
+    {"prompt": "Explain DNS caching.", "expected": null},
+    {"prompt": "Audit the project budget.", "expected": null},
+    {"prompt": "Translate the homepage into Spanish.", "expected": null}
+  ]
+}

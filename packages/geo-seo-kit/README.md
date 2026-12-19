@@ -71,7 +71,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-Version 0.6.0 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
+Version 0.6.1 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
 
 | Command | What to supply | What it checks |
 | --- | --- | --- |
@@ -106,6 +106,15 @@ Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-se
 
 For online checks, replace synthetic URLs with public sources you have reviewed. Omit `--offline-dir` to fetch registry entries. Local fixtures use the ID plus `.html`, `.pdf` or `.zip`. Keep online and offline ledgers separate (`--ledger`).
 
+## Optional checks in 0.6.1
+
+- Give `lint` a repeatable `--sitemap-url` for each known page URL. For an offline audit, supply `--url`, `--html-file` and optionally `--robots-file`. The lint command never infers sitemap membership from a sitemap declaration.
+- In `link-graph`, use strings or objects such as `{"href":"/guide","text":"Setup guide"}` in `links` or `outbound_links`. A page can supply `canonical`, `noindex`, `noindex_meta` or `noindex_header`. The last three are booleans. Inspect `findings` for `duplicate_anchor_different_targets` and `internal_link_to_noindex`. Anchor comparisons ignore case, repeated whitespace and common navigation labels.
+- In the generated Next.js page's `generateMetadata`, call `buildPageMetadata({ title, description, path, searchParams: await searchParams })`. The helper strips tracking keys, preserves repeated values and sorts keys. Filter, sort and search variants receive `noindex, follow` and point to the canonical URL without those facets. Review `FACETS` in `lib/metadata.ts` against your public routes.
+- A freshness source may include `"facts": [{"id":"rate","marker":"Published rate"}]`. A marker must match exactly one complete text line in a `main` or `text` capture. Missing, ambiguous or truncated evidence fails capture. Alternatively, provide an `excerpt` or a lowercase SHA-256 `evidence_hash` per fact. The caller refreshes those inputs. Hashes cover UTF-8 text with whitespace collapsed and case preserved. Each comparison reports changed fact IDs in `evidence_hash_drift`, even if the source digest is unchanged.
+- To check query coverage, add `page_clicks` to a visible query row for each URL in `gsc archive --granularity page` or `ctr-audit`. Use the same dates, search scope and brand filter for page and query counts. Page archives compare only verified non-brand rows. For non-brand CTR analysis, prefilter the web rows too. Repeated totals must agree. A shortfall of at least 20% produces `gsc_anonymized_query_gap` in `query_warnings`. Check filtering and export limits before attributing the gap to anonymization. No missing clicks are imputed.
+- For a migration, supply `--transition-kind domain` or `--transition-kind url` and `--pre-window-end YYYY-MM-DD`. Page archives use `--window-start` as the post-migration boundary. For `ctr-audit`, also supply `--post-window-start YYYY-MM-DD`. When the two boundaries are fewer than 90 days apart, `transition_guard.active` advises caution. The guard leaves measured values unchanged.
+
 ## Lint finding codes
 
 | Code | Severity | Meaning | How to fix |
@@ -114,6 +123,7 @@ For online checks, replace synthetic URLs with public sources you have reviewed.
 | `V02.fetch` / `V02.status` / `V02.content_type` | error | Transport failure, non-200 HTTP status, or non-HTML response | Verify URL is live, public, and returns HTTP 200 `text/html` |
 | `V02.redirect` | warning | Page redirected one or more times | Link directly to the canonical final URL |
 | `V02.noindex` / `V02.nosnippet` | error | `noindex`/`none` or `nosnippet`/`max-snippet:0` blocks indexing or snippets | Remove blocking meta or `X-Robots-Tag` directives on public pages |
+| `robots_noindex_contradiction` | warning | A noindex URL appears in a sitemap, allows crawling or blocks discovery of its directive | Confirm intent. Keep soft retirements crawlable and remove them from the sitemap |
 | `V02.image_preview` | warning | Missing or conflicting `max-image-preview:large` | Add `<meta name="robots" content="max-image-preview:large">` |
 | `V02.canonical_missing` / `V02.canonical` | warning / error | Missing, duplicate, or mismatched `<link rel="canonical">` | Emit one canonical URL matching the final page URL |
 | `V02.canonical_unverified` | info | Offline file audited without `--url` | Pass `--url https://...` to verify canonical alignment |

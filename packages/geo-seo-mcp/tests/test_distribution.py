@@ -15,12 +15,12 @@ class Distribution(unittest.TestCase):
     def test_manifest_and_metadata(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-        self.assertEqual(project["dependencies"], ["geo-seo-kit==0.6.0"])
+        self.assertEqual(project["dependencies"], ["geo-seo-kit==0.6.1"])
         self.assertEqual(project["name"], "geo-seo-kit-mcp")
         self.assertEqual(project["scripts"][project["name"]], "parapro_aeo_mcp.__main__:main")
         self.assertEqual(project["scripts"]["geo-seo-mcp"], "parapro_aeo_mcp.__main__:main")
         self.assertIn("mcp-name: " + manifest["name"], README)
-        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(__version__, "0.6.1")
         self.assertEqual(manifest["version"], __version__)
         self.assertEqual(project["version"], __version__)
         self.assertEqual(manifest["packages"][0]["version"], __version__)

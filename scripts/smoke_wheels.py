@@ -54,7 +54,7 @@ def smoke(framed):
         assert reply["id"] == rid and "result" in reply, reply
         result = reply["result"]
         if rid == 1:
-            assert result["serverInfo"]["version"] == "0.6.0"
+            assert result["serverInfo"]["version"] == "0.6.1"
         elif rid == 2:
             tools = result["tools"]
             assert len(tools) == len({t["name"] for t in tools}) == 29
@@ -70,7 +70,7 @@ def smoke(framed):
 
 if __name__ == "__main__":
     assert sys.prefix != sys.base_prefix and sys.flags.isolated
-    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "0.6.0"
+    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "0.6.1"
     assert Path(ctr_audit.__file__).is_relative_to(sys.prefix)
     for filename, loader in (("ctr_curve_default.json", ctr_audit.load_ctr_curve),
                              ("serp_font_widths.json", ctr_audit.load_font_widths)):

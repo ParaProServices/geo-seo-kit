@@ -297,31 +297,70 @@ export const htmlLimitedBots = {bot_regex};
 export const SITE_URL = {_js_str(origin)};
 export const SITE_NAME = {_js_str(site_name.strip())};
 
-export function buildPageMetadata(input: {{
+""" + r"""
+type SearchParams = Record<string, string | string[] | undefined>;
+const TRACKING = new Set(["fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "srsltid"]);
+const FACETS = new Set(["filter", "filters", "sort", "sortby", "sort_by", "order", "orderby", "search", "q", "query"]);
+
+function isFacet(key: string): boolean {
+  const name = key.toLowerCase();
+  return FACETS.has(name) || /^filters?(\[|_)/.test(name);
+}
+
+export function stripTrackingParams(params: URLSearchParams): URLSearchParams {
+  const clean = new URLSearchParams();
+  params.forEach((value, key) => {
+    const name = key.toLowerCase();
+    if (!name.startsWith("utm_") && !TRACKING.has(name)) clean.append(key, value);
+  });
+  clean.sort();
+  return clean;
+}
+
+export function queryRobots(params: URLSearchParams): Metadata {
+  let noindex = false;
+  params.forEach((_, key) => { if (isFacet(key)) noindex = true; });
+  return noindex ? { robots: { index: false, follow: true } } : {};
+}
+
+// In a page's generateMetadata, pass searchParams: await searchParams.
+export function buildPageMetadata(input: {
   title: string;
   description: string;
   path: string;
-}}): Metadata {{
-  const cleanPath = input.path === "/" ? "/" : `/${{input.path.replace(/^\\/+|\\/+$/g, "")}}`;
-  const canonical = cleanPath === "/" ? `${{SITE_URL}}/` : `${{SITE_URL}}${{cleanPath}}`;
-  return {{
+  searchParams?: SearchParams;
+}): Metadata {
+  const url = new URL(SITE_URL + "/" + input.path.replace(/^\/+/, ""));
+  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  url.hash = "";
+  for (const [key, value] of Object.entries(input.searchParams ?? {})) {
+    if (value === undefined) continue;
+    url.searchParams.delete(key);
+    for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(key, item);
+  }
+  const clean = stripTrackingParams(url.searchParams);
+  url.search = "";
+  clean.forEach((value, key) => { if (!isFacet(key)) url.searchParams.append(key, value); });
+  const canonical = url.href;
+  return {
+    ...queryRobots(clean),
     title: input.title,
     description: input.description,
-    alternates: {{ canonical }},
-    openGraph: {{
+    alternates: { canonical },
+    openGraph: {
       title: input.title,
       description: input.description,
       url: canonical,
       siteName: SITE_NAME,
       type: "website",
-    }},
-    twitter: {{
+    },
+    twitter: {
       card: "summary_large_image",
       title: input.title,
       description: input.description,
-    }},
-  }};
-}}
+    },
+  };
+}
 """
 
     train_sig = "yes" if ai_train else "no"

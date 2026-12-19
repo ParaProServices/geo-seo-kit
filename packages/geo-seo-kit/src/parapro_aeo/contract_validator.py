@@ -2202,6 +2202,38 @@ def _validate_ctr_row(
     )
 
 
+def validate_search_diagnostics(obj: dict, path: str) -> None:
+    """Optional v1 page-window and CTR diagnostics have the same arithmetic contract."""
+    if "transition_guard" in obj:
+        gp = f"{path}.transition_guard"
+        guard = _req_dict(obj["transition_guard"], gp)
+        _reject_unexpected_keys(guard, frozenset({
+            "kind", "pre_window_end", "post_window_start", "days_apart", "active"
+        }), gp)
+        _req_enum(guard.get("kind"), frozenset({"domain", "url"}), f"{gp}.kind")
+        start = _req_iso_date(guard.get("post_window_start"), f"{gp}.post_window_start")
+        end = _req_iso_date(guard.get("pre_window_end"), f"{gp}.pre_window_end")
+        days = _req_int(guard.get("days_apart"), f"{gp}.days_apart", min_val=1)
+        active = _req_bool(guard.get("active"), f"{gp}.active")
+        if start != obj.get("window_start", start) or days != (dt.date.fromisoformat(start) - dt.date.fromisoformat(end)).days:
+            _fail(gp, "transition dates disagree with window or day count")
+        if active != (days < 90):
+            _fail(gp, "transition guard must be active for comparisons under 90 days")
+    if "query_warnings" in obj:
+        seen = set()
+        records = {row["url"]: row["non_brand_clicks"] for row in obj.get("records", [])} if "records" in obj else None
+        for idx, item in enumerate(_req_list_of_dicts(obj["query_warnings"], f"{path}.query_warnings")):
+            wp = f"{path}.query_warnings[{idx}]"
+            _reject_unexpected_keys(item, frozenset({"code", "url", "page_clicks", "visible_query_clicks"}), wp)
+            _req_literal(item.get("code"), "gsc_anonymized_query_gap", f"{wp}.code")
+            url = _req_str(item.get("url"), f"{wp}.url", non_empty=True)
+            total = _req_int(item.get("page_clicks"), f"{wp}.page_clicks", min_val=1)
+            visible = _req_int(item.get("visible_query_clicks"), f"{wp}.visible_query_clicks", min_val=0)
+            if url in seen or visible * 5 > total * 4 or (records is not None and records.get(url) != visible):
+                _fail(wp, "duplicate or inconsistent query gap")
+            seen.add(url)
+
+
 def _validate_ctr_audit(payload: Any) -> None:
     path = "ctr-audit"
     obj = _req_dict(payload, path)
@@ -2750,6 +2782,8 @@ def _validate_ctr_audit(payload: Any) -> None:
                 "ctr_unit",
                 "source_path",
                 "file_path",
+                "query_warnings",
+                "transition_guard",
                 "width_confidence_values",
                 "curve_source",
                 "widths_source",
@@ -2764,6 +2798,7 @@ def _validate_ctr_audit(payload: Any) -> None:
         ),
         path,
     )
+    validate_search_diagnostics(obj, path)
 
 
 def _validate_cro_audit(payload: Any) -> None:
@@ -4096,6 +4131,8 @@ def _validate_gsc_page_archive(payload: Any) -> None:
                     "brand_regex",
                     "classifier_id",
                     "records",
+                    "query_warnings",
+                    "transition_guard",
                 }
             ),
             wp,
@@ -4155,6 +4192,7 @@ def _validate_gsc_page_archive(payload: Any) -> None:
                 if nb_clicks_val is not None:
                     _fail(f"{rp}.non_brand_clicks", "must be None when clicks_complete is False")
                 _req_int(partial_val, f"{rp}.observed_clicks_partial", min_val=0)
+        validate_search_diagnostics(win, wp)
 
 
 def _validate_passage_telemetry(payload: Any) -> None:

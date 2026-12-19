@@ -1,6 +1,6 @@
 {
   "name": "geo-seo-kit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Zero third-party runtime dependencies (Python stdlib) SEO, AEO, GEO & LLM visibility compound plugin combining geo-seo-kit CLI, 29-tool read-only stdio MCP server (27 offline + 2 opt-in network), 11 Agent Skills, 4 compound commands (geo-audit, geo-plan, geo-ship, geo-compound), 4 read-only specialist subagents, and opt-in PostToolUse HTML/TSX guards.",
   "author": {
     "name": "ParaProServices, LLC",
