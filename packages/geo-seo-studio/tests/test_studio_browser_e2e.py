@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from conftest import EOLS, HTML, page_bytes
+from conftest import EOLS, HTML, MALFORMED_ROBOTS, page_bytes
 
 
 @pytest.fixture(scope="module")
@@ -24,6 +24,29 @@ def browser():
             yield chromium
         finally:
             chromium.close()
+
+
+def test_malformed_robots_no_download(browser, client):
+    from playwright.sync_api import expect
+
+    page = browser.new_page()
+    try:
+        page.goto(client.url)
+        page.fill("#token", client.token)
+        page.get_by_role("button", name="Connect").click()
+        page.fill("#html", MALFORMED_ROBOTS)
+        page.click("#audit")
+        expect(page.locator("#status")).to_have_text("AWAITING HUMAN APPROVAL")
+        assert page.evaluate("window.__pwned === undefined")
+        with page.expect_response("**/ag-ui") as approval:
+            page.click("#approve")
+        assert approval.value.status == 422
+        assert json.loads(approval.value.body())["patch"] is None
+        expect(page.locator("#status")).to_have_text("PATCH_VERIFICATION_FAILED")
+        expect(page.locator("#download")).to_be_disabled()
+        assert page.evaluate("window.__pwned === undefined")
+    finally:
+        page.close()
 
 
 def test_download(browser, client, tmp_path):

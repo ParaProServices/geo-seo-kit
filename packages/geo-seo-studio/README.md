@@ -12,6 +12,11 @@ geo-seo-studio --self-test
 geo-seo-studio serve
 ```
 
+Install Studio from a trusted directory. Inside an untrusted website directory,
+use `geo-seo-studio serve` or `python -P -m parapro_aeo_studio serve`.
+Bare `python -m` puts the current directory on `sys.path` before `__main__.py`
+runs, so Python can import code from the website during startup.
+
 Open the printed loopback URL and paste the terminal's Bearer token. Open a file
 to retain its exact line endings, set its relative path in your repository,
 then choose **Review page**. Pasting or editing text normalizes line endings to

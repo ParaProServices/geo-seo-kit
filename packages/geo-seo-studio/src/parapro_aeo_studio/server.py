@@ -4,8 +4,10 @@ from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
+import io
 import json
 import math
+import os
 import socket
 from socketserver import TCPServer
 import threading
@@ -14,7 +16,13 @@ import uuid
 
 from . import security
 from .mcp_bridge import lint_html
-from .remediation import MAX_HTML_CHARS, _build_unified_patch, validate_filename, verify_patch
+from .remediation import (
+    MAX_HTML_CHARS,
+    _MetaTagSpanLocator,
+    _build_unified_patch,
+    validate_filename,
+    verify_patch,
+)
 from .security import HEADERS, HOST, STATIC, generate_session_token, validate_ttl
 
 MAX_BODY_BYTES = 4_194_304
@@ -23,6 +31,7 @@ MAX_RETAINED_BYTES = 64 * 1024 * 1024
 MAX_THREAD_CHECKPOINTS = 512
 MAX_TOMBSTONES = 4096
 MAX_CONCURRENT_REQUESTS = 32
+REQUEST_TIMEOUT_SECONDS = 15.0
 
 
 class HttpError(Exception):
@@ -45,8 +54,17 @@ def _identifier(value):
     return value
 
 
-class AgUiBridgeServer(ThreadingHTTPServer):
+class _LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Avoid HTTPServer's reverse DNS lookup, even for the loopback address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+class AgUiBridgeServer(_LoopbackHTTPServer):
     request_queue_size = MAX_CONCURRENT_REQUESTS
+    if os.name == "nt":
+        allow_reuse_address = False
 
     def __init__(
         self, port=0, *, mcp_bridge, token=None, host=HOST, allowed_origins=(), proposal_ttl_seconds=300
@@ -68,12 +86,12 @@ class AgUiBridgeServer(ThreadingHTTPServer):
         self.allowed_origins = origins | {"http://" + h for h in self.allowed_hosts}
 
     def server_bind(self):
-        # Avoid HTTPServer's reverse DNS lookup, even for the loopback address.
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def process_request(self, request, client_address):
-        request.settimeout(15.0)
+        request.settimeout(REQUEST_TIMEOUT_SECONDS)
         if not self.slots.acquire(blocking=False):
             headers = "".join(f"{k}: {v}\r\n" for k, v in HEADERS.items())
             body = b'{"error":"busy"}'
@@ -178,7 +196,8 @@ class AgUiBridgeServer(ThreadingHTTPServer):
             self.retained_bytes += size
             _remember(self.thread_checkpoints, thread, (run, pid), MAX_THREAD_CHECKPOINTS)
         try:
-            updated, patch = _build_unified_patch(html, filename=filename)
+            locator = _MetaTagSpanLocator(html)
+            updated, patch = _build_unified_patch(html, filename=filename, locator=locator)
             expected = updated.encode()
             extra = len(expected) + len(patch.encode())
         except Exception:
@@ -192,7 +211,9 @@ class AgUiBridgeServer(ThreadingHTTPServer):
             if self.retained_bytes + extra > MAX_RETAINED_BYTES:
                 self._finish(p, "failed")
                 raise HttpError(503, "proposal_capacity")
-            p.update(expected_remediated_bytes=expected, patch=patch, size=size + extra)
+            p.update(
+                expected_remediated_bytes=expected, patch=patch, restricted=locator.restricted, size=size + extra
+            )
             self.retained_bytes += extra
             return p
 
@@ -277,7 +298,33 @@ def _finite(text):
     return value if math.isfinite(value) else _invalid(text)
 
 
+class _DeadlineReader(io.RawIOBase):
+    """Enforce one read budget below buffering, including request line and headers."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Request deadline exceeded")
+        self.connection.settimeout(remaining)
+        try:
+            return self.connection.recv_into(buffer)
+        finally:
+            self.connection.settimeout(REQUEST_TIMEOUT_SECONDS)
+
+
 class AgUiRequestHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.rfile.close()
+        self.rfile = io.BufferedReader(_DeadlineReader(self.connection))
+
     def log_message(self, *args):
         pass
 
@@ -315,7 +362,10 @@ class AgUiRequestHandler(BaseHTTPRequestHandler):
         size = int(lengths[0])
         if size > MAX_BODY_BYTES:
             raise HttpError(413, "body_too_large")
-        raw = self.rfile.read(size)
+        try:
+            raw = self.rfile.read(size)
+        except TimeoutError as exc:
+            raise HttpError(408, "request_timeout") from exc
         if len(raw) != size:
             raise ValueError("Incomplete body")
         body = json.loads(raw.decode(), parse_constant=_invalid, parse_float=_finite)
@@ -367,6 +417,11 @@ class AgUiRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid arguments")
             if isinstance(args.get("html"), str) and len(args["html"]) > MAX_HTML_CHARS:
                 raise HttpError(413, "html_too_large")
+            # Reject lone surrogates before entering the child's RPC recovery path.
+            try:
+                json.dumps(args, ensure_ascii=False).encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise HttpError(400, "invalid_request") from exc
             return self._json(200, bridge.call_tool(name, args))
         if self.command == "POST" and target == "/ag-ui":
             return self._agui(self._read())
@@ -455,7 +510,7 @@ class AgUiRequestHandler(BaseHTTPRequestHandler):
             role="tool",
         )
         issues = report["issues"]
-        expires = self.server.publish(p, bool(p["patch"]) or "robots_restricted" in issues)
+        expires = self.server.publish(p, p["restricted"] or bool(p["patch"]) or "robots_restricted" in issues)
         status = "AWAITING_HUMAN_APPROVAL" if expires else "COMPLETED"
         self._status(status)
         result = dict(status=status, issues_count=len(issues), issues=issues, outbound_dispatched=False)

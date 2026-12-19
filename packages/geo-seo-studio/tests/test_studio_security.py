@@ -45,6 +45,63 @@ def test_startup(bridge):
             security.validate_origin(bad)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows exclusive bind")
+def test_exclusive_loopback_bind(client):
+    with socket.socket() as second:
+        second.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            second.bind(("127.0.0.1", client.port))
+    assert not client.server.allow_reuse_address
+    assert client.server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
+
+
+@pytest.mark.parametrize("phase", ["line", "headers", "body"])
+def test_request_deadline(client, monkeypatch, phase):
+    monkeypatch.setattr(server, "REQUEST_TIMEOUT_SECONDS", 0.55, raising=False)
+    prefix = b"POST /api/tool HTTP/1.1\r\n"
+    if phase == "line":
+        prefix = b"POST /"
+    elif phase == "body":
+        prefix += (
+            f"Host: 127.0.0.1:{client.port}\r\nAuthorization: Bearer {client.token}\r\n"
+            "Content-Length: 200\r\n\r\n"
+        ).encode()
+    with socket.create_connection(("127.0.0.1", client.port), timeout=2) as sock:
+        sock.settimeout(0.1)
+        sock.sendall(prefix)
+        # Each read makes progress well inside the idle timeout.
+        for _ in range(15):
+            try:
+                reply = sock.recv(1024)
+            except TimeoutError:
+                sock.sendall(b"x")
+            else:
+                assert not reply or b" 408 " in reply
+                break
+        else:
+            pytest.fail("Partial reads extended the request deadline")
+    assert client.request()[0] == 200
+
+
+def test_lone_surrogate_preserves_child(client, bridge):
+    initial = bridge._proc
+    rid = bridge._rid
+    body = {"name": "aeo_lint_html", "arguments": {"html": "\ud800"}}
+    code, data, _ = client.request("/api/tool", json.dumps(body).encode())
+    assert code == 400 and data["error"] == "invalid_request"
+    assert bridge._proc is initial and initial.poll() is None and bridge._rid == rid
+    body["arguments"]["html"] = "valid"
+    assert client.request("/api/tool", body)[0] == 200
+    assert bridge._proc is initial
+
+
+def test_documented_safe_launch():
+    readme = (Path(__file__).parents[1] / "README.md").read_text("utf-8")
+    assert "geo-seo-studio serve" in readme
+    assert "python -P -m parapro_aeo_studio serve" in readme
+    assert "sys.path" in readme and "__main__.py" in readme
+
+
 def raw(client, request):
     with socket.create_connection(("127.0.0.1", client.port), timeout=5) as sock:
         sock.sendall(request + b"\r\n\r\n")

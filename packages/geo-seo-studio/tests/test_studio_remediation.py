@@ -1,9 +1,11 @@
+import os
+from pathlib import Path
 import shutil
 import subprocess
 
 import pytest
 
-from conftest import EOLS, HTML, page_bytes
+from conftest import EOLS, HTML, MALFORMED_ROBOTS, page_bytes
 from parapro_aeo_studio import remediation as rem
 
 DATE = "unavailable_after: 25 Jun 2030 15:00:00 GMT"
@@ -90,6 +92,112 @@ def refused(response):
     return data["post_patch_lint"]
 
 
+def test_malformed_robots_refused(client):
+    refused(client.resume(client.proposal(html=MALFORMED_ROBOTS)))
+    assert rem._build_unified_patch(MALFORMED_ROBOTS) == (MALFORMED_ROBOTS, "")
+
+
+def test_malformed_robots_independent_of_lint(client, bridge, monkeypatch):
+    monkeypatch.setattr(bridge, "call_tool", lambda *_: {"isError": False, "data": {"issues": []}})
+    for prefix in ("", HTML):
+        refused(client.resume(client.proposal(html=prefix + MALFORMED_ROBOTS)))
+
+
+@pytest.mark.parametrize(
+    "suffix", ['"a="b', "'x", "=x", "<x", "`x", " data-x=bad`value", " / junk", " id=a ID=b"]
+)
+def test_malformed_attribute_walk(suffix):
+    html = f"<meta name=robots content=noindex{suffix}>"
+    assert rem._build_unified_patch(html) == (html, "")
+
+
+@pytest.mark.parametrize("comment", ["<!-->", "<!--->"])
+def test_abrupt_comment(client, comment):
+    tag = '<meta name="robots" content="noindex">'
+    assert rem._build_unified_patch(comment + tag)[0] == comment + tag.replace("noindex", "index, follow")
+    # A later normal comment must not swallow the intervening live directive.
+    html = comment + tag + "<!-- end -->"
+    after, _ = rem._build_unified_patch(html)
+    assert after == html.replace("noindex", "index, follow")
+    pid = client.proposal(html=tag + html)
+    assert client.server.proposals[pid]["expected_remediated_bytes"] == (tag + html).replace(
+        "noindex", "index, follow"
+    ).encode()
+    assert client.resume(pid)[0] == 200
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        "<template><template></template>{}</template>",
+        "<template/>{}</template>",
+        "<noembed>{}</noembed>",
+        "<noembed/>{}</noembed>",
+        "<noframes>{}</noframes>",
+        "<noframes/>{}</noframes>",
+        "<plaintext></plaintext>{}",
+        "<svg><title>{0}</title><g>{0}</g></svg>",
+        "<math><mtext>{}</mtext></math>",
+        """<script>const s = '<!--<script></script>{}';</script>""",
+    ],
+)
+def test_inert_meta(container):
+    tag = '<meta name="robots" content="noindex">'
+    inert = container.format(tag)
+    assert rem._build_unified_patch(inert) == (inert, "")
+    assert not rem._MetaTagSpanLocator(inert).restricted
+    if not container.startswith("<plaintext>"):
+        after, _ = rem._build_unified_patch(inert + tag)
+        assert after == inert + tag.replace("noindex", "index, follow")
+
+
+def test_script_escape_closes_before_live_meta():
+    script = '<script>const s = "<!--><script>";</script>'
+    assert rem._build_unified_patch(script + HTML)[0] == script + HTML.replace("noindex", "index, follow")
+
+
+def test_git_ignores_launch_directory(client, monkeypatch, tmp_path):
+    real_git = Path(shutil.which("git")).resolve()
+    pid = client.proposal()
+    stub = tmp_path / ("git.exe" if os.name == "nt" else "git")
+    stub.touch(mode=0o755)
+    monkeypatch.chdir(tmp_path)
+    unsafe = ["", ".", str(tmp_path), str(tmp_path / ".." / tmp_path.name)]
+    monkeypatch.setenv("PATH", os.pathsep.join([*unsafe, os.environ["PATH"]]))
+    run = subprocess.run
+    commands = []
+
+    def checked_run(argv, **kwargs):
+        commands.append(argv[0])
+        assert Path(argv[0]).is_absolute() and Path(argv[0]).resolve() == real_git
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", checked_run)
+    assert client.resume(pid)[0] == 200, commands
+    assert len(commands) == 3
+    assert Path(rem._resolve_safe_git_executable()) == real_git
+    monkeypatch.setenv("PATH", os.pathsep.join(unsafe))
+    assert rem._resolve_safe_git_executable() is None
+    refused(client.resume(client.proposal()))
+    assert len(commands) == 3
+
+
+def test_git_ignores_relative_and_non_executable_entries(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    relative = tmp_path / "relative"
+    relative.mkdir()
+    (relative / ("git.exe" if os.name == "nt" else "git")).touch(mode=0o755)
+    other = tmp_path / "other"
+    other.mkdir()
+    for name in ("git.bat", "git.cmd", "git"):
+        (other / name).touch(mode=0o600)
+    entries = ["relative", str(other)]
+    if os.name == "nt":
+        entries.append(os.path.splitdrive(str(relative))[1])
+    monkeypatch.setenv("PATH", os.pathsep.join(entries))
+    assert rem._resolve_safe_git_executable() is None
+
+
 def test_non_target_and_parameter(client):
     html = HTML.replace("noindex", "max-image-preview: none noindex")
     result = client.resume(client.proposal(html=html))[1][-1]["result"]
@@ -103,7 +211,7 @@ def test_git_refusal(client, monkeypatch, fault):
     pid = client.proposal()
     proposal = client.server.proposals[pid]
     if fault == "missing":
-        monkeypatch.setattr(shutil, "which", lambda name: None)
+        monkeypatch.setenv("PATH", "")
     elif fault in ("timeout", "exit"):
 
         def fail(*args, **kwargs):

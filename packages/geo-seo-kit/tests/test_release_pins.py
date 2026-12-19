@@ -162,6 +162,8 @@ class Release(unittest.TestCase):
         self.assertEqual(workflow.count('python: ["3.11", "3.12"]'), 2)
         self.assertEqual(workflow.count("uvx --no-index --find-links wheelhouse"), 2)
         self.assertNotIn("id-token:", workflow)
+        self.assertIn("ruff check --select E4,E7,E9,F,W .", workflow)
+        self.assertNotIn("ruff check .", workflow)
         for slug in ("kit", "mcp", "cron", "skills", "setup", "site-verify", "studio"):
             step = workflow.split(f"- name: Run geo-seo-{slug} tests\n")[1].split("      - ")[0]
             self.assertIn(f"working-directory: packages/geo-seo-{slug}", step)

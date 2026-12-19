@@ -5,7 +5,6 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -13,7 +12,13 @@ from .mcp_bridge import lint_html
 
 MAX_HTML_CHARS = 1_000_000
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.I)
-_ATTR = re.compile(r"""[ \t\r\n\f]+([^\s=/>"']+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>]+))?""")
+_ATTR = re.compile(
+    r"""[ \t\r\n\f]+([^\s=/<>"'`\x00]+)"""
+    r"""(?:[ \t\r\n\f]*=[ \t\r\n\f]*("[^"]*"|'[^']*'|[^\s"'=<>`\x00]+))?"""
+    r"(?=[ \t\r\n\f]|/?>)"
+)
+_TAG_END = re.compile(r"[ \t\r\n\f]*/?>")
+_SCRIPT_TOKEN = re.compile(r"<!---*>|<!--|-->|</?script(?=[ \t\r\n\f/>])", re.I | re.ASCII)
 # A parameter and its first argument form a single token. In particular,
 # 'none' in max-image-preview: none cannot be a bare directive.
 _TOKEN = re.compile(r"[\w-]+\s*:\s*[^,\s]+|[^,\s]+")
@@ -60,19 +65,25 @@ def _clean(content, unquoted):
     return ", ".join(pieces)
 
 
-def _content_edit(raw, attrs):
+def _content_attribute(raw, attrs):
     """Locate the exact value, refusing ambiguous or malformed attribute lists."""
     position = len("<meta")
     content = None
+    seen = set()
     for key, _ in attrs:
         match = _ATTR.match(raw, position)
-        if not match or match[1].lower() != key:
+        if not match or match[1].lower() != key or key in seen:
             return None
+        seen.add(key)
         position = match.end()
         if key == "content" and match[2]:
             content = match
-    if not content:
+    if not _TAG_END.fullmatch(raw, position):
         return None
+    return content
+
+
+def _content_edit(raw, content):
     value = content[2]
     quoted = value[0] in "\"'"
     quote = value[0] if quoted else '"'
@@ -85,19 +96,70 @@ def _content_edit(raw, attrs):
     return content.start(2), content.start(2) + len(text) + (2 if quoted else 0), quote + cleaned + quote
 
 
+def _script_end(html, start):
+    # In double-escaped script data the first </script> only exits that
+    # escape level. Let HTMLParser consume the actual closing tag.
+    state = "data"
+    for token in _SCRIPT_TOKEN.finditer(html, start):
+        text = token[0].lower()
+        if text == "</script":
+            if state != "double":
+                return token.start()
+            state = "escaped"
+        elif text.endswith(">"):
+            # Includes the overlapping opener and closer in <!-->.
+            state = "data"
+        elif text == "<!--" and state == "data":
+            state = "escaped"
+        elif text == "<script" and state == "escaped":
+            state = "double"
+    return len(html)
+
+
 class _MetaTagSpanLocator(HTMLParser):
-    CDATA_CONTENT_ELEMENTS = ("script", "style", "title", "textarea", "iframe", "xmp")
+    CDATA_CONTENT_ELEMENTS = ("style", "title", "textarea", "iframe", "xmp", "noembed", "noframes")
 
     def __init__(self, html):
         super().__init__(convert_charrefs=False)
         self.starts = [0] + [m.end() for m in re.finditer("\n", html)]
         self.edits = []
         self.restricted = False
+        self.containers = []
         self.feed(html)
         self.close()
 
+    def parse_comment(self, i, report=True):
+        for abrupt in ("<!-->", "<!--->"):
+            if self.rawdata.startswith(abrupt, i):
+                return i + len(abrupt)
+        return super().parse_comment(i, report)
+
+    def parse_starttag(self, i):
+        end = super().parse_starttag(i)
+        if end >= 0:
+            if self.lasttag == "plaintext":
+                return len(self.rawdata)
+            if self.lasttag == "script":
+                return _script_end(self.rawdata, end)
+        return end
+
+    def handle_endtag(self, tag):
+        if self.containers and tag == self.containers[-1]:
+            self.containers.pop()
+
+    def handle_startendtag(self, tag, attrs):
+        # In HTML a trailing slash does not close a non-void element.
+        if tag == "template":
+            self.handle_starttag(tag, attrs)
+        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers:
+            self.set_cdata_mode(tag)
+        else:
+            super().handle_startendtag(tag, attrs)
+
     def handle_starttag(self, tag, attrs):
-        if tag != "meta":
+        if tag in ("template", "svg", "math"):
+            self.containers.append(tag)
+        if tag != "meta" or self.containers:
             return
         names = [(v or "").strip().lower() for k, v in attrs if k == "name"]
         contents = [v or "" for k, v in attrs if k == "content"]
@@ -105,9 +167,12 @@ class _MetaTagSpanLocator(HTMLParser):
             return
         if any(_restrictions(text) for text in contents):
             self.restricted = True
-        if len(names) != 1 or len(contents) != 1:
+        raw = self.get_starttag_text()
+        content = _content_attribute(raw, attrs)
+        if len(names) != 1 or len(contents) != 1 or content is None:
+            self.restricted = True
             return
-        edit = _content_edit(self.get_starttag_text(), attrs)
+        edit = _content_edit(raw, content)
         if edit:
             line, col = self.getpos()
             offset = self.starts[line - 1] + col
@@ -131,11 +196,11 @@ def _emit_git_unified_diff(original, remediated, *, filename):
     )
 
 
-def _build_unified_patch(html, *, filename="page.html"):
+def _build_unified_patch(html, *, filename="page.html", locator=None):
     validate_filename(filename)
     output = []
     pos = 0
-    for start, end, value in _MetaTagSpanLocator(html).edits:
+    for start, end, value in (locator or _MetaTagSpanLocator(html)).edits:
         output.extend((html[pos:start], value))
         pos = end
     output.append(html[pos:])
@@ -145,9 +210,32 @@ def _build_unified_patch(html, *, filename="page.html"):
     return updated, _emit_git_unified_diff(html, updated, filename=filename)
 
 
+def _resolve_safe_git_executable():
+    cwd = os.path.normcase(os.path.realpath(os.getcwd()))
+    name = "git.exe" if os.name == "nt" else "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or entry == "." or not os.path.isabs(entry):
+            continue
+        # On Python 3.11/3.12 isabs also accepts paths relative to the current drive.
+        if os.name == "nt" and not os.path.splitdrive(entry)[0]:
+            continue
+        directory = os.path.realpath(entry)
+        if os.path.normcase(directory) == cwd:
+            continue
+        candidate = os.path.join(directory, name)
+        if not os.path.isfile(candidate) or (os.name != "nt" and not os.access(candidate, os.X_OK)):
+            continue
+        resolved = os.path.realpath(candidate)
+        if os.name == "nt" and not resolved.lower().endswith(".exe"):
+            continue
+        if os.path.normcase(os.path.dirname(resolved)) != cwd:
+            return resolved
+    return None
+
+
 def _apply(proposal, audit):
     filename = validate_filename(proposal["filename"])
-    git = shutil.which("git")
+    git = _resolve_safe_git_executable()
     if not git:
         raise FileNotFoundError("Git is required")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -188,7 +276,7 @@ def verify_patch(bridge, proposal):
     audit = {"ok": False, "git_apply_check_rc": None, "git_apply_rc": None}
     try:
         original = proposal["original_html_bytes"].decode()
-        if len(original) > MAX_HTML_CHARS:
+        if len(original) > MAX_HTML_CHARS or not proposal["patch"]:
             return audit
         applied = _apply(proposal, audit)
         html = applied.decode()

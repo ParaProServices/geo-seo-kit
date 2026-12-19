@@ -9,6 +9,7 @@ from parapro_aeo_studio.mcp_bridge import StdioMcpBridge
 from parapro_aeo_studio.server import AgUiBridgeServer, launch_with_generated_token
 
 HTML = '<html><head><meta name="robots" content="noindex"></head></html>'
+MALFORMED_ROBOTS = '<meta name=robots content=noindex"a="b><link title="><script>window.__pwned=1</script>">'
 EOLS = ["lf", "no-final", "crlf", "mixed", "cr"]
 
 
