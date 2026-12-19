@@ -80,6 +80,14 @@ class CroAuditTests(unittest.TestCase):
                 with self.subTest(control=control):
                     self.assert_landing(landing(control), expected)
 
+    def test_matrix_parameters_on_cta_destinations(self):
+        for target in ("/login;jsessionid=1", "/auth;x/login%3Bsession=1/next",
+                       "/signup/..;foo/search;id=1", "/login%253Bjsessionid=1"):
+            with self.subTest(target=target):
+                self.assert_landing(landing(f'<a href="{target}">Start free trial</a>'), False)
+                self.assert_landing(landing(FORM.replace("/signup", target)), False)
+        self.assert_landing(landing(FORM.replace("/signup", "/signup;id=login?ref=search")), True)
+
     def test_six_signup_formaction_overrides(self):
         for parent in ("/search", "/register?ref=search", "/signup?utm_source=search"):
             for template in SUBMITTERS:

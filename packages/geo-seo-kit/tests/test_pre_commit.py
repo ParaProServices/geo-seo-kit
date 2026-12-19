@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -20,6 +21,51 @@ LIMIT = 512 * 1024
 
 
 class MarkupTests(unittest.TestCase):
+    def test_guard_scan_budget(self):
+        for token, size in (("<meta name=robots ", 65536), ("<!--", 131072)):
+            with self.subTest(token=token):
+                text = (token * (size // len(token) + 1))[:size]
+                start = time.perf_counter()
+                self.assertEqual(self.codes(text), [])
+                self.assertLess(time.perf_counter() - start, 0.25)
+
+    def test_malformed_prefix_does_not_hide_findings(self):
+        for prefix in ("<!--", "<meta name=robots ", "<link rel=", "<script type=application/ld+json "):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.codes(prefix * 50 + NOINDEX), ["accidental_noindex"])
+        nested = '<script type=application/ld+json>' + "[" * 200000 + "</script>"
+        self.assertEqual(self.codes(nested), ["invalid_jsonld"])
+
+    def test_sibling_scan_budgets(self):
+        for name, token in (("page.tsx", "robots: { "), ("page.tsx", "alternates: { "),
+                            ("index.html", "<script type=application/ld+json>"),
+                            ("index.html", "<link rel=canonical "), ("next.config.js", "/* "),
+                            ("_headers", "\n")):
+            with self.subTest(token=token):
+                prefix = "export const metadata = " if name == "page.tsx" else "<html>"
+                text = prefix + token * (32768 // len(token))
+                start = time.perf_counter()
+                self.assertNotIn("accidental_noindex", self.codes(text, name))
+                self.assertLess(time.perf_counter() - start, 0.25)
+
+    def test_attribute_boundaries_and_multiple_scripts(self):
+        self.assertEqual(self.codes('<meta data-name="robots" content=noindex>'), [])
+        self.assertEqual(self.codes('<html><link data-rel=canonical>'), ["missing_canonical"])
+        self.assertEqual(self.codes('<html><link rel="alternate CANONICAL">'), [])
+        script = "<script type=application/ld+json>{}</script>"
+        self.assertEqual(self.codes(script.format("{}") + script.format("broken")), ["invalid_jsonld"])
+
+    def test_disk_read_is_bounded(self):
+        with TemporaryDirectory() as tmp:
+            page = Path(tmp) / "index.html"
+            page.write_bytes(b"x" * (LIMIT + 50))
+            with patch.object(Path, "open") as opened:
+                stream = opened.return_value.__enter__.return_value
+                stream.read.return_value = b"x" * (LIMIT + 1)
+                report = pre_commit.check_files([str(page)])
+                stream.read.assert_called_once_with(LIMIT + 1)
+            self.assertEqual(report["oversized_files"][0]["size_bytes"], LIMIT + 50)
+
     def codes(self, content, name="index.html"):
         findings = pre_commit.inspect_markup(content, Path(name).suffix, filename=name)
         return [item["code"] for item in findings]
@@ -163,6 +209,20 @@ class StagedTests(unittest.TestCase):
                     report = json.loads(output.getvalue())
                     self.assertEqual(report["checked_files"], paths)
                     self.assertEqual([v["path"] for v in report["violations"]], paths if expected else [])
+
+    def test_pre_commit_entry_point_skips_unrelated_audits(self):
+        self.stage("index.html", NOINDEX)
+        probe = (
+            "import sys; from parapro_aeo.__main__ import main; "
+            "rc = main(['pre-commit', '--staged', '--strict']); "
+            "assert 'parapro_aeo.ctr_audit' not in sys.modules; sys.exit(rc)"
+        )
+        env = dict(os.environ, PYTHONPATH=str(Path(pre_commit.__file__).resolve().parents[1]))
+        proc = subprocess.run([sys.executable, "-B", "-c", probe], cwd=self.repo, env=env,
+                              capture_output=True, text=True, timeout=10)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("accidental_noindex", proc.stderr)
 
     def test_standalone_module_without_checkout_or_hook_package(self):
         script = shutil.copyfile(pre_commit.__file__, self.repo / "pre_commit.py")

@@ -67,6 +67,18 @@ class Offline(unittest.TestCase):
                     self.assertEqual(param.default, canonical[key].default)
                     self.assertEqual(param.default is param.empty, key in schema["required"])
 
+    def test_duplicate_ctr_overflow_returns_tool_error(self):
+        from parapro_aeo_mcp.__main__ import Session
+
+        rows = [dict(url=URL, query="news", clicks=1, impressions=1e308, position=p) for p in (2, 3)]
+        session = Session()
+        session.state = "ready"
+        reply = session.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "aeo_audit_serp_ctr", "arguments": {"rows": rows}}})
+        self.assertNotIn("error", reply)
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("impressions", reply["result"]["content"][0]["text"])
+
     def test_r12_h1_canonical_duplicates(self):
         row = dict(url=URL, query="news", clicks=3, impressions=240, position=4)
         other = dict(row, url=URL + "?utm_source=abc", clicks=5, impressions=160, position=6)

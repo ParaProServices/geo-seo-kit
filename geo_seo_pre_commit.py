@@ -47,9 +47,10 @@ _KNOWN_FLAGS = frozenset({"--staged", "--strict", "--fail-on-oversized", "--json
 
 def _strip_leading_dot_slash(posix_path: str) -> str:
     """Strip only repeated leading `./` segments; NEVER strip leading `.` from dotfiles like `.well-known/x.html`."""
-    while posix_path.startswith("./"):
-        posix_path = posix_path.removeprefix("./")
-    return posix_path
+    offset = 0
+    while posix_path.startswith("./", offset):
+        offset += 2
+    return posix_path[offset:]
 
 
 def _preprocess_argv(argv: list[str]) -> list[str]:
@@ -238,10 +239,11 @@ def check_files(
             continue
         display_path = _strip_leading_dot_slash(p.as_posix())
         checked_files.append(display_path)
-        raw = resolved.read_bytes()
-        total_size = len(raw)
-        is_oversized = total_size > _MAX_READ_BYTES
-        blob = raw[:_MAX_READ_BYTES] if is_oversized else raw
+        with resolved.open("rb") as stream:
+            raw = stream.read(_MAX_READ_BYTES + 1)
+        is_oversized = len(raw) > _MAX_READ_BYTES
+        total_size = resolved.stat().st_size if is_oversized else len(raw)
+        blob = raw[:_MAX_READ_BYTES]
         _inspect_bytes_record(
             display_path,
             resolved,

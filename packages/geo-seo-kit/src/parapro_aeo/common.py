@@ -565,24 +565,29 @@ def locked_atomic_json_update(
                 handle.flush()
                 os.fsync(handle.fileno())
 
-            if not lease.verify_ownership():
-                raise ConcurrentModificationError(
-                    "Concurrent modification detected: lock ownership lost"
-                )
-            if _snapshot_file(checked_target) != initial_snapshot:
-                raise ConcurrentModificationError(
-                    f"Concurrent modification detected on {checked_target}"
-                )
-            require(not is_linked(checked_target), f"Refusing linked output path: {checked_target}")
-
-            for attempt in range(5):
+            # Windows readers can briefly deny replacement. Repeat the ownership
+            # and snapshot checks after each wait, including the last retry.
+            retries = 25
+            delay = 0.010
+            for attempt in range(retries + 1):
+                if not lease.verify_ownership():
+                    raise ConcurrentModificationError(
+                        "Concurrent modification detected: lock ownership lost"
+                    )
+                require(not is_linked(checked_target), f"Refusing linked output path: {checked_target}")
+                if _snapshot_file(checked_target) != initial_snapshot:
+                    raise ConcurrentModificationError(
+                        f"Concurrent modification detected on {checked_target}"
+                    )
                 try:
                     os.replace(tmp_path, checked_target)
                     break
-                except PermissionError:
-                    if attempt == 4:
+                except OSError as exc:
+                    transient = isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32)
+                    if not transient or attempt == retries:
                         raise
-                    time.sleep(0.005 * (attempt + 1))
+                    time.sleep(delay)
+                    delay = min(0.050, delay * 2)
             tmp_path = None
         finally:
             if tmp_path is not None and tmp_path.exists():

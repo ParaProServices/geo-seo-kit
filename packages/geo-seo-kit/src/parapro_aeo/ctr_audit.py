@@ -15,6 +15,7 @@ import json
 import math
 import pathlib
 import re
+import sys
 import unicodedata
 from html.parser import HTMLParser
 from typing import Any
@@ -890,10 +891,15 @@ def run_ctr_audit(
         )
         total_clicks = sum(int(x["clicks"]) for x in ordered_grp)
         total_imp = sum(int(x["impressions"]) for x in ordered_grp)
-        if total_imp > 0:
-            merged_pos = sum(float(x["position"]) * int(x["impressions"]) for x in ordered_grp) / total_imp
+        # Eligible rows have positive impressions. Downstream missed-click
+        # estimates require a representable total even with normalized weights.
+        if total_imp > sys.float_info.max:
+            raise ValueError("Combined impressions exceed the supported numeric range")
+        weighted = sum(x["position"] * x["impressions"] for x in ordered_grp)
+        if math.isfinite(weighted):
+            merged_pos = weighted / total_imp
         else:
-            merged_pos = sum(float(x["position"]) for x in ordered_grp) / len(ordered_grp)
+            merged_pos = math.fsum(x["position"] * (x["impressions"] / total_imp) for x in ordered_grp)
         canon_u = gkey[0]
         if canon_u is not None and any(x.get("url") == canon_u for x in ordered_grp):
             merged_url: str | None = canon_u

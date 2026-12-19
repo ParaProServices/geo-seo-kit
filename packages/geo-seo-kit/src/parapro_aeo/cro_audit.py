@@ -546,8 +546,10 @@ def _is_excluded_destination_path(target: str | None) -> bool:
         if unq == decoded:
             break
         decoded = unq
+    # Remove matrix parameters before resolving dot segments, including "..;id=1".
+    decoded = "/".join(part.partition(";")[0] for part in decoded.replace("\\", "/").split("/"))
     had_leading_slash = decoded.startswith("/")
-    norm_path = posixpath.normpath(decoded.replace("\\", "/"))
+    norm_path = posixpath.normpath(decoded)
     if had_leading_slash and not norm_path.startswith("/"):
         norm_path = "/" + norm_path
     if norm_path.startswith("//"):

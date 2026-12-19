@@ -32,6 +32,17 @@ def wire_bytes(report):
 
 
 class CtrAuditTests(unittest.TestCase):
+    def test_duplicate_impressions_beyond_float_range(self):
+        rows = [dict(ROWS[0], impressions=1e308, position=p) for p in (2, 3)]
+        with self.assertRaisesRegex(ValueError, "impressions"):
+            ctr.run_ctr_audit(rows)
+
+    def test_duplicate_large_but_representable_total(self):
+        rows = [dict(ROWS[0], impressions=5e307, position=p) for p in (2, 3)]
+        report = ctr.run_ctr_audit(rows)
+        self.assertEqual(report["rows"][0]["position"], 2.5)
+        json.dumps(report, allow_nan=False)
+
     def test_r12_b1_opportunities_match_flagged_rows_one_to_one(self):
         rows = ROWS + [dict(ROWS[0], query="below threshold", impressions=49, clicks=0)]
         # Round-trip to separate row and opportunity objects before tampering.

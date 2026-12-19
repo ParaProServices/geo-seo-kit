@@ -96,6 +96,22 @@ def field_value(field, raw):
 
 
 class TelemetryTests(unittest.TestCase):
+    def test_endpoint_checked_before_generation(self):
+        for endpoint in ("https://other.example.org/post", "//other.example.org", r"/\other.example.org",
+                         "/\t/other.example.org", "data:text/plain,hello", "javascript:void(0)"):
+            for key in ("endpoint", "send_beacon_url"):
+                with self.subTest(endpoint=endpoint, key=key), self.assertRaises(ValueError):
+                    telemetry.build_landing_telemetry_js(**{key: endpoint})
+        parser = argparse.ArgumentParser()
+        telemetry.configure(parser)
+        self.assertNotIn("--send-beacon-url", parser.format_help())
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "landing.js"
+            args = parser.parse_args(["--endpoint", "//other.example.org", "--out", str(output)])
+            with self.assertRaises(ValueError):
+                telemetry.run(args)
+            self.assertFalse(output.exists())
+
     def test_cli_transport(self):
         parser = argparse.ArgumentParser()
         telemetry.configure(parser)

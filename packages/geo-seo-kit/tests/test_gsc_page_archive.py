@@ -145,6 +145,17 @@ class GscPageArchiveTests(unittest.TestCase):
         self.assertGreater(accepted, 0)
         self.assertLess(accepted, total)
 
+    def test_non_brand_clicks_cannot_exceed_total(self):
+        for clicks, non_brand, expected in ((0, 1, False), (7, 8, False), (7, 7, True), (7, 0, True)):
+            with self.subTest(clicks=clicks, non_brand=non_brand):
+                doc = sample()
+                doc["windows"][0]["records"][0].update(clicks=clicks, non_brand_clicks=non_brand)
+                self.path.write_bytes(json.dumps(doc).encode())
+                results = (accepts(validate_artifact, "gsc-page-archive", doc),
+                           accepts(gsc.validate_gsc_page_archive, doc),
+                           accepts(gsc.load_gsc_page_archive, self.path))
+                self.assertEqual(results, (expected,) * 3)
+
     def test_nullable_and_strict_timestamp_boundaries(self):
         for key in ("updated_at_utc", "archived_at_utc"):
             for value in (

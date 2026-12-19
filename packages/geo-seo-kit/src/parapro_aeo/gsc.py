@@ -1034,6 +1034,8 @@ def validate_gsc_page_archive(doc: Any, *, source_label: str = "gsc_page_archive
                         f"{rlbl}.non_brand_clicks must be a non-negative integer when clicks_complete is True"
                     )
                 nb_val: int | None = _strict_nonneg_int(raw_nb, f"{rlbl}.non_brand_clicks")
+                if nb_val > clicks_val:
+                    raise ValueError(f"{rlbl}.non_brand_clicks must not exceed clicks")
                 if raw_partial is not None:
                     raise ValueError(
                         f"{rlbl}.observed_clicks_partial must be None when clicks_complete is True, "

@@ -34,30 +34,22 @@ _CONFIG_FILENAMES = frozenset(
     }
 )
 _MAX_READ_BYTES = 512 * 1024
+_MAX_CONTEXT_CHARS = 2048
 
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_JS_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _JS_LINE_COMMENT_RE = re.compile(r"(^|[^\S\r\n])//[^\r\n]*", re.MULTILINE)
-_HASH_LINE_COMMENT_RE = re.compile(r"^\s*#[^\r\n]*", re.MULTILINE)
+_HASH_LINE_COMMENT_RE = re.compile(r"^[^\S\r\n]*#[^\r\n]*", re.MULTILINE)
 
-# Matches quoted OR unquoted name=robots / name=googlebot
-_META_ROBOTS_RE = re.compile(
-    r"<meta\b[^>]*\bname\s*=\s*(?:[\"'](?:robots|googlebot)[\"']|(?:robots|googlebot)(?=[\s/>]))[^>]*>",
-    re.IGNORECASE | re.DOTALL,
-)
-# Matches double-quoted, single-quoted, OR unquoted content=value (minified HTML)
-_CONTENT_ATTR_RE = re.compile(
-    r"\bcontent\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`/]+))",
-    re.IGNORECASE,
-)
+# A failed tag cannot scan past the next '<'. Parse each complete body once,
+# including long attributes, without restarting a search at every name.
+_TAG_RE = re.compile(r"<(meta|link|script|/script)(?=[\s/>])([^<>]*)>", re.IGNORECASE)
+_ATTR_RE = re.compile(r"""([^\s"'=/<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?""")
 _NOINDEX_TOKEN_RE = re.compile(r"(?:^|[,\s:])(?:noindex|none)\b", re.IGNORECASE)
 _MAX_IMAGE_PREVIEW_NONE_RE = re.compile(r"\bmax-image-preview\s*:\s*none\b", re.IGNORECASE)
-_NEXT_ROBOTS_NOINDEX_RE = re.compile(
-    r"\brobots\s*:\s*\{[^}]*\bindex\s*:\s*false\b",
-    re.IGNORECASE | re.DOTALL,
-)
+_ROBOTS_START_RE = re.compile(r"\brobots\s*:\s*\{", re.IGNORECASE)
+_INDEX_FALSE_RE = re.compile(r"\bindex\s*:\s*false\b", re.IGNORECASE)
+_ALTERNATES_START_RE = re.compile(r"\balternates\s*:\s*\{", re.IGNORECASE)
+_CANONICAL_FIELD_RE = re.compile(r"\bcanonical\s*:", re.IGNORECASE)
 
-# X-Robots-Tag detectors for _headers, netlify.toml, vercel.json, next.config.{js,mjs,ts}
 _X_ROBOTS_LINE_RE = re.compile(
     r"\bX-Robots-Tag\b[^\r\n]*",
     re.IGNORECASE,
@@ -68,18 +60,6 @@ _X_ROBOTS_KV_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-_JSONLD_SCRIPT_RE = re.compile(
-    r"<script\b[^>]*\btype\s*=\s*(?:[\"']application/ld\+json[\"']|application/ld\+json(?=[\s/>]))[^>]*>(.*?)</script>",
-    re.IGNORECASE | re.DOTALL,
-)
-_CANONICAL_LINK_RE = re.compile(
-    r"<link\b[^>]*\brel\s*=\s*(?:[\"'][^\"']*\bcanonical\b[^\"']*[\"']|canonical(?=[\s/>]))[^>]*>",
-    re.IGNORECASE | re.DOTALL,
-)
-_NEXT_CANONICAL_RE = re.compile(
-    r"\balternates\s*:\s*\{[^}]*\bcanonical\s*:",
-    re.IGNORECASE | re.DOTALL,
-)
 _HTML_DOC_MARKER_RE = re.compile(r"<(?:!doctype\s+html|html\b|head\b)", re.IGNORECASE)
 _NEXT_META_MARKER_RE = re.compile(r"\bexport\s+(?:const\s+metadata|async\s+function\s+generateMetadata)\b")
 
@@ -90,9 +70,42 @@ def is_target_path(path: Path | str) -> bool:
     return p.suffix.lower() in _TARGET_SUFFIXES or p.name.lower() in _CONFIG_FILENAMES
 
 
+def _strip_comments(text: str, opening: str, closing: str) -> str:
+    """Skip complete comments once. Preserve an unterminated tail for inspection."""
+    parts = []
+    cursor = 0
+    while (start := text.find(opening, cursor)) != -1:
+        end = text.find(closing, start + len(opening))
+        if end == -1:
+            break
+        parts.append(text[cursor:start])
+        cursor = end + len(closing)
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def strip_html_comments(text: str) -> str:
-    """Remove HTML comments (`<!-- ... -->`) before inspecting HTML tags."""
-    return _HTML_COMMENT_RE.sub("", text)
+    return _strip_comments(text, "<!--", "-->")
+
+
+def _has_next_field(text: str, opening: re.Pattern[str], field: re.Pattern[str]) -> bool:
+    # All starts before the next closing brace share the same search boundary.
+    cursor = 0
+    while match := opening.search(text, cursor):
+        end = text.find("}", match.end())
+        if end == -1:
+            return bool(field.search(text, match.end()))
+        if field.search(text, match.end(), end):
+            return True
+        cursor = end + 1
+    return False
+
+
+def _attributes(body: str) -> dict[str, str]:
+    attrs = {}
+    for name, double, single, bare in _ATTR_RE.findall(body):
+        attrs.setdefault(name.lower(), double or single or bare.removesuffix("/"))
+    return attrs
 
 
 def _strip_config_comments(text: str, filename: str) -> str:
@@ -100,7 +113,7 @@ def _strip_config_comments(text: str, filename: str) -> str:
     if low in ("_headers", "netlify.toml"):
         return _HASH_LINE_COMMENT_RE.sub("", text)
     if low.startswith("next.config."):
-        cleaned = _JS_BLOCK_COMMENT_RE.sub("", text)
+        cleaned = _strip_comments(text, "/*", "*/")
         return _JS_LINE_COMMENT_RE.sub(r"\1", cleaned)
     return text
 
@@ -124,8 +137,12 @@ def _load_opt_in_config(cwd: Path) -> tuple[bool, bool]:
         cfg_path = cur / ".geo-seo-hooks.json"
         if cfg_path.is_file() and not cfg_path.is_symlink():
             try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                with cfg_path.open("rb") as stream:
+                    raw = stream.read(_MAX_READ_BYTES + 1)
+                if len(raw) > _MAX_READ_BYTES:
+                    return False, False
+                data = json.loads(raw.decode("utf-8"))
+            except (OSError, ValueError, RecursionError):
                 return False, False
             if isinstance(data, dict) and data.get("enabled") is True:
                 return True, data.get("strict") is True
@@ -156,7 +173,7 @@ def _inspect_web_config(text: str, filename: str) -> list[dict[str, str]]:
             # Strip trailing inline '#' comment on _headers / netlify.toml lines
             if filename.lower() in ("_headers", "netlify.toml") and "#" in snippet:
                 snippet = snippet.split("#", 1)[0]
-            after_key = re.sub(r"^X-Robots-Tag\s*[:=]?\s*", "", snippet, flags=re.IGNORECASE).strip()
+            after_key = re.sub(r"^X-Robots-Tag\s*[:=]?", "", snippet, flags=re.IGNORECASE).strip()
             after_key = after_key.strip("\"'")
             if _has_noindex_directive(after_key):
                 matched_values.append(after_key)
@@ -186,26 +203,33 @@ def inspect_markup(text: str, suffix: str, *, filename: str = "") -> list[dict[s
 
     # Strip HTML comments so commented-out meta/script/link tags do not cause false positives.
     uncommented = strip_html_comments(text)
-
-    # 1. Accidental noindex check (quoted AND unquoted meta robots + Next.js metadata)
-    for match in _META_ROBOTS_RE.finditer(uncommented):
-        tag = match.group(0)
-        cm = _CONTENT_ATTR_RE.search(tag)
-        if cm:
-            content_val = (
-                cm.group(1)
-                if cm.group(1) is not None
-                else (cm.group(2) if cm.group(2) is not None else (cm.group(3) or ""))
-            )
-            if _has_noindex_directive(content_val):
+    has_canonical = False
+    jsonld_start = None
+    jsonld_bodies = []
+    for match in _TAG_RE.finditer(uncommented):
+        tag = match[1].lower()
+        if tag == "/script":
+            if jsonld_start is not None:
+                jsonld_bodies.append(uncommented[jsonld_start:match.start()])
+                jsonld_start = None
+            continue
+        attrs = _attributes(match[2])
+        if tag == "script" and attrs.get("type", "").lower() == "application/ld+json":
+            if jsonld_start is None:
+                jsonld_start = match.end()
+        elif tag == "link" and "canonical" in attrs.get("rel", "").lower().split():
+            has_canonical = True
+        elif tag == "meta" and attrs.get("name", "").lower() in ("robots", "googlebot"):
+            content = attrs.get("content", "")
+            if _has_noindex_directive(content):
                 findings.append(
                     {
                         "code": "accidental_noindex",
                         "severity": "high",
-                        "message": f"Detected robots meta noindex directive: {content_val.strip()!r}",
+                        "message": f"Detected robots meta noindex directive: {content.strip()!r}",
                     }
                 )
-    if low_suffix in (".tsx", ".jsx", ".ts") and _NEXT_ROBOTS_NOINDEX_RE.search(uncommented):
+    if low_suffix in (".tsx", ".jsx", ".ts") and _has_next_field(uncommented, _ROBOTS_START_RE, _INDEX_FALSE_RE):
         findings.append(
             {
                 "code": "accidental_noindex",
@@ -215,8 +239,8 @@ def inspect_markup(text: str, suffix: str, *, filename: str = "") -> list[dict[s
         )
 
     # 2. Invalid JSON-LD check
-    for idx, match in enumerate(_JSONLD_SCRIPT_RE.finditer(uncommented), 1):
-        raw_body = match.group(1).strip()
+    for idx, body in enumerate(jsonld_bodies, 1):
+        raw_body = body.strip()
         # Ignore dynamic framework expressions like {JSON.stringify(...)}
         if low_suffix in (".tsx", ".jsx", ".ts", ".mdx", ".astro", ".vue") and raw_body.startswith("{") and "JSON.stringify" in raw_body:
             continue
@@ -231,7 +255,7 @@ def inspect_markup(text: str, suffix: str, *, filename: str = "") -> list[dict[s
             continue
         try:
             json.loads(raw_body)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             findings.append(
                 {
                     "code": "invalid_jsonld",
@@ -243,7 +267,7 @@ def inspect_markup(text: str, suffix: str, *, filename: str = "") -> list[dict[s
     # 3. Missing canonical on full HTML documents or Next.js metadata files
     is_full_html = low_suffix in (".html", ".htm") and bool(_HTML_DOC_MARKER_RE.search(uncommented))
     is_next_meta = low_suffix in (".tsx", ".jsx", ".ts") and bool(_NEXT_META_MARKER_RE.search(uncommented))
-    if is_full_html and not _CANONICAL_LINK_RE.search(uncommented):
+    if is_full_html and not has_canonical:
         findings.append(
             {
                 "code": "missing_canonical",
@@ -251,7 +275,7 @@ def inspect_markup(text: str, suffix: str, *, filename: str = "") -> list[dict[s
                 "message": 'HTML document is missing <link rel="canonical" href="...">',
             }
         )
-    elif is_next_meta and not (_CANONICAL_LINK_RE.search(uncommented) or _NEXT_CANONICAL_RE.search(uncommented)):
+    elif is_next_meta and not (has_canonical or _has_next_field(uncommented, _ALTERNATES_START_RE, _CANONICAL_FIELD_RE)):
         findings.append(
             {
                 "code": "missing_canonical",
@@ -274,7 +298,7 @@ def main(stdin_text: str | None = None, cwd: Path | None = None) -> int:
         return 0
     try:
         payload = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return 0
     if not isinstance(payload, dict):
         return 0
@@ -300,7 +324,8 @@ def main(stdin_text: str | None = None, cwd: Path | None = None) -> int:
     try:
         if not target.is_file() or target.is_symlink():
             return 0
-        raw_bytes = target.read_bytes()
+        with target.open("rb") as stream:
+            raw_bytes = stream.read(_MAX_READ_BYTES + 1)
         truncated = len(raw_bytes) > _MAX_READ_BYTES
         text = raw_bytes[:_MAX_READ_BYTES].decode("utf-8", errors="replace")
     except OSError:
@@ -313,7 +338,7 @@ def main(stdin_text: str | None = None, cwd: Path | None = None) -> int:
                 "code": "oversized_file",
                 "severity": "medium",
                 "message": (
-                    f"File size ({len(raw_bytes)} bytes) exceeds {_MAX_READ_BYTES}-byte scan limit; "
+                    f"File exceeds {_MAX_READ_BYTES}-byte scan limit; "
                     "only the first 512 KiB was inspected."
                 ),
             }
@@ -321,10 +346,15 @@ def main(stdin_text: str | None = None, cwd: Path | None = None) -> int:
     if not findings:
         return 0
 
-    summary_lines = [f"[geo-seo-guard] {len(findings)} issue(s) in {target.name}:"]
+    message = f"[geo-seo-guard] {len(findings)} issue(s) in {target.name}:"
     for item in findings:
-        summary_lines.append(f"- [{item['severity'].upper()}] {item['code']}: {item['message']}")
-    message = "\n".join(summary_lines)
+        # Keep file-controlled header and meta values out of the model context.
+        detail = "Detected noindex directive" if item["code"] == "accidental_noindex" else item["message"]
+        line = f"\n- [{item['severity'].upper()}] {item['code']}: {detail}"
+        if len(message) + len(line) > _MAX_CONTEXT_CHARS:
+            message = message[:_MAX_CONTEXT_CHARS - 4] + "\n..."
+            break
+        message += line
 
     out = {
         "hookSpecificOutput": {

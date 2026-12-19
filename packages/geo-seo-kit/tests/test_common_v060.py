@@ -12,6 +12,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from parapro_aeo import common
 
@@ -161,6 +162,50 @@ class LinkedPathDefenseTests(unittest.TestCase):
 
 
 class LockedAtomicJsonUpdateTests(unittest.TestCase):
+    def test_replace_rechecks_snapshot_after_backoff(self) -> None:
+        target = self.root / "archive.json"
+        target.write_bytes(b"{}")
+        with patch.object(common.os, "replace", side_effect=PermissionError()), \
+                patch.object(common.time, "sleep", side_effect=lambda _: target.write_bytes(b'{"other":1}')):
+            with self.assertRaises(common.ConcurrentModificationError):
+                common.locked_atomic_json_update(target, lambda _: {"new": True})
+        self.assertEqual(target.read_bytes(), b'{"other":1}')
+
+    def test_replace_retries_transient_windows_errors(self) -> None:
+        target = self.root / "archive.json"
+        replace = os.replace
+        for code in (None, 5, 32):
+            error = PermissionError() if code is None else OSError()
+            if code is not None:
+                error.winerror = code
+            with self.subTest(code=code), patch.object(common.time, "sleep") as sleep:
+                def busy_then_free(src, dst):
+                    if sleep.call_count < 25:
+                        raise error
+                    replace(src, dst)
+
+                with patch.object(common.os, "replace", side_effect=busy_then_free):
+                    common.locked_atomic_json_update(target, lambda _: {"code": code})
+                self.assertEqual(json.loads(target.read_bytes()), {"code": code})
+                delays = [call.args[0] for call in sleep.call_args_list]
+                self.assertEqual(len(delays), 25)
+                self.assertAlmostEqual(sum(delays), 1.2, delta=0.1)
+                self.assertEqual(delays[:3], [delays[0], delays[0] * 2, delays[0] * 4])
+                self.assertEqual(delays[-1], delays[-2])
+
+    def test_replace_exhaustion_and_unrelated_errors_preserve_target(self) -> None:
+        target = self.root / "archive.json"
+        target.write_bytes(b"{}")
+        for error, retries in ((PermissionError(), 25), (OSError("disk full"), 0)):
+            with self.subTest(error=error), patch.object(common.time, "sleep") as sleep:
+                with patch.object(common.os, "replace", side_effect=error) as replace:
+                    with self.assertRaises(type(error)):
+                        common.locked_atomic_json_update(target, lambda _: {"new": True})
+                self.assertEqual(replace.call_count, retries + 1)
+                self.assertEqual(sleep.call_count, retries)
+                self.assertEqual(target.read_bytes(), b"{}")
+                self.assertEqual(list(self.root.glob("*.tmp")), [])
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)

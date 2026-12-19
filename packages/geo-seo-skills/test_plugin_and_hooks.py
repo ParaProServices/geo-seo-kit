@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -320,6 +321,50 @@ class PostToolUseTests(TempCase):
         output = json.loads(result.stdout)["hookSpecificOutput"]
         self.assertEqual(output["hookEventName"], "PostToolUse")
         return output["additionalContext"]
+
+    def test_guard_scan_budget(self):
+        for path in (GUARD, CONSUMER):
+            spec = importlib.util.spec_from_file_location(path.stem, path)
+            module = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "path", sys.path.copy()):
+                spec.loader.exec_module(module)
+            for fragment, size in (("<meta name=robots ", 65536), ("<!--", 131072)):
+                with self.subTest(path=path, fragment=fragment):
+                    text = (fragment * (size // len(fragment) + 1))[:size]
+                    self.page.write_text(text, encoding="utf-8")
+                    start = time.perf_counter()
+                    if path == GUARD:
+                        self.assertEqual(module.inspect_markup(text, ".html"), [])
+                    else:
+                        self.assertTrue(module.check_files([str(self.page)], strict=True)["ok"])
+                    self.assertLess(time.perf_counter() - start, 0.25)
+
+    def test_hook_read_is_bounded(self):
+        spec = importlib.util.spec_from_file_location(GUARD.stem, GUARD)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        payload = json.dumps({"tool_input": {"file_path": str(self.page)}})
+        with patch.dict(os.environ, GEO_SEO_HOOKS="1"), patch.object(Path, "open") as opened:
+            stream = opened.return_value.__enter__.return_value
+            stream.read.return_value = b"ok"
+            self.assertEqual(guard.main(payload), 0)
+            stream.read.assert_called_once_with(512 * 1024 + 1)
+        self.page.write_bytes(b"x" * (512 * 1024) + NOINDEX.encode())
+        context = self.hook(self.page, GEO_SEO_HOOKS="1")
+        self.assertIn("oversized_file", context)
+        self.assertNotIn("accidental_noindex", context)
+
+    def test_nested_stdin_is_silent(self):
+        proc = self.python(GUARD, stdin="[" * 200000, env={"GEO_SEO_HOOKS": "1"})
+        self.assertEqual((proc.stdout, proc.stderr), ("", ""))
+
+    def test_hook_context_budget(self):
+        for text in ('<meta name=robots content="noindex, ' + 'x' * 100000 + '">', NOINDEX * 2000):
+            with self.subTest(length=len(text)):
+                self.page.write_text(text, encoding="utf-8")
+                context = self.hook(self.page, GEO_SEO_HOOKS="1", GEO_SEO_HOOKS_STRICT="1", rc=2)
+                self.assertIn("accidental_noindex", context)
+                self.assertLessEqual(len(context), 2048)
 
     def test_dual_opt_in_and_disable_override(self):
         self.assertEqual(self.hook(self.page), "")

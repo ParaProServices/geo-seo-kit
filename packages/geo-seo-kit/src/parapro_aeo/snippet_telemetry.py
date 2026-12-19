@@ -462,6 +462,20 @@ def build_landing_telemetry_js(
     if endpoint is not None and send_beacon_url is not None:
         raise ValueError("Specify only one telemetry endpoint")
     resolved_beacon_url = send_beacon_url if send_beacon_url is not None else endpoint
+    if resolved_beacon_url is not None:
+        # The deployment origin is unknown at generation time. Only relative
+        # references can be verified here. Keep the browser origin check too.
+        if not isinstance(resolved_beacon_url, str):
+            raise ValueError("Telemetry endpoint must be a relative URL")
+        resolved_beacon_url = resolved_beacon_url.strip()
+        if (
+            not resolved_beacon_url
+            or resolved_beacon_url.startswith("//")
+            or "\\" in resolved_beacon_url
+            or any(ord(char) < 32 for char in resolved_beacon_url)
+            or urlsplit(resolved_beacon_url).scheme
+        ):
+            raise ValueError("Telemetry endpoint must be a same-origin relative URL")
 
     cfg_json = json.dumps(
         {
@@ -1032,16 +1046,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--endpoint",
-        "--send-beacon-url",
         default=None,
         type=str,
-        help="Explicit same-origin telemetry POST endpoint URL (cross-origin URLs are unconditionally refused)",
+        help="Same-origin relative URL for telemetry POST requests, e.g. /collect",
     )
     parser.add_argument(
         "--consent-granted",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Explicit user consent flag required alongside --send-beacon-url (default: --no-consent-granted)",
+        help="Explicit user consent flag required alongside --endpoint (default: --no-consent-granted)",
     )
     parser.add_argument("--out", default=None, type=Path, help="Optional path to write generated .js file")
 

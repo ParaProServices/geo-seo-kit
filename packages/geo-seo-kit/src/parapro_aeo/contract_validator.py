@@ -781,10 +781,13 @@ def _validate_known_search_update(upd: Any, path: str) -> None:
         _req_str(upd, path, non_empty=True)
         return
     obj = _req_dict(upd, path)
-    str_keys = ("id", "name", "category", "start_date", "end_date", "status", "announced_date", "source", "note", "notes")
+    str_keys = ("id", "name", "category", "status", "source", "note", "notes")
+    date_keys = ("start_date", "end_date", "announced_date")
     for sk in str_keys:
         _opt_str(obj, sk, path, nullable=True)
-    _reject_unexpected_keys(obj, frozenset(str_keys), path)
+    for dk in date_keys:
+        _opt_iso_date(obj, dk, path, nullable=True)
+    _reject_unexpected_keys(obj, frozenset(str_keys + date_keys), path)
 
 
 def _validate_scoreboard_tracks_block(tracks_raw: Any, path: str) -> None:
@@ -1060,7 +1063,7 @@ def _validate_scoreboard(payload: Any) -> None:
     obj = _req_dict(payload, path)
     _opt_bool(obj, "ok", path)
     _opt_bool(obj, "ai_ok", path)
-    _opt_str(obj, "ai_data_start", path, nullable=True)
+    _opt_iso_date(obj, "ai_data_start", path, nullable=True)
     _opt_str(obj, "brand_regex", path, nullable=True)
     _opt_str(obj, "t1_regex", path, nullable=True)
     if "ai_errors" in obj and obj["ai_errors"] is not None:
@@ -1112,8 +1115,8 @@ def _validate_scoreboard(payload: Any) -> None:
         if "non_brand_clicks" not in wk and "clicks" not in wk:
             _fail(wp, "missing required display click metric ('non_brand_clicks' or 'clicks')")
         _opt_str(wk, "week", wp, non_empty=True)
-        _opt_str(wk, "start_date", wp, non_empty=True)
-        _opt_str(wk, "end_date", wp, nullable=True)
+        _opt_iso_date(wk, "start_date", wp)
+        _opt_iso_date(wk, "end_date", wp, nullable=True)
         _opt_str(wk, "status", wp, nullable=True)
         for num_k in week_num_keys:
             _opt_num(wk, num_k, wp, nullable=True)
@@ -1132,7 +1135,8 @@ def _validate_scoreboard(payload: Any) -> None:
             ap = f"{wp}.ai_search"
             _opt_bool(ais, "includes_brand_searches", ap)
             _opt_bool(ais, "partial_window", ap)
-            ais_str_keys = ("status", "note", "ai_data_start", "totals_basis", "share_status")
+            _opt_iso_date(ais, "ai_data_start", ap, nullable=True)
+            ais_str_keys = ("status", "note", "totals_basis", "share_status")
             for ak in ais_str_keys:
                 _opt_str(ais, ak, ap, nullable=True)
             ais_num_keys = ("clicks", "impressions", "ctr_pct", "ai_share_of_site_impressions_pct")
@@ -1140,7 +1144,7 @@ def _validate_scoreboard(payload: Any) -> None:
                 _opt_num(ais, an, ap, nullable=True)
             _reject_unexpected_keys(
                 ais,
-                frozenset({"includes_brand_searches", "partial_window", *ais_str_keys, *ais_num_keys}),
+                frozenset({"includes_brand_searches", "partial_window", "ai_data_start", *ais_str_keys, *ais_num_keys}),
                 ap,
             )
         _reject_unexpected_keys(
@@ -1742,7 +1746,7 @@ def _validate_watch(payload: Any) -> None:
         _opt_str(it, "id", ip, non_empty=True)
         _opt_str(it, "status", ip, non_empty=True)
         _opt_str(it, "verdict", ip, non_empty=True)
-        _opt_str(it, "shipped_at", ip, nullable=True)
+        _opt_iso_date(it, "shipped_at", ip, nullable=True)
         _opt_str(it, "recommendation", ip, nullable=True)
         _opt_num(it, "days_since_ship", ip, nullable=True)
         _opt_num(it, "clicks_delta_pct", ip, nullable=True)
@@ -4138,6 +4142,8 @@ def _validate_gsc_page_archive(payload: Any) -> None:
             if clicks_complete is True:
                 _req_int(clicks_val, f"{rp}.clicks", min_val=0)
                 _req_int(nb_clicks_val, f"{rp}.non_brand_clicks", min_val=0)
+                if nb_clicks_val > clicks_val:
+                    _fail(f"{rp}.non_brand_clicks", "must not exceed clicks")
                 if partial_val is not None:
                     _fail(
                         f"{rp}.observed_clicks_partial",

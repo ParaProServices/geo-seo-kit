@@ -41,6 +41,38 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertEqual(sorted(seen_families), sorted(cv.SUPPORTED_ARTIFACTS))
         self.assertEqual(len(cv.SUPPORTED_DASHBOARD_FAMILIES), 11)
 
+    def test_invalid_watch_date_keeps_error_report_valid(self) -> None:
+        from parapro_aeo import watch
+
+        report = watch.evaluate_watch_batch(
+            [{"url": "https://example.org/", "shipped_at": "2026-02-29"}],
+            as_of="2026-03-01", dry_run=True,
+        )
+        self.assertEqual(report["items"][0]["status"], "data_error")
+        self.assertIsNone(report["items"][0]["shipped_at"])
+        cv.validate_artifact("watch", report)
+
+    def test_scoreboard_and_watch_calendar_dates(self) -> None:
+        for family, path, keys in (
+            ("scoreboard", (), ("ai_data_start",)),
+            ("scoreboard", ("curve", "weeks", 0), ("start_date", "end_date")),
+            ("scoreboard", ("curve", "weeks", 0, "ai_search"), ("ai_data_start",)),
+            ("scoreboard", ("known_search_updates", 0), ("start_date", "end_date", "announced_date")),
+            ("watch", ("items", 0), ("shipped_at",)),
+        ):
+            for key in keys:
+                doc = self._copy_sample(family)
+                target = doc
+                for part in path:
+                    target = target[part]
+                target[key] = "2024-02-29"
+                cv.validate_artifact(family, doc)
+                for bad in ("2026-02-29", "20260102", "2026-01-01T12:00:00Z"):
+                    with self.subTest(path=path, key=key, bad=bad):
+                        target[key] = bad
+                        with self.assertRaises(cv.ContractValidationError):
+                            cv.validate_artifact(family, doc)
+
     def test_family_aliases_and_unknown_families(self) -> None:
         for alias, target in cv.FAMILY_ALIASES.items():
             with self.subTest(alias=alias):
