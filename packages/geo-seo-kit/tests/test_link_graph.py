@@ -4,6 +4,21 @@ from parapro_aeo.link_graph import analyze_link_graph
 
 
 class LinkFindings(unittest.TestCase):
+    def test_query_noindex_excluded_from_path_recommendations(self):
+        report = analyze_link_graph([
+            {"url": "/"}, {"url": "/pricing/?id=2#top", "noindex": True}, {"url": "/demo"},
+        ])
+        self.assertEqual([r["target_url"] for r in report["recommendations"]], ["/demo"])
+
+    def test_duplicate_targets_are_sorted_bounded_and_counted(self):
+        urls = [f"/item?id={i:04}" for i in range(3000)]
+        links = [{"href": u, "text": "Item"} for u in reversed(urls)]
+        finding, = analyze_link_graph([{"url": "/", "links": links + links[:1]}])["findings"]
+        self.assertEqual(len(finding["targets"]), 50)
+        self.assertEqual(finding["targets"], urls[:50])
+        self.assertEqual(finding["total_target_count"], 3000)
+        self.assertIs(finding["truncated"], True)
+
     def test_normalization_across_sources_and_canonicals(self):
         pages = [
             {"url": "/", "links": [{"href": "/a/#top", "text": " Price  Guide "},

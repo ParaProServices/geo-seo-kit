@@ -4,7 +4,7 @@ Public HTTPS site diagnostics and portable Agent Skills (`skills/setup-*/SKILL.m
 
 ## Indexing and removal review in 0.6.1
 
-The verifier checks the final URL against Googlebot rules and observed sitemap entries. A crawlable page may intentionally serve `noindex`. Review `robots_noindex_contradiction` against publishing intent. A robots block can prevent Googlebot from seeing a directive. The verifier respects its own crawl restrictions and never assumes a blocked page contains a tag.
+The verifier reports `robots_noindex_contradiction` only when it observes `noindex` and Googlebot is blocked by robots.txt or the URL appears in a sitemap. A crawlable, unlisted page can serve `noindex` without a contradiction. The verifier respects its own crawl restrictions and never assumes a blocked page contains a tag.
 
 | Observed response | Page `removal_state` | Operator action |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ The verifier checks the final URL against Googlebot rules and observed sitemap e
 | HTTP 503 | `temporary_outage` | Send `Retry-After` in seconds or as an HTTP date and restore service promptly. |
 | HTTP 404 or 500 | `review_removal` or `review_outage` | Confirm intent before changing status. Investigate unexpected failures. |
 
-A missing or malformed `Retry-After` on a 503, a 404 or a 500 triggers `removal_state_mismatch`. These observations do not change the site.
+Every crawled 410 or 503 has a URL-specific finding carrying the page's `removal_state`. A 410 emits `page_removal_state` at info severity. A 503 emits the same code at medium severity when `Retry-After` contains ASCII delay seconds or a future GMT HTTP date with a matching weekday. A missing, expired or malformed value produces a high-severity `removal_state_mismatch`. A 404 or 500 retains its medium-severity mismatch and high-severity fetch finding.
 
 ## Install
 

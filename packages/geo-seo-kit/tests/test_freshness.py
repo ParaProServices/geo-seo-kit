@@ -118,7 +118,8 @@ class FactEvidence(unittest.TestCase):
         return freshness.capture(sources, previous, self.root)
 
     def test_excerpt_canonicalization_and_silent_drift(self):
-        facts = [dict(id="rate", excerpt=" Rate  10% "), dict(id="term", evidence_hash="a" * 64)]
+        facts = [dict(id="rate", excerpt=" Rate  10% "),
+                 dict(id="term", evidence_hash=freshness.evidence_hash("Other facts"))]
         base = self.capture(facts)
         stored = base["sources"][0]["facts"]
         self.assertEqual(stored[0], dict(id="rate", evidence_hash=freshness.sha(b"Rate 10%")))
@@ -129,6 +130,42 @@ class FactEvidence(unittest.TestCase):
         self.assertEqual(report["review_ids"], ["rates"])
         self.assertEqual(report["diff"][0]["evidence_hash_drift"], ["rate"])
         self.assertEqual(report["sources"][0]["sha256"], base["sources"][0]["sha256"])
+
+    def test_missing_evidence_cannot_establish_baseline(self):
+        for fact in (dict(excerpt="rate 10%"), dict(evidence_hash=freshness.evidence_hash("Rate 99%"))):
+            with self.subTest(fact=fact):
+                report = self.capture([dict(id="rate", **fact)])
+                self.assertEqual(report["result"], "failed")
+                self.assertEqual(report["diff"][0]["excerpt_missing"], ["rate"])
+
+    def test_unchanged_registry_detects_live_evidence_loss(self):
+        facts = [dict(id="text", excerpt="10%   Other"), dict(id="line", evidence_hash=freshness.evidence_hash("Rate 10%")),
+                 dict(id="stable", excerpt="Other facts")]
+        base = self.capture(facts)
+        self.assertEqual(base["result"], "baseline")
+        self.file.write_text("Rate 99%\nOther facts", encoding="utf-8")
+        report = self.capture(facts, base)
+        self.assertEqual(report["diff"][0]["evidence_hash_drift"], ["line", "text"])
+        self.assertEqual(report["diff"][0]["excerpt_missing"], ["line", "text"])
+        self.assertEqual(report["review_ids"], ["rates"])
+        repeated = self.capture(facts, report)
+        self.assertEqual(repeated["sources"][0]["state"], "unchanged")
+        self.assertEqual(repeated["sources"][0]["excerpt_missing"], ["line", "text"])
+        self.file.write_text("Rate 10%\nOther facts", encoding="utf-8")
+        self.assertEqual(self.capture(facts, repeated)["diff"][0]["evidence_hash_drift"], ["line", "text"])
+
+    def test_invalid_missing_evidence_ledger(self):
+        facts = [dict(id="rate", excerpt="Rate 10%")]
+        base = self.capture(facts)
+        base["sources"][0]["excerpt_missing"] = ["rate"]
+        with self.assertRaisesRegex(ValueError, "missing evidence"):
+            self.capture(facts, base)
+
+    def test_truncated_snapshot_cannot_verify_partial_line(self):
+        with patch.object(freshness, "MAX_SNAPSHOT_LINE_CHARS", 4):
+            report = self.capture([dict(id="rate", evidence_hash=freshness.evidence_hash("Rate"))])
+        self.assertEqual(report["result"], "failed")
+        self.assertIn("Incomplete", report["sources"][0]["error"])
 
     def test_live_fact_marker_and_invalid_ledger(self):
         facts = [dict(id="rate", marker="Rate")]

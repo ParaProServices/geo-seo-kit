@@ -295,8 +295,6 @@ class SixteenIssueBenchmarkTest(unittest.TestCase):
         expected_findings = [
             ("robots_disallowed_paths", (base + "/blog", base + "/blog/post-1")),
             ("robots_disallowed_in_sitemap", (base + "/blog/post-1",)),
-            ("robots_noindex_contradiction", (base + "/meta-noindex",)),
-            ("robots_noindex_contradiction", (base + "/header-noindex",)),
             ("page_noindex", (base + "/meta-noindex",)),
             ("page_x_robots_noindex", (base + "/header-noindex",)),
             ("canonical_mismatch", (base + "/wrong-canonical",)),

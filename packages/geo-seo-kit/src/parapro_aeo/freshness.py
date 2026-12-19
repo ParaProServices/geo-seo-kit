@@ -124,6 +124,17 @@ def _fact_hashes(facts, *, ledger=False, lines=None):
     return hashes
 
 
+def _missing_evidence(facts, lines):
+    """Excerpts may span lines. A bare hash must match a complete normalized line."""
+    text = " ".join(" ".join(lines).split())
+    line_hashes = {evidence_hash(line) for line in lines if line.strip()}
+    return sorted(
+        fact["id"] for fact in facts
+        if ("excerpt" in fact and " ".join(fact["excerpt"].split()) not in text)
+        or ("evidence_hash" in fact and fact["evidence_hash"] not in line_hashes)
+    )
+
+
 def _validate_sources(sources):
     require(isinstance(sources, list) and sources, "Empty or invalid registry")
     ids, urls = set(), set()
@@ -610,9 +621,14 @@ def fetch(source, directory=None, *, store_snapshot=False):
         )
         row["sha256"] = sha(canonical)
         if facts is not None:
-            if any("marker" in fact for fact in facts):
-                require(snap_lines is not None and not snap_truncated, "Incomplete text for fact markers")
+            if facts:
+                require(snap_lines is not None and not snap_truncated, "Incomplete text for fact evidence")
             hashes = _fact_hashes(facts, lines=snap_lines)
+            missing = _missing_evidence(facts, snap_lines) if facts else []
+            if missing:
+                row["excerpt_missing"] = missing
+                for key in missing:
+                    del hashes[key]
             row["facts"] = [{"id": key, "evidence_hash": digest} for key, digest in sorted(hashes.items())]
         if store_snapshot:
             if snap_lines is not None:
@@ -743,8 +759,10 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                 or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
             ):
                 raise ValueError(f"invalid previous source in {label}")
-            if "facts" in row:
-                _fact_hashes(row["facts"], ledger=True)
+            verified = _fact_hashes(row.get("facts", []), ledger=True)
+            if "excerpt_missing" in row:
+                missing_ids = strings(row["excerpt_missing"], "missing evidence")
+                require(verified.keys().isdisjoint(missing_ids), "Conflicting verified and missing evidence")
             old[row["id"]] = row
 
     rows: list[dict] = []
@@ -759,6 +777,9 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
         rows.append(row)
         before = old.pop(row["id"], None)
         drift = []
+        missing = row.get("excerpt_missing", [])
+        if missing and before is None:
+            row["error"] = "Missing fact evidence in initial snapshot"
         row["last_change_detected_at_utc"] = None
         if "error" in row:
             state = "error"
@@ -775,7 +796,10 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
             row["last_change_detected_at_utc"] = before["last_change_detected_at_utc"]
             prior = _fact_hashes(before.get("facts", []), ledger=True)
             current = _fact_hashes(row.get("facts", []), ledger=True)
-            drift = sorted(key for key in prior.keys() & current.keys() if prior[key] != current[key])
+            prior_missing = set(before.get("excerpt_missing", []))
+            changed = {key for key in prior.keys() & current.keys() if prior[key] != current[key]}
+            restored = current.keys() & prior_missing
+            drift = sorted(changed | restored | (set(missing) - prior_missing))
             if drift or row["sha256"] != before["sha256"]:
                 state = "changed"
                 row["last_change_detected_at_utc"] = row["checked_at_utc"]
@@ -794,6 +818,8 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                     change_entry.update(diff_details)
             if drift:
                 change_entry["evidence_hash_drift"] = drift
+            if missing:
+                change_entry["excerpt_missing"] = missing
             changes.append(change_entry)
     changes.extend(
         {"id": key, "state": "removed", "previous": row} for key, row in old.items()
@@ -856,6 +882,8 @@ def render_changelog(report, checksum=None):
             )
             for fact_id in ch.get("evidence_hash_drift", []):
                 lines.append(f"- Changed fact evidence for {md(fact_id)}")
+            for fact_id in ch.get("excerpt_missing", []):
+                lines.append(f"- Missing fact evidence for {md(fact_id)}")
             added = ch.get("prefixes_added") or []
             removed = ch.get("prefixes_removed") or []
             if added or removed:
@@ -936,6 +964,8 @@ def render(report, checksum):
         )
         for fact_id in change.get("evidence_hash_drift", []):
             lines.append(f"  - Changed fact evidence for {md(fact_id)}")
+        for fact_id in change.get("excerpt_missing", []):
+            lines.append(f"  - Missing fact evidence for {md(fact_id)}")
     for row in report["sources"]:
         lines.extend(
             [

@@ -39,6 +39,7 @@ def _norm_url(u: str) -> str:
 
 
 GENERIC_ANCHORS = {"read more", "learn more", "next", "previous", "home", "back", "click here", "more"}
+MAX_ANCHOR_TARGETS = 50
 
 
 TRACKING_PARAMS = {"fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "srsltid"}
@@ -161,7 +162,11 @@ def analyze_link_graph(
     for anchor, urls in sorted(anchors.items()):
         targets = sorted({canonicals.get(t, t) for t in urls})
         if len(targets) > 1:
-            findings.append({"code": "duplicate_anchor_different_targets", "anchor": anchor, "targets": targets})
+            finding = {"code": "duplicate_anchor_different_targets", "anchor": anchor,
+                       "targets": targets[:MAX_ANCHOR_TARGETS]}
+            if len(targets) > MAX_ANCHOR_TARGETS:
+                finding.update(total_target_count=len(targets), truncated=True)
+            findings.append(finding)
     for src, target in sorted(internal_links):
         if target in noindex:
             findings.append({"code": "internal_link_to_noindex", "source_url": src, "target_url": target})
@@ -230,9 +235,11 @@ def analyze_link_graph(
     hub_candidates = [r["url"] for r in node_rows[:5]]
 
     recommendations: list[dict[str, Any]] = []
+    # Recommendations share path-only equity nodes. Edge findings retain the exact variant.
+    noindex_nodes = {_norm_url(url) for url in noindex}
     for r in node_rows:
         u = r["url"]
-        if u == seed or u in noindex:
+        if u == seed or u in noindex_nodes:
             continue
         reasons = []
         if r["is_orphan"]:

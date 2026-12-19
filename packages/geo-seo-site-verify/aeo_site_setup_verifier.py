@@ -10,7 +10,7 @@ from collections import Counter, deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 import hashlib
 from html.parser import HTMLParser
 import http.client
@@ -3686,13 +3686,12 @@ def _indexing_context(page, policy, listed_urls):
 
 
 def _noindex_contradictions(page):
+    """Only a Googlebot block or a sitemap listing conflicts with observed noindex."""
     if page.get("status") != 200 or not _google_noindex(page):
         return []
     reasons = []
     if page.get("googlebot_allowed") is False:
         reasons.append("Googlebot cannot see noindex because robots.txt blocks this path")
-    elif page.get("googlebot_allowed") is True:
-        reasons.append("robots.txt allows Googlebot to fetch a noindex page")
     if page.get("sitemap_listed"):
         reasons.append("the sitemap lists this noindex URL")
     if not reasons:
@@ -3706,13 +3705,14 @@ def _noindex_contradictions(page):
 
 def _valid_retry_after(value):
     value = value.strip()
-    if re.fullmatch(r"[0-9]+", value):
+    if re.fullmatch(r"\d+", value, re.ASCII):
         return True
-    if not re.fullmatch(r"[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT", value):
+    if not re.fullmatch(r"[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT", value, re.ASCII):
         return False
     try:
         retry = parsedate_to_datetime(value)
-        return retry.tzinfo is not None and retry.utcoffset() == timedelta(0)
+        # Round-trip in English to check the weekday independently of the system locale.
+        return format_datetime(retry, usegmt=True) == value and retry > datetime.now(timezone.utc)
     except (TypeError, ValueError, OverflowError):
         return False
 
@@ -3723,14 +3723,19 @@ def _removal_findings(page):
     if status == 200 and _google_noindex(page):
         page["removal_state"] = "soft_retirement"
         return []
+    code, severity = "removal_state_mismatch", "medium"
     if status == 410:
         page["removal_state"] = "permanent_removal"
-        return []
-    if status == 503:
+        code, severity = "page_removal_state", "info"
+        fix = "Confirm permanent removal and update internal links and sitemaps."
+    elif status == 503:
         page["removal_state"] = "temporary_outage"
         if _valid_retry_after(page.get("retry_after") or ""):
-            return []
-        fix = "Send Retry-After as delay seconds or an HTTP date with HTTP 503. Restore service when ready."
+            code = "page_removal_state"
+            fix = "Monitor the temporary outage and restore service promptly."
+        else:
+            severity = "high"
+            fix = "Send Retry-After as delay seconds or a future HTTP date with HTTP 503. Restore service when ready."
     elif status == 404:
         page["removal_state"] = "review_removal"
         fix = ("Confirm the missing URL. Use 410 Gone for permanent removal or a crawlable "
@@ -3740,7 +3745,7 @@ def _removal_findings(page):
         fix = "Investigate the server error. Use 503 + Retry-After for a temporary outage."
     else:
         return []
-    return [{"code": "removal_state_mismatch", "severity": "medium", "url": page.get("url"),
+    return [{"code": code, "severity": severity, "url": page.get("url"), "removal_state": page["removal_state"],
              "message": f"Review HTTP {status} against the intended page state.", "fix": fix}]
 
 

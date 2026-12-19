@@ -852,27 +852,36 @@ def transition_metadata(kind, pre_window_end, post_window_start):
 
 
 def query_warnings(observations):
-    """Compare same-window, same-scope page totals against complete visible query rows."""
+    """Compare (URL, query, clicks, page total[, raw URL]) rows in one window and scope."""
     totals = {}
     visible = {}
     partial = set()
-    for url, query, clicks, total in observations:
+    for url, query, clicks, total, *variant in observations:
         if not url:
             continue
         if total is not None:
             total = _nonneg_int(total, "page_clicks")
-            require(totals.setdefault(url, total) == total, "Conflicting page_clicks for one URL")
+            raw_url = variant[0] if variant else url
+            totals.setdefault(url, set()).add((raw_url, total))
         if not isinstance(query, str) or not query.strip() or clicks is None or clicks < 0:
             partial.add(url)
         else:
             visible[url] = visible.get(url, 0) + clicks
-    # At least one fifth of the page total is absent. Anonymization is only one possible cause.
-    return [
-        {"code": "gsc_anonymized_query_gap", "url": url, "page_clicks": total,
-         "visible_query_clicks": visible[url]}
-        for url, total in sorted(totals.items())
-        if url not in partial and total > 0 and visible[url] * 5 <= total * 4
-    ]
+    warnings = []
+    for url, variants in sorted(totals.items()):
+        values = {total for _, total in variants}
+        if len(values) > 1:
+            warnings.append({
+                "code": "conflicting_page_clicks_variants", "url": url,
+                "variants": [{"url": raw, "page_clicks": n} for raw, n in sorted(variants)],
+            })
+            continue
+        total, = values
+        # Anonymization is only one possible cause of a shortfall of at least one fifth.
+        if url not in partial and total > 0 and visible[url] * 5 <= total * 4:
+            warnings.append({"code": "gsc_anonymized_query_gap", "url": url, "page_clicks": total,
+                             "visible_query_clicks": visible[url]})
+    return warnings
 
 
 def _aggregate_page_rows(
@@ -902,11 +911,19 @@ def _aggregate_page_rows(
             brand_re=brand_re,
             label=f"{row_label_prefix}[{idx}]",
         )
+        if query_observations is not None:
+            # Page totals include brand traffic. Never substitute a filtered aggregate for raw clicks.
+            observed = row.get("clicks")
+            if observed is not None:
+                observed = _nonneg_int(observed, f"{row_label_prefix}[{idx}].clicks")
+            if row.get("clicks_complete", True) is not True or row.get("impressions", 0) is None:
+                observed = None
+            if include_rec and observed is not None and (impr is None or nb_clicks is None or observed < nb_clicks):
+                observed = None
+            raw_url = (row.get("url") or row.get("page")).strip()
+            query_observations.append((url, row.get("query"), observed, row.get("page_clicks"), raw_url))
         if not include_rec:
             continue
-        if query_observations is not None:
-            observed = nb_clicks if row.get("clicks_complete", True) and impr is not None else None
-            query_observations.append((url, row.get("query"), observed, row.get("page_clicks")))
         if url not in state:
             state[url] = {
                 "url": url,
@@ -1196,7 +1213,8 @@ def archive_gsc_page_window(
         brand_re=re.compile(pattern, re.IGNORECASE) if pattern else None,
         query_observations=observations,
     )
-    warnings = query_warnings(observations or ())
+    archived_urls = {record["url"] for record in records}
+    warnings = query_warnings(obs for obs in (observations or ()) if obs[0] in archived_urls)
 
     def merge(doc):
         if doc is None:

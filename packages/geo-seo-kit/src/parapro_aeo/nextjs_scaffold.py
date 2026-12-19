@@ -300,7 +300,7 @@ export const SITE_NAME = {_js_str(site_name.strip())};
 """ + r"""
 type SearchParams = Record<string, string | string[] | undefined>;
 const TRACKING = new Set(["fbclid", "gclid", "msclkid", "mc_cid", "mc_eid", "ref", "srsltid"]);
-const FACETS = new Set(["filter", "filters", "sort", "sortby", "sort_by", "order", "orderby", "search", "q", "query"]);
+const FACETS = new Set(["filter", "filters", "sort", "sortby", "sort_by", "sortorder", "order", "orderby", "search", "q", "query"]);
 
 function isFacet(key: string): boolean {
   const name = key.toLowerCase();
@@ -329,9 +329,13 @@ export function buildPageMetadata(input: {
   description: string;
   path: string;
   searchParams?: SearchParams;
+  canonicalParams?: string[];
 }): Metadata {
   const url = new URL(SITE_URL + "/" + input.path.replace(/^\/+/, ""));
-  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const pathname = url.pathname;
+  let end = pathname.length;
+  while (end > 1 && pathname[end - 1] === "/") end--;
+  if (end < pathname.length) url.pathname = pathname.slice(0, end);
   url.hash = "";
   for (const [key, value] of Object.entries(input.searchParams ?? {})) {
     if (value === undefined) continue;
@@ -339,14 +343,19 @@ export function buildPageMetadata(input: {
     for (const item of Array.isArray(value) ? value : [value]) url.searchParams.append(key, item);
   }
   const clean = stripTrackingParams(url.searchParams);
+  const policy = queryRobots(clean);
+  const allowed = new Set(input.canonicalParams ?? []);
   url.search = "";
-  clean.forEach((value, key) => { if (!isFacet(key)) url.searchParams.append(key, value); });
+  clean.forEach((value, key) => {
+    if (allowed.has(key) && !isFacet(key)) url.searchParams.append(key, value);
+  });
   const canonical = url.href;
   return {
-    ...queryRobots(clean),
+    // A noindex facet gets a robots directive without a competing canonical link.
+    ...policy,
+    ...(policy.robots ? {} : { alternates: { canonical } }),
     title: input.title,
     description: input.description,
-    alternates: { canonical },
     openGraph: {
       title: input.title,
       description: input.description,

@@ -8,12 +8,12 @@ URL = "https://example.org/guide"
 META = b'<meta name="robots" content="noindex">'
 
 
-def crawl(robots, body=b"", status=200, **headers):
+def crawl(robots, body=b"", status=200, *, listed=True, **headers):
     def get(url, **kwargs):
         if url.endswith("/robots.txt"):
             return verifier.Response(url, 200, robots.encode(), "text/plain")
         if url.endswith("/sitemap.xml"):
-            xml = f"<urlset><url><loc>{URL}</loc></url></urlset>"
+            xml = f"<urlset><url><loc>{URL}</loc></url></urlset>" if listed else "<urlset/>"
             return verifier.Response(url, 200, xml.encode(), "application/xml")
         return verifier.Response(url, status, body, "text/html", **headers)
 
@@ -24,8 +24,8 @@ def crawl(robots, body=b"", status=200, **headers):
 class Indexing(unittest.TestCase):
     def test_policy_and_sitemap(self):
         for rules, body, header, reason in (
-            ("User-agent: *\nAllow: /", META, "", "allow"),
-            ("User-agent: *\nDisallow: /other", b"", "noindex", "allow"),
+            ("User-agent: *\nAllow: /", META, "", "sitemap"),
+            ("User-agent: *\nDisallow: /other", b"", "noindex", "sitemap"),
             ("User-agent: Googlebot\nDisallow: /guide", META, "", "cannot see"),
         ):
             with self.subTest(rules=rules):
@@ -33,6 +33,35 @@ class Indexing(unittest.TestCase):
                 finding, = [f for f in result["findings"] if f["code"] == "robots_noindex_contradiction"]
                 self.assertIn(reason, finding["message"].lower())
                 self.assertIn("sitemap", finding["message"].lower())
+                self.assertNotIn("allows", finding["message"].lower())
+
+    def test_unlisted_noindex_requires_googlebot_block(self):
+        for rule, expected in (("Allow: /", 0), ("Disallow: /guide", 1)):
+            report = crawl("User-agent: Googlebot\n" + rule, META, listed=False)
+            codes = [f["code"] for f in report["findings"]]
+            self.assertIn("page_noindex", codes)
+            self.assertEqual(codes.count("robots_noindex_contradiction"), expected)
+
+    def test_retry_after_requires_ascii_calendar_and_matching_weekday(self):
+        for value in ("١٢٠", "Wed, ٢١ Oct 2037 07:28:00 GMT", "Thu, 21 Oct 2037 07:28:00 GMT",
+                      "Wed, 31 Feb 2037 07:28:00 GMT", "Wed, 21 Oct 2015 07:28:00 GMT"):
+            with self.subTest(value=value):
+                self.assertFalse(verifier._valid_retry_after(value))
+
+    def test_seed_removal_findings_without_sitemap(self):
+        for status, retry, state, severity in (
+            (410, "", "permanent_removal", "info"),
+            (503, "120", "temporary_outage", "medium"),
+            (503, "", "temporary_outage", "high"),
+            (503, "invalid", "temporary_outage", "high"),
+        ):
+            with self.subTest(status=status, retry=retry):
+                report = crawl("User-agent: *\nAllow: /", status=status, retry_after=retry, listed=False)
+                finding, = [f for f in report["findings"] if f.get("url") == URL and "removal_state" in f]
+                self.assertEqual(finding["removal_state"], state)
+                self.assertEqual(finding["severity"], severity)
+                self.assertEqual(finding["code"], "removal_state_mismatch" if severity == "high"
+                                 else "page_removal_state")
 
     def test_bot_specific_opt_out_does_not_imply_google_retirement(self):
         report = crawl("User-agent: *\nAllow: /", x_robots_tag="GPTBot: noindex")

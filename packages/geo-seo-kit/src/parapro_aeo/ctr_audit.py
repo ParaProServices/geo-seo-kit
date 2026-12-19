@@ -864,7 +864,7 @@ def run_ctr_audit(
     if any("page_clicks" in row for row in normalized_input_rows):
         warnings = query_warnings(
             (r["canonical_url"], r["query"], r["clicks"] if r.get("clicks_complete", True) else None,
-             r.get("page_clicks"))
+             r.get("page_clicks"), r["url"])
             for r in normalized_input_rows if r["scope"] in (None, "web")
         )
         if warnings:

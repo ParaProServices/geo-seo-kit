@@ -1144,6 +1144,12 @@ def inspect_html(page: Report, html: str, headers: list[str], profile=None) -> N
     claims(page, html, claim_blocks, statements, profile or {})
 
 
+def _sitemap_key(url: str) -> str:
+    """Ignore trailing path slashes for sitemap membership only. Preserve the query."""
+    parts = urlsplit(normalized(url))
+    return parts._replace(path=parts.path.rstrip("/") or "/").geturl()
+
+
 def audit(
     urls: list[str],
     html: str | None = None,
@@ -1223,7 +1229,12 @@ def audit(
                 f"Cannot parse input ({type(exc).__name__}: {exc}).",
                 "error",
             )
-    listed = {normalized(u) for u in sitemap_urls or []}
+    listed = set()
+    for index, entry in enumerate(sitemap_urls or [], start=1):
+        try:
+            listed.add(_sitemap_key(entry))
+        except ValueError:
+            issue(pages[0], "invalid_sitemap_url", f"Ignored malformed --sitemap-url entry {index}.")
     for page in pages:
         if not any(f["code"] == "V02.noindex" for f in page["findings"]):
             continue
@@ -1231,10 +1242,12 @@ def audit(
         reasons = []
         if decision == "disallow":
             reasons.append("Googlebot cannot see noindex because robots.txt blocks fetching this URL")
-        elif decision == "allow":
-            reasons.append("robots.txt allows Googlebot to fetch a noindex page")
-        if listed and page["final_url"] and normalized(page["final_url"]) in listed:
-            reasons.append("the sitemap lists this noindex URL")
+        if listed and page["final_url"]:
+            try:
+                if _sitemap_key(page["final_url"]) in listed:
+                    reasons.append("the sitemap lists this noindex URL")
+            except ValueError:
+                issue(page, "input.parse", "Cannot compare malformed page URL against the sitemap.", "error")
         if reasons:
             issue(page, "robots_noindex_contradiction", ". ".join(reasons) +
                   ". Verify intent. Keep intentionally retired pages crawlable and out of sitemaps.")

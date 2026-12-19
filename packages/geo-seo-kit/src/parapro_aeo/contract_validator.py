@@ -2224,14 +2224,28 @@ def validate_search_diagnostics(obj: dict, path: str) -> None:
         records = {row["url"]: row["non_brand_clicks"] for row in obj.get("records", [])} if "records" in obj else None
         for idx, item in enumerate(_req_list_of_dicts(obj["query_warnings"], f"{path}.query_warnings")):
             wp = f"{path}.query_warnings[{idx}]"
+            url = _req_str(item.get("url"), f"{wp}.url", non_empty=True)
+            if url in seen or (records is not None and url not in records):
+                _fail(wp, "duplicate or unknown query warning URL")
+            seen.add(url)
+            if item.get("code") == "conflicting_page_clicks_variants":
+                _reject_unexpected_keys(item, frozenset({"code", "url", "variants"}), wp)
+                pairs = []
+                for i, variant in enumerate(_req_list_of_dicts(item.get("variants"), f"{wp}.variants")):
+                    vp = f"{wp}.variants[{i}]"
+                    _reject_unexpected_keys(variant, frozenset({"url", "page_clicks"}), vp)
+                    raw = _req_str(variant.get("url"), f"{vp}.url", non_empty=True)
+                    count = _req_int(variant.get("page_clicks"), f"{vp}.page_clicks", min_val=0)
+                    pairs.append((raw, count))
+                if pairs != sorted(set(pairs)) or len({n for _, n in pairs}) < 2:
+                    _fail(wp, "expected unique sorted variants with conflicting page totals")
+                continue
             _reject_unexpected_keys(item, frozenset({"code", "url", "page_clicks", "visible_query_clicks"}), wp)
             _req_literal(item.get("code"), "gsc_anonymized_query_gap", f"{wp}.code")
-            url = _req_str(item.get("url"), f"{wp}.url", non_empty=True)
             total = _req_int(item.get("page_clicks"), f"{wp}.page_clicks", min_val=1)
             visible = _req_int(item.get("visible_query_clicks"), f"{wp}.visible_query_clicks", min_val=0)
-            if url in seen or visible * 5 > total * 4 or (records is not None and records.get(url) != visible):
-                _fail(wp, "duplicate or inconsistent query gap")
-            seen.add(url)
+            if visible * 5 > total * 4 or (records is not None and (records[url] is None or records[url] > visible)):
+                _fail(wp, "inconsistent query gap")
 
 
 def _validate_ctr_audit(payload: Any) -> None:
