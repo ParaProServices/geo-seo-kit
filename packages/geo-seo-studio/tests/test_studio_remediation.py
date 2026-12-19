@@ -223,6 +223,29 @@ def test_foreign_content_desync_fails_closed(client, html):
     refused((res_code, res_body, {}))
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<meta name=\"robots\" content=\"noindex\"><p a=b\x1cx='><meta name=robots content=noindex><i t='>",
+        "<meta name=\"robots\" content=\"noindex\"><p a=b\x0bx='><meta name=robots content=noindex><i t='>",
+        "<meta name=\"robots\" content=\"noindex\"><p a=b\xa0x='><meta name=robots content=noindex><i t='>",
+        "<meta name=\"robots\" content=\"noindex\"><body a=b\u3000x='><meta name=robots content=noindex><i t='>",
+    ],
+)
+def test_host_tag_non_html_whitespace_never_leaves_noindex(client, html):
+    code, events, _ = client.run(html=html)
+    assert code == 200
+    pid = (events[-1].get("result") or {}).get("proposal_id")
+    assert pid
+    expected = client.server.proposals[pid]["expected_remediated_bytes"].decode()
+    res_code, res_body, _ = client.resume(pid)
+    if res_code == 200:
+        assert "noindex" not in expected.lower()
+        assert not rem._has_conservative_foreign_robots(expected)
+    else:
+        refused((res_code, res_body, {}))
+
+
 def test_conservative_meta_scan_linear_time():
     import time
 

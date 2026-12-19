@@ -389,7 +389,8 @@ def _has_conservative_foreign_robots(text):
     lower = text.lower()
     if "&#" not in lower and "robots" not in lower:
         return False
-    has_foreign = bool(_FOREIGN_OR_CDATA.search(text))
+    if not (_FOREIGN_OR_CDATA.search(text) or _NON_HTML_SPACE.search(text)):
+        return False
     last_gt = text.rfind(">")
     if last_gt == -1:
         return False
@@ -412,11 +413,10 @@ def _has_conservative_foreign_robots(text):
             if not has_quotes:
                 break
             continue
-        if has_foreign or _NON_HTML_SPACE.search(text, start, end):
-            names = [html_mod.unescape(v).strip().lower() for k, v in attrs if k == "name"]
-            contents = [html_mod.unescape(v) for k, v in attrs if k == "content"]
-            if "robots" in names and any(_restrictions(c) for c in contents):
-                return True
+        names = [html_mod.unescape(v).strip().lower() for k, v in attrs if k == "name"]
+        contents = [html_mod.unescape(v) for k, v in attrs if k == "content"]
+        if "robots" in names and any(_restrictions(c) for c in contents):
+            return True
         if not has_quotes:
             plain_skip_until = end
     return False
