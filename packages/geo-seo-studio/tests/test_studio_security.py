@@ -74,7 +74,12 @@ def test_request_deadline(client, monkeypatch, phase):
             try:
                 reply = sock.recv(1024)
             except TimeoutError:
-                sock.sendall(b"x")
+                try:
+                    sock.sendall(b"x")
+                except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                    break
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                break
             else:
                 assert not reply or b" 408 " in reply
                 break

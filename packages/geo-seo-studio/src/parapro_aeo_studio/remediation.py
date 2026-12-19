@@ -18,6 +18,57 @@ _ATTR = re.compile(
     r"(?=[ \t\r\n\f]|/?>)"
 )
 _TAG_END = re.compile(r"[ \t\r\n\f]*/?>")
+_COMMENT_CLOSE = re.compile(r"--!?>")
+_UNQUOTED_FORBIDDEN = re.compile(r"""[\s"'=<>`\x00]""")
+_SUSPICIOUS_PREFIX = re.compile(r"""<[A-Za-z][^>]*["']|<[^\s>]*["']""")
+_FOREIGN_BREAKOUT = frozenset(
+    {
+        "b",
+        "big",
+        "blockquote",
+        "body",
+        "br",
+        "center",
+        "code",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "embed",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "hr",
+        "i",
+        "img",
+        "li",
+        "listing",
+        "menu",
+        "meta",
+        "nobr",
+        "ol",
+        "p",
+        "pre",
+        "ruby",
+        "s",
+        "small",
+        "span",
+        "strong",
+        "strike",
+        "sub",
+        "sup",
+        "table",
+        "tt",
+        "u",
+        "ul",
+        "var",
+    }
+)
 _SCRIPT_TOKEN = re.compile(r"<!---*>|<!--|-->|</?script(?=[ \t\r\n\f/>])", re.I | re.ASCII)
 # A parameter and its first argument form a single token. In particular,
 # 'none' in max-image-preview: none cannot be a bare directive.
@@ -86,14 +137,20 @@ def _content_attribute(raw, attrs):
 def _content_edit(raw, content):
     value = content[2]
     quoted = value[0] in "\"'"
-    quote = value[0] if quoted else '"'
     text = value[1:-1] if quoted else value
     if not quoted and text.endswith("/") and raw[content.end() :] == ">":
         text = text[:-1]
     cleaned = _clean(text, not quoted)
     if cleaned is None:
         return None
-    return content.start(2), content.start(2) + len(text) + (2 if quoted else 0), quote + cleaned + quote
+    if not quoted:
+        # Never add quotes to an unquoted attribute value; adding quotes can
+        # close an earlier unterminated quoted attribute in HTML5 browsers.
+        if _UNQUOTED_FORBIDDEN.search(cleaned):
+            return None
+        return content.start(2), content.start(2) + len(text), cleaned
+    quote = value[0]
+    return content.start(2), content.start(2) + len(text) + 2, quote + cleaned + quote
 
 
 def _script_end(html, start):
@@ -125,18 +182,36 @@ class _MetaTagSpanLocator(HTMLParser):
         self.edits = []
         self.restricted = False
         self.containers = []
+        self.foreign = []
+        self.suspicious_prefix = False
         self.feed(html)
         self.close()
+
+    def set_cdata_mode(self, elem):
+        # Inside SVG/MathML foreign content, HTML5 does not switch to RCDATA/RAWTEXT
+        # for <title>/<style>/<textarea>, so nested <meta> remains live in browsers.
+        if self.foreign:
+            return
+        super().set_cdata_mode(elem)
+
+    def handle_data(self, data):
+        if not self.containers and not self.cdata_elem and _SUSPICIOUS_PREFIX.search(data):
+            self.suspicious_prefix = True
 
     def parse_comment(self, i, report=True):
         for abrupt in ("<!-->", "<!--->"):
             if self.rawdata.startswith(abrupt, i):
                 return i + len(abrupt)
-        return super().parse_comment(i, report)
+        match = _COMMENT_CLOSE.search(self.rawdata, i + 4)
+        if not match:
+            return -1
+        if report:
+            self.handle_comment(self.rawdata[i + 4 : match.start()])
+        return match.end()
 
     def parse_starttag(self, i):
         end = super().parse_starttag(i)
-        if end >= 0:
+        if end >= 0 and not self.foreign:
             if self.lasttag == "plaintext":
                 return len(self.rawdata)
             if self.lasttag == "script":
@@ -146,20 +221,30 @@ class _MetaTagSpanLocator(HTMLParser):
     def handle_endtag(self, tag):
         if self.containers and tag == self.containers[-1]:
             self.containers.pop()
+        if self.foreign and tag == self.foreign[-1]:
+            self.foreign.pop()
 
     def handle_startendtag(self, tag, attrs):
         # In HTML a trailing slash does not close a non-void element.
         if tag == "template":
             self.handle_starttag(tag, attrs)
-        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers:
+        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers and not self.foreign:
             self.set_cdata_mode(tag)
         else:
             super().handle_startendtag(tag, attrs)
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("template", "svg", "math"):
+        if tag == "template":
             self.containers.append(tag)
-        if tag != "meta" or self.containers:
+            return
+        if self.containers:
+            return
+        if tag in ("svg", "math"):
+            self.foreign.append(tag)
+            return
+        if self.foreign and tag in _FOREIGN_BREAKOUT:
+            self.foreign.clear()
+        if tag != "meta":
             return
         names = [(v or "").strip().lower() for k, v in attrs if k == "name"]
         contents = [v or "" for k, v in attrs if k == "content"]
@@ -169,10 +254,13 @@ class _MetaTagSpanLocator(HTMLParser):
             self.restricted = True
         raw = self.get_starttag_text()
         content = _content_attribute(raw, attrs)
-        if len(names) != 1 or len(contents) != 1 or content is None:
+        if self.suspicious_prefix or len(names) != 1 or len(contents) != 1 or content is None:
             self.restricted = True
             return
         edit = _content_edit(raw, content)
+        if edit is None and any(_restrictions(text) for text in contents):
+            self.restricted = True
+            return
         if edit:
             line, col = self.getpos()
             offset = self.starts[line - 1] + col

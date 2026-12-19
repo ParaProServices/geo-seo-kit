@@ -49,6 +49,34 @@ def test_malformed_robots_no_download(browser, client):
         page.close()
 
 
+def test_browser_unterminated_prefix_and_svg_meta(browser, client):
+    # B1-bis: unterminated prefix + unquoted meta never activates inert script in Chromium.
+    b1_bis = '<a b="foo><meta name=robots content=noindex><script>window.__marker=1</script>'
+    code, events, _ = client.run(html=b1_bis)
+    assert code == 200
+    if events[-1].get("outcome") == "interrupt":
+        pid = events[-1]["interrupt"]["payload"]["proposal_id"]
+        res_code, res_data, _ = client.resume(pid)
+        assert res_code == 422 and res_data["patch"] is None
+    # Verify patched SVG/MathML documents leave zero live noindex meta in Chromium.
+    svg_html = '<meta name="robots" content="noindex"><svg><g><meta name="robots" content="noindex"></g></svg>'
+    pid = client.proposal(html=svg_html)
+    res_code, res_events, _ = client.resume(pid)
+    assert res_code == 200 and res_events[-1]["result"]["status"] == "APPROVED_PATCH_READY"
+    remediated = svg_html.replace("noindex", "index, follow")
+    page = browser.new_page()
+    try:
+        page.set_content(remediated)
+        contents = page.eval_on_selector_all(
+            'meta[name="robots"]', "els => els.map(e => (e.getAttribute('content') || '').toLowerCase())"
+        )
+        assert contents and all("noindex" not in c for c in contents), contents
+        page.set_content(b1_bis)
+        assert page.evaluate("window.__marker === undefined")
+    finally:
+        page.close()
+
+
 def test_download(browser, client, tmp_path):
     from playwright.sync_api import expect
 

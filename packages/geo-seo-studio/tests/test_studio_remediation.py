@@ -48,7 +48,7 @@ def test_robots_only():
     )
     tag = "<META data-x='content=noindex >' name=robots content=noindex>"
     after, patch = rem._build_unified_patch(other + tag)
-    assert after == other + tag.replace("content=noindex>", 'content="index">')
+    assert after == other + tag.replace("content=noindex>", "content=index>")
     assert after.count("<script>") == other.count("<script>")
     assert "example.com" not in patch
     assert rem._build_unified_patch(other) == (other, "")
@@ -111,7 +111,7 @@ def test_malformed_attribute_walk(suffix):
     assert rem._build_unified_patch(html) == (html, "")
 
 
-@pytest.mark.parametrize("comment", ["<!-->", "<!--->"])
+@pytest.mark.parametrize("comment", ["<!-->", "<!--->", "<!-- x --!>"])
 def test_abrupt_comment(client, comment):
     tag = '<meta name="robots" content="noindex">'
     assert rem._build_unified_patch(comment + tag)[0] == comment + tag.replace("noindex", "index, follow")
@@ -136,8 +136,6 @@ def test_abrupt_comment(client, comment):
         "<noframes>{}</noframes>",
         "<noframes/>{}</noframes>",
         "<plaintext></plaintext>{}",
-        "<svg><title>{0}</title><g>{0}</g></svg>",
-        "<math><mtext>{}</mtext></math>",
         """<script>const s = '<!--<script></script>{}';</script>""",
     ],
 )
@@ -149,6 +147,54 @@ def test_inert_meta(container):
     if not container.startswith("<plaintext>"):
         after, _ = rem._build_unified_patch(inert + tag)
         assert after == inert + tag.replace("noindex", "index, follow")
+
+
+@pytest.mark.parametrize(
+    "html_template",
+    [
+        '<meta name="robots" content="noindex"><svg><g>{0}</g></svg>',
+        "<svg><title>{0}</title></svg>",
+        "<svg><style>{0}</style></svg>",
+        "<svg><textarea>{0}</textarea></svg>",
+        "<svg><script>{0}</script></svg>",
+        "<svg><p>{0}",
+        "<math><mtext>{0}</mtext></math>",
+    ],
+)
+def test_foreign_content_meta_not_ignored(client, html_template):
+    tag = '<meta name="robots" content="noindex">'
+    html = html_template.format(tag)
+    assert rem._MetaTagSpanLocator(html).restricted
+    after, patch = rem._build_unified_patch(html)
+    assert patch and not rem._MetaTagSpanLocator(after).restricted
+    assert after == html.replace("noindex", "index, follow")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        '<a b="foo>',
+        '<p><a href="x>',
+        '<a b\x00="x>',
+        '<a\x0cb="x>',
+        '<a <b="x>',
+    ],
+)
+def test_unterminated_prefix_never_adds_quotes_or_approves(client, prefix):
+    html = f"{prefix}<meta name=robots content=noindex><script>window.__marker=1</script>"
+    updated, patch = rem._build_unified_patch(html)
+    # Never introduces quotes into unquoted content values.
+    assert 'content="index"' not in updated
+    assert "content='index'" not in updated
+    # On Python 3.11 where html.parser treats the prefix as text, suspicious_prefix refuses editing (422);
+    # on Python 3.12+ where html.parser consumes the unclosed tag, COMPLETED with no patch.
+    code, events, _ = client.run(html=html)
+    assert code == 200
+    last = events[-1]
+    if last.get("outcome") == "interrupt":
+        refused(client.resume(last["interrupt"]["payload"]["proposal_id"]))
+    else:
+        assert not patch
 
 
 def test_script_escape_closes_before_live_meta():
