@@ -59,7 +59,7 @@ def smoke(framed):
         assert reply["id"] == rid and "result" in reply, reply
         result = reply["result"]
         if rid == 1:
-            assert result["serverInfo"]["version"] == "0.7.0"
+            assert result["serverInfo"]["version"] == "1.0.0"
         elif rid == 2:
             tools = result["tools"]
             assert len(tools) == len({t["name"] for t in tools}) == 29
@@ -78,7 +78,7 @@ def check_mcp():
 
     assert not util.find_spec("parapro_aeo_studio")
     assert sys.prefix != sys.base_prefix and sys.flags.isolated
-    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "0.7.0"
+    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "1.0.0"
     assert Path(ctr_audit.__file__).is_relative_to(sys.prefix)
     for filename, loader in (("ctr_curve_default.json", ctr_audit.load_ctr_curve),
                              ("serp_font_widths.json", ctr_audit.load_font_widths)):
@@ -91,10 +91,10 @@ def check_mcp():
 
 def check_studio():
     assert sys.prefix != sys.base_prefix and sys.flags.isolated
-    assert metadata.version("geo-seo-studio") == "0.7.0"
+    assert metadata.version("geo-seo-studio") == "1.0.0"
     assert not util.find_spec("ag_ui") and not shutil.which("node")
     executable = Path(sys.executable).with_name("geo-seo-studio" + (".exe" if os.name == "nt" else ""))
-    for option, expected in (("--version", "geo-seo-studio 0.7.0"), ("--self-test", "OK 27 offline tools")):
+    for option, expected in (("--version", "geo-seo-studio 1.0.0"), ("--self-test", "OK 27 offline tools")):
         assert subprocess.check_output([executable, option], text=True, timeout=40).strip() == expected
     proc = subprocess.Popen([executable, "serve", "--port", "0"], stdout=subprocess.PIPE, text=True)
     with ThreadPoolExecutor(max_workers=1) as reader:
@@ -121,7 +121,7 @@ def check_studio():
                 assert get(path) == asset.read_bytes() and asset.read_bytes()
             get("/health", 401)
             health = json.loads(get("/health", Authorization="Bearer " + token))
-            assert health["ok"] and health["mcp_server"]["version"] == "0.7.0"
+            assert health["ok"] and health["mcp_server"]["version"] == "1.0.0"
             assert health["tools_count"] == 29 and health["offline_tools_count"] == 27
             print("OK installed Studio CLI, assets, session token, MCP and health")
         finally:
@@ -144,12 +144,12 @@ def smoke_wheelhouse(wheelhouse):
                "install", "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links", wheelhouse]
         env = dict(os.environ, PATH=str(scripts), TMPDIR=tmp, TEMP=tmp, TMP=tmp)
         env.pop("PYTHONPATH", None)
-        for package, phase in (("geo-seo-kit-mcp==0.7.0", "mcp"), ("geo-seo-studio==0.7.0", "studio")):
+        for package, phase in (("geo-seo-kit-mcp==1.0.0", "mcp"), ("geo-seo-studio==1.0.0", "studio")):
             subprocess.run([*pip, package], cwd=root, check=True, timeout=90)
             subprocess.run([python, "-I", script, "--phase", phase], cwd=root, check=True, env=env, timeout=150)
-        others = ["geo-seo-cron==0.7.0"]
+        others = ["geo-seo-cron==1.0.0"]
         if sys.version_info >= (3, 12):
-            others.extend(["geo-seo-setup==0.7.0", "geo-seo-site-verify==0.7.0"])
+            others.extend(["geo-seo-setup==1.0.0", "geo-seo-site-verify==1.0.0"])
         subprocess.run([*pip, *others], cwd=root, check=True, timeout=90)
         subprocess.run([python, "-I", "-m", "pip", "check"], cwd=root, check=True, timeout=60)
 

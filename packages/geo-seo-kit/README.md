@@ -71,7 +71,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-Version 0.7.0 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
+Version 1.0.0 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
 
 | Command | What to supply | What it checks |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-se
 
 For online checks, replace synthetic URLs with public sources you have reviewed. Omit `--offline-dir` to fetch registry entries. Local fixtures use the ID plus `.html`, `.pdf` or `.zip`. Keep online and offline ledgers separate (`--ledger`).
 
-## Optional checks in 0.7.0
+## Optional checks in 1.0.0
 
 - Give `lint` a repeatable `--sitemap-url` for each known page URL. For an offline audit, supply `--url`, `--html-file` and optionally `--robots-file`. Membership checks ignore trailing path slashes and preserve queries. Malformed entries produce warnings on the first page. Valid entries still apply.
 - In `link-graph`, use strings or objects such as `{"href":"/guide","text":"Setup guide"}` in `links` or `outbound_links`. A page can supply `canonical`, `noindex`, `noindex_meta` or `noindex_header`. The last three are booleans. Inspect `findings` for `duplicate_anchor_different_targets` and `internal_link_to_noindex`. Anchor comparisons ignore case, repeated whitespace and common navigation labels.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-kit"
-version = "0.7.0"
+version = "1.0.0"
 description = "Audit static pages, brand claims, answer citations and source freshness"
 readme = "README.md"
 requires-python = ">=3.11"
