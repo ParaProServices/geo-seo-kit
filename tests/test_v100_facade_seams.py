@@ -61,3 +61,21 @@ def test_network_connection_is_late_bound():
         connect.assert_called_once_with(
             "example.com", ipaddress.ip_address("93.184.216.34")
         )
+
+
+def test_unregistered_verifiers_bind_real_dispatch_independently():
+    first, second = _load("_gsk_site_verify"), _load("_gsk_site_verify")
+    for module in (first, second):
+        assert module.main.__self__ is module
+        assert module.Site.facade is module
+        assert module.get_once.__self__ is module
+        assert module.verify_setup.__self__ is module
+    with (
+        patch.object(first, "skills_dir", return_value="first") as one,
+        patch.object(second, "skills_dir", return_value="second") as two,
+    ):
+        assert first.main(["skills-dir"]) == 0
+        one.assert_called_once_with()
+        two.assert_not_called()
+        assert second.main(["skills-dir"]) == 0
+        two.assert_called_once_with()

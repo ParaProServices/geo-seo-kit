@@ -23,7 +23,7 @@ aeo-site-verify = "aeo_site_setup_verifier:main"
 
 [tool.setuptools]
 py-modules = ["aeo_site_setup_verifier"]
-packages = ["parapro_aeo_setup_skills"]
+packages = ["parapro_aeo_site_verify", "parapro_aeo_setup_skills"]
 
 [tool.setuptools.package-dir]
 parapro_aeo_setup_skills = "skills"
