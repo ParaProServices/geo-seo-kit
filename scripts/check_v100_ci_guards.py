@@ -11,6 +11,7 @@ TARGETS = ("packages/", "scripts/", "geo_seo_pre_commit.py")
 WHITELIST = Path("scripts/vulture_whitelist.py")
 SKIP = {".git", ".venv", "node_modules", "__pycache__", "build", "dist", ".tox"}
 NOQA = re.compile(r"#\s*(?:(ruff|flake8)\s*:\s*)?noqa\b([^#]*)", re.I)
+RUFF_DISABLE = re.compile(r"#\s*ruff\s*:\s*(?:disable|enable)\b", re.I)
 CODE = re.compile(r":\s*[A-Z]+\d+", re.I)
 
 
@@ -32,14 +33,22 @@ def production_files(root):
                 yield file
 
 
-def ignores(config):
+def ignores(config, *, in_ruff=False):
     for key, value in config.items():
-        if (
-            key.replace("_", "-").endswith("per-file-ignores")
-            and "C901" in str(value).upper()
-        ):
-            return True
-        if isinstance(value, dict) and ignores(value):
+        norm = key.replace("_", "-")
+        if norm == "ruff" and isinstance(value, dict):
+            if ignores(value, in_ruff=True):
+                return True
+            continue
+        if in_ruff:
+            if (
+                norm in ("per-file-ignores", "extend-per-file-ignores", "ignore", "extend-ignore")
+                and "C901" in str(value).upper()
+            ):
+                return True
+            if norm in ("exclude", "extend-exclude") and value:
+                return True
+        if isinstance(value, dict) and ignores(value, in_ruff=in_ruff):
             return True
     return False
 
@@ -50,8 +59,8 @@ def suppressions(root):
         if SKIP.intersection(rel.parts) or not path.is_file():
             continue
         if path.name in ("pyproject.toml", ".ruff.toml", "ruff.toml"):
-            if ignores(tomllib.loads(path.read_text("utf-8"))):
-                yield f"{rel}: forbidden per-file complexity ignore"
+            if ignores(tomllib.loads(path.read_text("utf-8")), in_ruff=path.name != "pyproject.toml"):
+                yield f"{rel}: forbidden ruff complexity suppression or exclude"
         elif path.suffix in (".py", ".pyi"):
             with path.open("rb") as f:
                 for token in tokenize.tokenize(f.readline):
@@ -63,6 +72,9 @@ def suppressions(root):
                         and line == 1
                         and token.string == "# ruff: noqa: F821"
                     ):
+                        continue
+                    if RUFF_DISABLE.search(token.string):
+                        yield f"{rel}:{line}: forbidden suppression"
                         continue
                     for match in NOQA.finditer(token.string):
                         codes = match[2].strip()
@@ -78,6 +90,8 @@ def complexity(root):
         [
             "ruff",
             "check",
+            "--isolated",
+            "--ignore-noqa",
             "--select",
             "C901",
             "--config",

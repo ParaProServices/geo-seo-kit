@@ -32,7 +32,15 @@ def test_complexity_boundary(repo, capfd):
 
 
 @pytest.mark.parametrize(
-    "comment", ["# noqa: C901", "# NOQA: F401, C901", "# noqa", "# ruff: noqa: F821"]
+    "comment",
+    [
+        "# noqa: C901",
+        "# NOQA: F401, C901",
+        "# noqa",
+        "# ruff: noqa: F821",
+        "# ruff: disable[C901]",
+        "# ruff: enable[C901]",
+    ],
 )
 def test_suppression_rejected(repo, comment):
     (repo / "packages/bypass.py").write_text(f"x = 1  {comment}\n", encoding="utf-8")
@@ -52,7 +60,22 @@ def test_per_file_ignore_rejected(repo):
     (repo / "packages/pyproject.toml").write_text(
         '[tool.ruff.lint.per-file-ignores]\n"*.py" = [\n"C901",\n]\n', encoding="utf-8"
     )
-    with pytest.raises(SystemExit, match="per-file"):
+    with pytest.raises(SystemExit, match="forbidden ruff complexity"):
+        guards.complexity(repo)
+
+
+@pytest.mark.parametrize(
+    "filename,content",
+    [
+        ("packages/pyproject.toml", '[tool.ruff]\nextend-exclude = ["packages/m.py"]\n'),
+        ("packages/pyproject.toml", '[tool.ruff]\nexclude = ["packages/m.py"]\n'),
+        ("packages/pyproject.toml", '[tool.ruff.lint]\nignore = ["C901"]\n'),
+        ("ruff.toml", 'extend-exclude = ["scripts/m.py"]\n'),
+    ],
+)
+def test_ruff_exclude_and_ignore_rejected(repo, filename, content):
+    (repo / filename).write_text(content, encoding="utf-8")
+    with pytest.raises(SystemExit, match="forbidden ruff complexity"):
         guards.complexity(repo)
 
 

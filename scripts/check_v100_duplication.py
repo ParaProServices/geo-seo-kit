@@ -43,6 +43,85 @@ WIRING = {
 }
 
 
+# Intentional CLI-vs-bounded dual-contract function names documented in
+# docs/v100-divergence-winner-table.md (preserved to maintain 0 behavioral drift
+# between Kit CLI contracts and bounded MCP wire contracts in v1.0.0).
+INTRA_KIT_DUAL_CONTRACT_ALLOWLIST = frozenset(
+    {
+        "_aggregate_page_rows",
+        "_as_list",
+        "_audit_typed_node",
+        "_build_branded_summary",
+        "_check_envelope_error",
+        "_check_token_header",
+        "_classify_log_agent",
+        "_clean_signature_agent",
+        "_clean_ws",
+        "_collect_source_citations",
+        "_count_redirect_hops",
+        "_extract_page_url",
+        "_extract_primary_entity",
+        "_extract_query_text",
+        "_extract_surface_rows",
+        "_find_cycles",
+        "_fmt_pct",
+        "_headings_match",
+        "_host_matches",
+        "_index_crawl_pages",
+        "_is_negated_context",
+        "_is_steering_negated",
+        "_mention_pattern",
+        "_norm_branded_classification",
+        "_norm_search_type",
+        "_norm_url",
+        "_norm_url_key",
+        "_normalize_apostrophes",
+        "_normalize_t2_paths",
+        "_parse_float",
+        "_parse_int",
+        "_parse_iso_date",
+        "_parse_nonneg_float",
+        "_parse_nonneg_int",
+        "_parse_schema_blocks",
+        "_parse_status_code",
+        "_pct_delta",
+        "_reconcile_self_reported",
+        "_record_request_details",
+        "_record_spoof_evidence",
+        "_record_status_coverage",
+        "_resolve_bot_targets",
+        "_resolve_branded_classification",
+        "_resolve_search_type",
+        "_safe_urljoin",
+        "_surface_entities",
+        "_surface_votes",
+        "_tokens",
+        "_walk_schema_documents",
+        "_window_overlaps_update",
+        "affirmative",
+        "analyze_bot_logs",
+        "analyze_link_graph",
+        "attribute_ai_traffic",
+        "audit_schema",
+        "check_ground_truth_facts",
+        "classify_gsc_delta",
+        "compute_seo_scoreboard",
+        "detect_llms_txt_brand_steering",
+        "diff_brand_audits",
+        "fetch",
+        "is_branded_prompt",
+        "many",
+        "mine_gsc_queries",
+        "octets",
+        "parse_url",
+        "prioritize_findings",
+        "resolve",
+        "score_brand_audit",
+        "strings",
+    }
+)
+
+
 def reverse_import(node):
     names = []
     if isinstance(node, ast.Import):
@@ -60,12 +139,15 @@ def reverse_import(node):
 
 def scan():
     kit_functions = set()
+    kit_core_functions = set()
+    kit_bounded_functions = set()
     symbols = set()
     errors = []
     for package in (KIT, MCP):
         for path in sorted(package.rglob("*.py")):
             tree = ast.parse(path.read_bytes(), filename=str(path))
-            key = ".".join(path.relative_to(package).with_suffix("").parts)
+            rel_parts = path.relative_to(package).with_suffix("").parts
+            key = ".".join(rel_parts)
             if package == MCP and key not in ALLOWED:
                 errors.append(f"Unexpected adapter module {key}")
             if package == MCP and key in REEXPORTS:
@@ -84,6 +166,10 @@ def scan():
                 if kind == "function":
                     if package == KIT:
                         kit_functions.add(name)
+                        if rel_parts and rel_parts[0] == "bounded":
+                            kit_bounded_functions.add(name)
+                        else:
+                            kit_core_functions.add(name)
                     elif name in kit_functions and f"{key}.{name}" not in WIRING:
                         errors.append(f"Duplicate domain function {key}.{name}")
             for node in ast.walk(tree):
@@ -96,6 +182,13 @@ def scan():
                     length = node.end_lineno - start + 1
                     if length > 40:
                         errors.append(f"{key}.{node.name} spans {length} lines")
+    intra_overlap = kit_core_functions & kit_bounded_functions
+    unexpected_intra = sorted(intra_overlap - INTRA_KIT_DUAL_CONTRACT_ALLOWLIST)
+    stale_intra = sorted(INTRA_KIT_DUAL_CONTRACT_ALLOWLIST - intra_overlap)
+    if unexpected_intra:
+        errors.append(f"Unallowlisted intra-Kit bounded/core overlap: {unexpected_intra}")
+    if stale_intra:
+        errors.append(f"Stale intra-Kit allowlist entries: {stale_intra}")
     return symbols, errors
 
 
