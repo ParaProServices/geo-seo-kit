@@ -204,6 +204,14 @@ def test_foreign_content_meta_not_ignored(client, html_template):
         '<meta name="robots" content="noindex"><table><svg><desc><td></desc><![CDATA[><meta name="robots" content="noindex">]]>',
         '<meta name="robots" content="noindex"><svg></p><title><!--</title><meta name="robots" content="noindex">-->',
         '<meta name="robots" content="noindex"><svg></p><title><a x="</title><meta name="robots" content="noindex">">',
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\x0bx='>",
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\x1cx='>",
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\x1fx='>",
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\x85x='>",
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\xa0x='>",
+        "<meta name=\"robots\" content=\"noindex\"><meta name=robots content=noindex,\u2028x='>",
+        "<meta name=\"robots\" content=\"noindex\"><svg></p><![CDATA[><meta name=robots content=noindex,\x0bx='>]]>",
+        '<meta name="robots" content="noindex"><svg></p><title><!--</title><meta  =\rcontent=none&#x2C;x\rname = robots >"\'>-->',
     ],
 )
 def test_foreign_content_desync_fails_closed(client, html):
@@ -213,6 +221,16 @@ def test_foreign_content_desync_fails_closed(client, html):
     assert pid
     res_code, res_body, _ = client.resume(pid)
     refused((res_code, res_body, {}))
+
+
+def test_conservative_meta_scan_linear_time():
+    import time
+
+    blob = '<meta name="robots" content="index, follow"><svg></svg>' + ("<meta a " * 16_000)
+    t0 = time.monotonic()
+    assert not rem._has_conservative_foreign_robots(blob)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0, f"Conservative meta scan took {elapsed:.3f}s (expected linear < 1.0s)"
 
 
 @pytest.mark.parametrize(

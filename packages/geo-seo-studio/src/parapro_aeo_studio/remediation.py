@@ -1,6 +1,7 @@
 """Robots-only edits and verification of the exact UTF-8 export."""
 
 import difflib
+import html as html_mod
 from html.parser import HTMLParser
 import os
 from pathlib import Path
@@ -26,7 +27,9 @@ _MATHML_TEXT_INTEGRATION_POINTS = frozenset({"mi", "mo", "mn", "ms", "mtext"})
 _MATHML_TIP_FOREIGN_CHILDREN = frozenset({"mglyph", "malignmark"})
 _HTML_INTEGRATION_ENCODINGS = frozenset({"text/html", "application/xhtml+xml"})
 _FOREIGN_OR_CDATA = re.compile(r"<(?:svg|math)(?=[\s/>])|<!\[cdata\[", re.I)
-_META_START = re.compile(r"<meta(?=[\s/>])", re.I)
+_META_START = re.compile(r"<meta(?=[ \t\n\r\f/>])", re.I)
+_NON_HTML_SPACE = re.compile(r"[^\S \t\n\r\f]")
+_HTML_WS = " \t\n\r\f"
 _FOREIGN_BREAKOUT = frozenset(
     {
         "b",
@@ -333,32 +336,90 @@ class _MetaTagSpanLocator(HTMLParser):
             self.edits.append((offset + start, offset + end, replacement))
 
 
-class _SingleMetaProbe(HTMLParser):
-    """Parse a single <meta ...> start tag at an exact offset without container skipping."""
+def _scan_html5_meta_tag(text, start, budget):
+    """Parse one <meta ...> start tag using strict HTML5 ASCII whitespace rules."""
+    n = len(text)
+    i = start + 5
+    attrs = []
+    has_quotes = False
+    while i < n:
+        if i - start > budget:
+            return -1, attrs, has_quotes
+        while i < n and text[i] in " \t\n\r\f/":
+            i += 1
+        if i >= n:
+            return None, attrs, has_quotes
+        if text[i] == ">":
+            return i + 1, attrs, has_quotes
+        name_start = i
+        # Per HTML5 §13.2.5.32, '=', '"', "'", '<' in before-attribute-name state begin the attribute name.
+        i += 1
+        while i < n and text[i] not in " \t\n\r\f/>=":
+            i += 1
+        attr_name = text[name_start:i].lower()
+        while i < n and text[i] in _HTML_WS:
+            i += 1
+        val = ""
+        if i < n and text[i] == "=":
+            i += 1
+            while i < n and text[i] in _HTML_WS:
+                i += 1
+            if i >= n:
+                return None, attrs, has_quotes
+            if text[i] in "\"'":
+                has_quotes = True
+                quote = text[i]
+                i += 1
+                end_q = text.find(quote, i)
+                if end_q == -1:
+                    return None, attrs, has_quotes
+                val = text[i:end_q]
+                i = end_q + 1
+            else:
+                val_start = i
+                while i < n and text[i] not in " \t\n\r\f>":
+                    i += 1
+                val = text[val_start:i]
+        attrs.append((attr_name, val))
+    return None, attrs, has_quotes
 
-    def __init__(self, html, start):
-        super().__init__(convert_charrefs=False)
-        self.restricted = False
-        self.rawdata = html
-        self.parse_starttag(start)
 
-    def handle_starttag(self, tag, attrs):
-        if tag != "meta":
-            return
-        names = [(v or "").strip().lower() for k, v in attrs if k == "name"]
-        contents = [v or "" for k, v in attrs if k == "content"]
-        if "robots" in names and any(_restrictions(text) for text in contents):
-            self.restricted = True
-
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-
-
-def _has_conservative_foreign_robots(html):
-    """Fail-closed verifier scan when SVG/MathML/CDATA could alter HTML5 tree construction."""
-    if not _FOREIGN_OR_CDATA.search(html):
+def _has_conservative_foreign_robots(text):
+    """Linear-time fail-closed verifier scan for SVG/MathML/CDATA or non-HTML whitespace drift."""
+    lower = text.lower()
+    if "&#" not in lower and "robots" not in lower:
         return False
-    return any(_SingleMetaProbe(html, match.start()).restricted for match in _META_START.finditer(html))
+    has_foreign = bool(_FOREIGN_OR_CDATA.search(text))
+    last_gt = text.rfind(">")
+    if last_gt == -1:
+        return False
+    plain_skip_until = -1
+    remaining_budget = max(len(text) * 4, 65_536)
+    for match in _META_START.finditer(text):
+        start = match.start()
+        if start > last_gt:
+            break
+        if start < plain_skip_until:
+            continue
+        end, attrs, has_quotes = _scan_html5_meta_tag(text, start, remaining_budget)
+        if end == -1:
+            return True
+        consumed = (end if end is not None else len(text)) - start
+        remaining_budget -= max(consumed, 1)
+        if remaining_budget <= 0:
+            return True
+        if end is None:
+            if not has_quotes:
+                break
+            continue
+        if has_foreign or _NON_HTML_SPACE.search(text, start, end):
+            names = [html_mod.unescape(v).strip().lower() for k, v in attrs if k == "name"]
+            contents = [html_mod.unescape(v) for k, v in attrs if k == "content"]
+            if "robots" in names and any(_restrictions(c) for c in contents):
+                return True
+        if not has_quotes:
+            plain_skip_until = end
+    return False
 
 
 def _git_lines(text):
