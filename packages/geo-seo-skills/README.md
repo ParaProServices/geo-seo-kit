@@ -32,21 +32,21 @@ Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans
 
 ## Install the companions
 
-The skills install independently of the companion tools and target the local 0.5.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
+The skills install independently of the companion tools and target the local 0.6.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-# CLI companion (Python 3.12+; or use `uv tool install --python 3.12 geo-seo-kit==0.5.0`)
-pip install geo-seo-kit==0.5.0
+# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==0.6.0`)
+pip install geo-seo-kit==0.6.0
 geo-seo --version
-# Expected: geo-seo 0.5.0
+# Expected: geo-seo 0.6.0
 
 # MCP companion (optional, Python 3.11+; PyPI distribution `geo-seo-kit-mcp`, installs `geo-seo-mcp`)
-pip install geo-seo-kit-mcp==0.5.0
+pip install geo-seo-kit-mcp==0.6.0
 ```
 
 ### Register `geo-seo-mcp` per client
 
-Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 22 `aeo_*` tools:
+Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 29 `aeo_*` tools:
 
 | Client | Config file | Snippet |
 | --- | --- | --- |

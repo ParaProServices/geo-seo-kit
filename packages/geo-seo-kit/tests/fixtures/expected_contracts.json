@@ -1,0 +1,685 @@
+{
+  "families": {
+    "ctr-curve": "ctr-curve.v1",
+    "serp-font-widths": "serp-font-widths.v1",
+    "ctr-audit": "ctr-audit",
+    "crawl-status": "crawl-status.v1",
+    "cro-audit": "cro-audit",
+    "cohort-retention": "cohort-retention",
+    "cohort-history": "cohort-history.v1",
+    "gsc-page-archive-complete": "gsc-page-archive.v1",
+    "gsc-page-archive-partial": "gsc-page-archive.v1",
+    "content-decay": "content-decay",
+    "passage-telemetry": "passage-telemetry.v1",
+    "history-ledger": "history",
+    "history-trend": "history",
+    "scoreboard": "scoreboard",
+    "semantic-audit": "semantic-audit",
+    "bot-logs": "bot-logs",
+    "watch": "watch",
+    "attribution": "attribution",
+    "prioritize": "prioritize"
+  },
+  "compact": {
+    "ctr": {
+      "pages": [
+        {
+          "url": "https://example.com/guide",
+          "title": "Example Compliance Guide 2026: Complete Checklist and Reference Manual for Enterprise Teams Worldwide",
+          "meta_description": "Short description."
+        },
+        {
+          "url": "https://example.com/pricing",
+          "title": "Acme Pricing 2026: Transparent Enterprise Plans, Dedicated Support, Custom SLAs, and Global Security Controls",
+          "meta_description": "Too short."
+        }
+      ],
+      "rows": [
+        {
+          "url": "https://example.com/guide",
+          "query": "example compliance guide",
+          "clicks": 5,
+          "impressions": 1000,
+          "ctr": 0.005,
+          "position": 2.0
+        },
+        {
+          "url": "https://example.com/pricing",
+          "query": "example enterprise pricing",
+          "clicks": 12,
+          "impressions": 1000,
+          "ctr": 0.012,
+          "position": 1.0
+        }
+      ]
+    },
+    "cro": {
+      "pages": [
+        {
+          "url": "https://example.com/",
+          "page_type": "landing",
+          "html": "<html><body><main><h1>Acme</h1><p>Trusted by teams, cancel anytime.</p><a href='/signup'>Get Started</a></main></body></html>"
+        },
+        {
+          "url": "https://example.com/study",
+          "page_type": "research",
+          "html": "<html><body><main><h1>Study</h1><p>Methodology and dataset citations.</p><a href='/tools/calc'>Explore the tool</a></main></body></html>"
+        },
+        {
+          "url": "https://example.com/soon",
+          "page_type": "coming-soon",
+          "html": "<html><body><main><h1>Coming Soon</h1><a href='/waitlist'>Join the waitlist</a></main></body></html>"
+        },
+        {
+          "url": "https://example.com/no-cta",
+          "page_type": "landing",
+          "html": "<html><body><main><h1>No CTA Page</h1><p>Plain copy only.</p></main></body></html>"
+        }
+      ]
+    },
+    "cohort": {
+      "reference_date": "2026-12-15",
+      "events": [
+        {
+          "user_id_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "engine": "chatgpt",
+          "first_touch_ts": "2026-12-01T00:00:00Z",
+          "signup_ts": "2026-12-02T00:00:00Z",
+          "paid_ts": "2026-12-15T23:59:59.500Z",
+          "revenue_usd": 49.0,
+          "last_active_ts": "2026-12-10T12:00:00Z"
+        },
+        {
+          "user_id_hash": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "engine": "perplexity",
+          "first_touch_ts": "2026-12-01T06:00:00Z",
+          "signup_ts": "2026-12-03T06:00:00Z",
+          "paid_ts": "2026-12-04T06:00:00Z",
+          "revenue_usd": 99.0,
+          "last_active_ts": "2026-12-12T06:00:00Z"
+        }
+      ]
+    },
+    "prioritize": {
+      "site_findings": [
+        {
+          "code": "custom_visibility_gap",
+          "severity": "high",
+          "url": "https://example.com/pricing",
+          "message": "Pricing comparison table missing structured summary"
+        },
+        {
+          "code": "missing_h1",
+          "severity": "high",
+          "url": "https://example.com/guide",
+          "message": "Missing visible H1 heading"
+        }
+      ],
+      "top_n": 5
+    },
+    "watch": {
+      "as_of": "2026-12-18",
+      "dry_run": true,
+      "items": [
+        {
+          "url": "https://example.com/guide",
+          "shipped_at": "2026-12-01",
+          "baseline_clicks_7d": 100,
+          "current_clicks_7d": 30,
+          "baseline_impr_7d": 1000,
+          "current_impr_7d": 900
+        },
+        {
+          "url": "https://example.com/pricing",
+          "shipped_at": "2026-12-03",
+          "baseline_clicks_7d": 80,
+          "current_clicks_7d": 84,
+          "baseline_impr_7d": 750,
+          "current_impr_7d": 790
+        }
+      ]
+    },
+    "bot_logs": [
+      "192.0.2.4 - - [10/Dec/2026:10:00:00 +0000] \"GET /pricing HTTP/1.1\" 200 1234 \"-\" \"GPTBot/1.0\"",
+      "192.0.2.5 - - [10/Dec/2026:10:01:00 +0000] \"GET /docs HTTP/1.1\" 200 1234 \"-\" \"ClaudeBot/1.0\"",
+      "192.0.2.6 - - [10/Dec/2026:10:02:00 +0000] \"GET /about HTTP/1.1\" 200 1234 \"-\" \"PerplexityBot/1.0\""
+    ],
+    "attribution": {
+      "referrals": [
+        {
+          "engine": "chatgpt",
+          "visits": 48,
+          "leads": 7,
+          "conversions": 2,
+          "revenue_usd": 598.0,
+          "landing_path": "/pricing"
+        },
+        {
+          "engine": "perplexity",
+          "visits": 25,
+          "leads": 3,
+          "conversions": 1,
+          "revenue_usd": 299.0,
+          "landing_path": "/guide"
+        }
+      ]
+    },
+    "semantic": {
+      "pages": [
+        {
+          "url": "https://example.com/guide",
+          "title": "Workflow Automation Guide",
+          "category": "guides",
+          "text": "Workflow automation software streamlines enterprise compliance checklists and audit reviews."
+        },
+        {
+          "url": "https://example.com/pricing",
+          "title": "Pricing Plans Overview",
+          "category": "pricing",
+          "text": "Transparent pricing plans with monthly billing, enterprise SLA, and security controls."
+        },
+        {
+          "url": "https://example.com/docs/quickstart",
+          "title": "API Quickstart Docs",
+          "category": "docs",
+          "text": "REST API authentication quickstart guide with SDK installation and webhook examples."
+        }
+      ]
+    },
+    "scoreboard": {
+      "brand_regex": "acme",
+      "pages": [
+        {
+          "url": "https://example.com/alternatives",
+          "clicks": 12,
+          "impressions": 300,
+          "position": 4.0
+        },
+        {
+          "url": "https://example.com/pricing",
+          "clicks": 20,
+          "impressions": 250,
+          "position": 2.0
+        }
+      ],
+      "t2_paths": [
+        "/pricing"
+      ],
+      "weeks": [
+        {
+          "start_date": "2026-11-02",
+          "end_date": "2026-11-08",
+          "queries": [
+            {
+              "query": "workflow tool",
+              "clicks": 15,
+              "impressions": 300,
+              "position": 4.0
+            }
+          ]
+        },
+        {
+          "start_date": "2026-11-09",
+          "end_date": "2026-11-15",
+          "queries": [
+            {
+              "query": "workflow tool",
+              "clicks": 25,
+              "impressions": 450,
+              "position": 3.5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expanded": {
+    "prioritize": {
+      "site_findings": [
+        {
+          "code": "custom_visibility_gap",
+          "severity": "high",
+          "url": "https://example.com/pricing",
+          "message": "Pricing comparison table missing structured summary"
+        },
+        {
+          "code": "missing_h1",
+          "severity": "high",
+          "url": "https://example.com/guides/audit-workflows",
+          "message": "Missing visible H1 heading"
+        }
+      ],
+      "top_n": 5
+    },
+    "watch": {
+      "as_of": "2026-12-18",
+      "dry_run": true,
+      "items": [
+        {
+          "url": "https://example.com/guides/audit-workflows",
+          "shipped_at": "2026-12-01",
+          "baseline_clicks_7d": 100,
+          "current_clicks_7d": 30,
+          "baseline_impr_7d": 1000,
+          "current_impr_7d": 900
+        }
+      ]
+    },
+    "bot_logs": [
+      "192.0.2.4 - - [10/Dec/2026:10:00:00 +0000] \"GET /pricing HTTP/1.1\" 200 1234 \"-\" \"GPTBot/1.0\"",
+      "192.0.2.4 - - [10/Dec/2026:10:00:05 +0000] \"GET /guides HTTP/1.1\" 200 1234 \"-\" \"GPTBot/1.0\"",
+      "192.0.2.5 - - [10/Dec/2026:10:01:00 +0000] \"GET /docs HTTP/1.1\" 200 1234 \"-\" \"ClaudeBot/1.0\"",
+      "192.0.2.6 - - [10/Dec/2026:10:02:00 +0000] \"GET /about HTTP/1.1\" 200 1234 \"-\" \"PerplexityBot/1.0\""
+    ],
+    "attribution": {
+      "referrals": [
+        {
+          "engine": "chatgpt",
+          "visits": 48,
+          "leads": 7,
+          "conversions": 2,
+          "revenue_usd": 598.0,
+          "landing_path": "/pricing"
+        },
+        {
+          "engine": "perplexity",
+          "visits": 25,
+          "leads": 3,
+          "conversions": 1,
+          "revenue_usd": 299.0,
+          "landing_path": "/guides/audit-workflows"
+        }
+      ]
+    },
+    "semantic": {
+      "pages": [
+        {
+          "url": "https://example.com/guides/audit-workflows",
+          "title": "Workflow Automation Guide",
+          "category": "guides",
+          "text": "Workflow automation software streamlines enterprise compliance checklists and audit reviews."
+        },
+        {
+          "url": "https://example.com/pricing",
+          "title": "Pricing Plans Overview",
+          "category": "pricing",
+          "text": "Transparent pricing plans with monthly billing, enterprise SLA, and security controls."
+        },
+        {
+          "url": "https://example.com/docs/quickstart",
+          "title": "API Quickstart Docs",
+          "category": "docs",
+          "text": "REST API authentication quickstart guide with SDK installation and webhook examples."
+        }
+      ]
+    },
+    "scoreboard": {
+      "brand_regex": "examplebrand",
+      "pages": [
+        {
+          "url": "https://example.com/alternatives",
+          "clicks": 12,
+          "impressions": 300,
+          "position": 4.0
+        },
+        {
+          "url": "https://example.com/pricing",
+          "clicks": 20,
+          "impressions": 250,
+          "position": 2.0
+        }
+      ],
+      "t2_paths": [
+        "/pricing"
+      ],
+      "weeks": [
+        {
+          "start_date": "2026-11-02",
+          "end_date": "2026-11-08",
+          "queries": [
+            {
+              "query": "workflow tool",
+              "clicks": 15,
+              "impressions": 300,
+              "position": 4.0
+            }
+          ]
+        },
+        {
+          "start_date": "2026-11-09",
+          "end_date": "2026-11-15",
+          "queries": [
+            {
+              "query": "workflow tool",
+              "clicks": 25,
+              "impressions": 450,
+              "position": 3.5
+            }
+          ]
+        }
+      ]
+    },
+    "cohort": {
+      "reference_date": "2026-12-01",
+      "events": [
+        {
+          "user_id_hash": "sha256:0123456789abcdef0123456789abcdef",
+          "engine": "chatgpt",
+          "first_touch_ts": "2026-11-01T10:00:00Z",
+          "signup_ts": "2026-11-01T11:00:00Z",
+          "paid_ts": "2026-11-02T12:00:00Z",
+          "revenue_usd": 49.0,
+          "last_active_ts": "2026-11-20T10:00:00Z"
+        },
+        {
+          "user_id_hash": "sha256:fedcba9876543210fedcba9876543210",
+          "engine": "perplexity",
+          "first_touch_ts": "2026-11-03T10:00:00Z",
+          "signup_ts": "2026-11-03T11:00:00Z",
+          "paid_ts": null,
+          "revenue_usd": 0.0,
+          "last_active_ts": "2026-11-15T10:00:00Z"
+        }
+      ]
+    },
+    "ctr": {
+      "rows": [
+        {
+          "url": "https://example.com/?utm_source=test",
+          "query": "example workflow platform",
+          "clicks": 8.0,
+          "impressions": 450.0,
+          "ctr": 0.017778,
+          "position": 4.2,
+          "scope": "web"
+        },
+        {
+          "url": "http://EXAMPLE.COM/guides/compliance-checklist/",
+          "query": "compliance checklist template",
+          "clicks": 4.0,
+          "impressions": 380.0,
+          "ctr": 0.010526,
+          "position": 5.8,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides/security-standards",
+          "query": "soc2 security checklist",
+          "clicks": 10.0,
+          "impressions": 520.0,
+          "ctr": 0.019231,
+          "position": 3.9,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides/audit-workflows/",
+          "query": "automated audit workflows",
+          "clicks": 6.0,
+          "impressions": 310.0,
+          "ctr": 0.085,
+          "position": 6.4,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/pricing",
+          "query": "example platform pricing",
+          "clicks": 3.0,
+          "impressions": 240.0,
+          "ctr": 0.0125,
+          "position": 4.5,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/alternatives?ref=search#top",
+          "query": "workflow platform alternatives",
+          "clicks": 14.0,
+          "impressions": 400.0,
+          "ctr": 0.035,
+          "position": 5.0,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides/long-description",
+          "query": "enterprise guide overview",
+          "clicks": 30.0,
+          "impressions": 400.0,
+          "ctr": 0.075,
+          "position": 5.0,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides/warn-band-title",
+          "query": "workflow guide warn band",
+          "clicks": 24.0,
+          "impressions": 260.0,
+          "ctr": 0.092308,
+          "position": 4.0,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/pricing",
+          "query": "example cost comparison",
+          "clicks": 26.0,
+          "impressions": 280.0,
+          "ctr": 0.092857,
+          "position": 4.1,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides",
+          "query": "workflow automation guides",
+          "clicks": 18.0,
+          "impressions": 220.0,
+          "ctr": 0.081818,
+          "position": 4.8,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/docs/quickstart",
+          "query": "example api quickstart",
+          "clicks": 15.0,
+          "impressions": 210.0,
+          "ctr": 0.071429,
+          "position": 5.5,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/docs/api",
+          "query": "example rest api docs",
+          "clicks": 11.0,
+          "impressions": 180.0,
+          "ctr": 0.061111,
+          "position": 6.2,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/resources/faq",
+          "query": "example platform faq",
+          "clicks": 22.0,
+          "impressions": 190.0,
+          "ctr": 0.115789,
+          "position": 3.1,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/about",
+          "query": "about example platform",
+          "clicks": 32.0,
+          "impressions": 100.0,
+          "ctr": 0.32,
+          "position": 1.2,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/security",
+          "query": "example encryption security",
+          "clicks": 9.0,
+          "impressions": 140.0,
+          "ctr": 0.064286,
+          "position": 5.2,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/integrations",
+          "query": "example webhook integrations",
+          "clicks": 7.0,
+          "impressions": 110.0,
+          "ctr": 0.063636,
+          "position": 5.4,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/blog/boundary-imp-49",
+          "query": "boundary impressions 49",
+          "clicks": 0.0,
+          "impressions": 49.0,
+          "ctr": 0.0,
+          "position": 3.0,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/blog/low-volume",
+          "query": "niche workflow metrics",
+          "clicks": 0.0,
+          "impressions": 19.0,
+          "ctr": 0.0,
+          "position": 5.1,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/blog/boundary-pos-20-1",
+          "query": "boundary position 20.1",
+          "clicks": 0.0,
+          "impressions": 160.0,
+          "ctr": 0.0,
+          "position": 20.1,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/blog/page-three",
+          "query": "deep archive workflow",
+          "clicks": 0.0,
+          "impressions": 95.0,
+          "ctr": 0.0,
+          "position": 28.4,
+          "scope": "web"
+        },
+        {
+          "url": "https://example.com/guides/ai-search",
+          "query": "ai overview guide",
+          "clicks": 12.0,
+          "impressions": 300.0,
+          "ctr": 0.04,
+          "position": 0.0,
+          "scope": "generativeAi"
+        },
+        {
+          "url": "https://example.com/pricing",
+          "query": "example pricing ai mode",
+          "clicks": 5.0,
+          "impressions": 200.0,
+          "ctr": 0.025,
+          "position": null,
+          "scope": "generativeAi"
+        }
+      ],
+      "pages": [
+        {
+          "url": "https://example.com/",
+          "title": "Example Platform - Complete Enterprise Workflow Automation & Compliance Hub",
+          "meta_description": "Automate recurring document audits, compliance reviews, and reporting pipelines with deterministic verification across every team."
+        },
+        {
+          "url": "https://example.com/guides/compliance-checklist",
+          "title": "Enterprise Compliance Checklist 2026: Complete 48-Step Verification Directory",
+          "meta_description": "Use our exhaustive enterprise compliance checklist covering quarterly access reviews, audit trails, vendor risk questionnaires, encryption key rotation schedules, incident response playbooks, data retention policies, and board reporting packages for distributed engineering and legal teams worldwide."
+        },
+        {
+          "url": "https://example.com/guides/security-standards",
+          "title": "SOC 2 Security Checklist | Example Platform",
+          "meta_description": "Practical SOC 2 Type II security checklist with evidence templates and control mappings for engineering teams."
+        },
+        {
+          "url": "https://example.com/guides/audit-workflows",
+          "title": "Automated Audit Workflows Guide | Example",
+          "meta_description": "Design repeatable audit workflows with clear approval checkpoints, versioned artifacts, and deterministic checks."
+        },
+        {
+          "url": "https://example.com/pricing",
+          "title": "Pricing & Plans | Example Platform",
+          "meta_description": "Transparent monthly and annual plans for startups, growing operations teams, and regulated enterprises."
+        },
+        {
+          "url": "https://example.com/alternatives",
+          "title": "Workflow Platform Alternatives: Complete Side-by-Side Comparison for Teams",
+          "meta_description": "Compare deployment speed, auditability, and total cost across modern workflow automation platforms."
+        },
+        {
+          "url": "https://example.com/guides/long-description",
+          "title": "Enterprise Guide Overview | Example",
+          "meta_description": "Explore every architecture pattern, governance rule, deployment topology, access control matrix, disaster recovery drill, retention policy, and operational dashboard required to run deterministic compliance workflows reliably across multi-region cloud environments in 2026."
+        },
+        {
+          "url": "https://example.com/guides/warn-band-title",
+          "title": "Workflow Automation Guide: Practical Setup Steps & Checklists",
+          "meta_description": "Step-by-step setup guide for configuring deterministic workflow audits and scheduled team reports."
+        },
+        {
+          "url": "https://example.com/guides",
+          "title": "Workflow Automation Guides | Example",
+          "meta_description": "Browse field-tested workflow automation guides, checklists, and operational templates for your team."
+        },
+        {
+          "url": "https://example.com/docs/quickstart",
+          "title": "API Quickstart | Example Docs",
+          "meta_description": "Authenticate and run your first automated workflow audit via the Example REST API in five minutes."
+        },
+        {
+          "url": "https://example.com/docs/api",
+          "title": "REST API Reference | Example Docs",
+          "meta_description": "Complete REST endpoint schemas, pagination parameters, rate limits, and error codes for Example."
+        },
+        {
+          "url": "https://example.com/resources/faq",
+          "title": "Frequently Asked Questions | Example",
+          "meta_description": "Answers to common questions about billing, security certifications, SSO, and data residency."
+        },
+        {
+          "url": "https://example.com/about",
+          "title": "About Example Platform",
+          "meta_description": "Learn how Example builds reliable, transparent automation software for operations and compliance teams."
+        },
+        {
+          "url": "https://example.com/security",
+          "title": "Security & Encryption | Example",
+          "meta_description": "Review our encryption standards, SOC 2 Type II controls, penetration testing cadence, and trust center."
+        },
+        {
+          "url": "https://example.com/integrations",
+          "title": "Webhook Integrations | Example",
+          "meta_description": "Connect Example to Slack, GitHub, Jira, and custom HTTP webhooks with signed payload verification."
+        },
+        {
+          "url": "https://example.com/blog/boundary-imp-49",
+          "title": "Impressions Boundary Analysis | Example",
+          "meta_description": "Understanding minimum sample sizes before flagging search performance shifts in weekly audits."
+        },
+        {
+          "url": "https://example.com/blog/low-volume",
+          "title": "Measuring Niche Workflow Metrics | Example",
+          "meta_description": "How to evaluate low-volume operational queries without overreacting to small-sample noise."
+        },
+        {
+          "url": "https://example.com/blog/boundary-pos-20-1",
+          "title": "Ranking Beyond Page Two | Example",
+          "meta_description": "Why ranking improvements matter more than snippet rewrites when pages sit beyond position twenty."
+        },
+        {
+          "url": "https://example.com/blog/page-three",
+          "title": "Deep Archive Workflow Notes | Example",
+          "meta_description": "Archiving historical workflow snapshots cleanly so quarterly trend comparisons remain comparable."
+        }
+      ]
+    }
+  }
+}

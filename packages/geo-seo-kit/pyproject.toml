@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-kit"
-version = "0.5.0"
+version = "0.6.0"
 description = "Audit static pages, brand claims, answer citations and source freshness"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "MIT AND CC-BY-SA-3.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "ParaProServices, LLC" }]
@@ -16,6 +16,7 @@ keywords = ["seo", "geo", "aeo", "llm", "citations", "structured-data", "core-we
 classifiers = [
     "Environment :: Console",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Operating System :: OS Independent",
 ]
@@ -43,4 +44,4 @@ aeo-cwv = "parapro_aeo.cli:cwv_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-parapro_aeo = ["schema.json", "examples/*.json", "examples/offline/*.html"]
+parapro_aeo = ["schema.json", "data/*.json", "examples/*.json", "examples/offline/*.html"]

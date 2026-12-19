@@ -197,6 +197,9 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
     def test_playbooks_directory_has_markdown_files(self) -> None:
         self.assertTrue(PLAYBOOKS_DIR.is_dir(), f"Missing {PLAYBOOKS_DIR}")
         self.assertGreaterEqual(len(self.playbook_files), 5)
+        readme = (PLAYBOOKS_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn("OK 29 tools", readme)
+        self.assertIn("29-tool read-only MCP server", readme)
 
     def test_all_geo_seo_playbook_commands_parse_cleanly(self) -> None:
         parsed_count = 0

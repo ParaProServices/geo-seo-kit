@@ -1,6 +1,6 @@
 # Contributing
 
-Use Python 3.12 or newer. Run the following from the project root.
+Use Python 3.11 or newer. Run the following from the project root.
 
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests -v

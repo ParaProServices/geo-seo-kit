@@ -344,10 +344,10 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(len(preserved), 1, f"expected 1 retained rollback snapshot, found {preserved}")
         self.assertIn(str(preserved[0].resolve()), msg)
 
-    def test_readme_documents_22_mcp_tools_and_validator_enforces_schema_bounds(self):
-        # N2: README documents 22 MCP tools matching companion catalogue
+    def test_readme_documents_29_mcp_tools_and_validator_enforces_schema_bounds(self):
+        # N2: README documents 29 MCP tools matching companion catalogue
         readme = (v.ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("22 `aeo_*` tools", readme)
+        self.assertIn("29 `aeo_*` tools", readme)
         self.assertNotIn("16 `aeo_*` tools", readme)
 
         # N3: companion schema string-length and array-size bounds enforced offline

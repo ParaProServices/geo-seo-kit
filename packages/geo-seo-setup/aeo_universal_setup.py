@@ -254,9 +254,18 @@ def _is_aeo_command(value, expected=COMMAND):
 
 
 def compatible(entry, command=COMMAND):
-    return (isinstance(entry, dict) and _is_aeo_command(entry.get("command"), command)
-            and entry.get("args", []) == [] and entry.get("type", "stdio") == "stdio"
-            and not any(k in entry for k in ("url", "serverUrl", "httpUrl", "sseUrl")))
+    if (not isinstance(entry, dict) or entry.get("type", "stdio") != "stdio"
+            or any(k in entry for k in ("url", "serverUrl", "httpUrl", "sseUrl"))):
+        return False
+    cmd = entry.get("command")
+    args = entry.get("args", [])
+    if _is_aeo_command(cmd, command) and args == []:
+        return True
+    if command != COMMAND or not isinstance(cmd, str):
+        return False
+    executable = os.path.basename(cmd).lower() if os.path.isabs(cmd) else cmd
+    return (executable in ("uvx", "uvx.exe") and entry.get("env", {}) == {}
+            and args in (["geo-seo-kit-mcp"], ["geo-seo-kit-mcp==0.6.0"]))
 
 
 def _validate_command(command):
@@ -628,7 +637,7 @@ def _command_path_warning(cmd=COMMAND):
         display_cmd = "<redacted command>" if secret(cmd) else cmd
         return (
             f"WARN {display_cmd} not found on PATH: run "
-            '"python -m pip install geo-seo-kit-mcp==0.5.0" in the environment your client launches, '
+            '"python -m pip install geo-seo-kit-mcp==0.6.0" in the environment your client launches, '
             "or register an absolute path with --command."
         )
     return None
@@ -674,11 +683,16 @@ def doctor(root, capture, command=COMMAND):
             errors.append(f"{path}: cannot read file or invalid encoding")
 
     def config(path, platform):
+        nonlocal count
         toml = path.suffix == ".toml"
         content = existing(path)
         require(content is not None, "missing configuration")
         raw = content.decode("utf-8-sig")
         data = parse(raw, toml)
+        if platform == "plugin" and "mcpServers" not in data:
+            # A skills-only plugin has no server configuration to diagnose.
+            count -= 1
+            return
         if secret(data) or (toml and any(LITERAL.search(_toml_comment(line)) for line in raw.splitlines())):
             errors.append(f"{path}: possible literal secret (value withheld)")
         check_config(data, toml, platform, command)
@@ -711,7 +725,9 @@ def doctor(root, capture, command=COMMAND):
         check_tools(result["tools"], SERVER)
 
     require(root.is_dir(), f"{root}: project directory does not exist")
-    for platform, rel in [*CONFIGS.items(), ("antigravity", GLOBAL_AGY)]:
+    for platform, rel in [
+        *CONFIGS.items(), ("antigravity", GLOBAL_AGY), ("plugin", ".claude-plugin/plugin.json")
+    ]:
         try:
             path = under(root, rel)
         except Problem as exc:
@@ -778,7 +794,7 @@ def parser():
         mode.add_argument("--apply", action="store_true", help="Write the previewed changes")
         mode.add_argument("--dry-run", action="store_true", help="Preview only (default)")
     check = commands.add_parser("doctor", help="Check installed files offline", allow_abbrev=False)
-    check.add_argument("--project-dir", "--target-dir", dest="project_dir", required=True, type=Path)
+    check.add_argument("--project-dir", "--target-dir", dest="project_dir", default=Path.cwd(), type=Path)
     check.add_argument("--tools-list", type=Path, help="Saved AEO MCP tools/list JSON response")
     check.add_argument("--command", default=COMMAND,
                        help=f"Expected MCP executable name or absolute path (default: {COMMAND})")

@@ -498,7 +498,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="Optional JSON file with URL -> dateModified overrides",
     )
     parser.add_argument(
-        "--drop-threshold-pct", default=15.0, type=float, help="Strict drop threshold % (default 15.0)"
+        "--drop-threshold-pct", default=15.0, type=float, help="Strict drop threshold in percent (default 15.0)"
     )
     parser.add_argument(
         "--min-baseline-clicks", default=20, type=int, help="Min baseline non-brand clicks (default 20)"

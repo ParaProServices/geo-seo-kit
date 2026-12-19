@@ -74,7 +74,9 @@ def _mcp_wire_frame_bytes(payload: dict[str, Any]) -> int:
             "isError": False,
         },
     }
-    return len(json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))
+    size = len(json.dumps(envelope, ensure_ascii=True, separators=(",", ":")))
+    # The longer supported delimiter also covers newline-delimited clients.
+    return size + len(f"Content-Length: {size}\r\n\r\n")
 
 
 DEFAULT_MIN_IMPRESSIONS = 50
