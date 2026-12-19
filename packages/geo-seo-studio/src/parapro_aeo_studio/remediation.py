@@ -19,8 +19,9 @@ _ATTR = re.compile(
 )
 _TAG_END = re.compile(r"[ \t\r\n\f]*/?>")
 _COMMENT_CLOSE = re.compile(r"--!?>")
-_UNQUOTED_FORBIDDEN = re.compile(r"""[\s"'=<>`\x00]""")
-_SUSPICIOUS_PREFIX = re.compile(r"""<[A-Za-z][^>]*["']|<[^\s>]*["']""")
+_SAFE_UNQUOTED = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9,:_-]*[A-Za-z0-9])?")
+_SUSPICIOUS_PREFIX = re.compile(r"""<[A-Za-z][^>]*["']|<[^\s>]*["']|<!--|<!\[""")
+_HTML_INTEGRATION_POINTS = frozenset({"foreignobject", "desc", "annotation-xml"})
 _FOREIGN_BREAKOUT = frozenset(
     {
         "b",
@@ -144,9 +145,9 @@ def _content_edit(raw, content):
     if cleaned is None:
         return None
     if not quoted:
-        # Never add quotes to an unquoted attribute value; adding quotes can
-        # close an earlier unterminated quoted attribute in HTML5 browsers.
-        if _UNQUOTED_FORBIDDEN.search(cleaned):
+        # Never add quotes or synthesize HTML comment/CDATA delimiters (e.g. --, --!, ]])
+        # when rewriting an unquoted attribute value; fail closed to 422 otherwise.
+        if not _SAFE_UNQUOTED.fullmatch(cleaned) or "--" in cleaned:
             return None
         return content.start(2), content.start(2) + len(text), cleaned
     quote = value[0]
@@ -183,20 +184,34 @@ class _MetaTagSpanLocator(HTMLParser):
         self.restricted = False
         self.containers = []
         self.foreign = []
+        self.integration_points = []
         self.suspicious_prefix = False
         self.feed(html)
         self.close()
 
-    def set_cdata_mode(self, elem):
-        # Inside SVG/MathML foreign content, HTML5 does not switch to RCDATA/RAWTEXT
-        # for <title>/<style>/<textarea>, so nested <meta> remains live in browsers.
-        if self.foreign:
+    def set_cdata_mode(self, elem, *args, **kwargs):
+        # Inside SVG/MathML foreign content (outside HTML integration points), HTML5 does not
+        # switch to RCDATA/RAWTEXT for <title>/<style>/<textarea>, so nested <meta> stays live.
+        if self.foreign and not self.integration_points:
             return
-        super().set_cdata_mode(elem)
+        super().set_cdata_mode(elem, *args, **kwargs)
 
     def handle_data(self, data):
         if not self.containers and not self.cdata_elem and _SUSPICIOUS_PREFIX.search(data):
             self.suspicious_prefix = True
+
+    def parse_html_declaration(self, i):
+        # In HTML namespace (outside SVG/MathML), <![CDATA[... is a bogus comment ending at first '>'.
+        if self.rawdata.startswith("<![", i) and (not self.foreign or self.integration_points):
+            gt = self.rawdata.find(">", i + 2)
+            return gt + 1 if gt != -1 else -1
+        return super().parse_html_declaration(i)
+
+    def parse_marked_section(self, i, report=1):
+        if not self.foreign or self.integration_points:
+            gt = self.rawdata.find(">", i + 2)
+            return gt + 1 if gt != -1 else -1
+        return super().parse_marked_section(i, report)
 
     def parse_comment(self, i, report=True):
         for abrupt in ("<!-->", "<!--->"):
@@ -211,7 +226,7 @@ class _MetaTagSpanLocator(HTMLParser):
 
     def parse_starttag(self, i):
         end = super().parse_starttag(i)
-        if end >= 0 and not self.foreign:
+        if end >= 0 and (not self.foreign or self.integration_points):
             if self.lasttag == "plaintext":
                 return len(self.rawdata)
             if self.lasttag == "script":
@@ -221,14 +236,17 @@ class _MetaTagSpanLocator(HTMLParser):
     def handle_endtag(self, tag):
         if self.containers and tag == self.containers[-1]:
             self.containers.pop()
+        if self.integration_points and tag == self.integration_points[-1]:
+            self.integration_points.pop()
         if self.foreign and tag == self.foreign[-1]:
             self.foreign.pop()
+            self.integration_points.clear()
 
     def handle_startendtag(self, tag, attrs):
         # In HTML a trailing slash does not close a non-void element.
         if tag == "template":
             self.handle_starttag(tag, attrs)
-        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers and not self.foreign:
+        elif tag in self.CDATA_CONTENT_ELEMENTS and not self.containers and (not self.foreign or self.integration_points):
             self.set_cdata_mode(tag)
         else:
             super().handle_startendtag(tag, attrs)
@@ -242,7 +260,10 @@ class _MetaTagSpanLocator(HTMLParser):
         if tag in ("svg", "math"):
             self.foreign.append(tag)
             return
-        if self.foreign and tag in _FOREIGN_BREAKOUT:
+        if self.foreign and tag in _HTML_INTEGRATION_POINTS:
+            self.integration_points.append(tag)
+            return
+        if self.foreign and not self.integration_points and tag in _FOREIGN_BREAKOUT:
             self.foreign.clear()
         if tag != "meta":
             return

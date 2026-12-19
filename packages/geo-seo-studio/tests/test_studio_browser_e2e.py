@@ -50,14 +50,17 @@ def test_malformed_robots_no_download(browser, client):
 
 
 def test_browser_unterminated_prefix_and_svg_meta(browser, client):
-    # B1-bis: unterminated prefix + unquoted meta never activates inert script in Chromium.
-    b1_bis = '<a b="foo><meta name=robots content=noindex><script>window.__marker=1</script>'
-    code, events, _ = client.run(html=b1_bis)
-    assert code == 200
-    if events[-1].get("outcome") == "interrupt":
-        pid = events[-1]["interrupt"]["payload"]["proposal_id"]
-        res_code, res_data, _ = client.resume(pid)
-        assert res_code == 422 and res_data["patch"] is None
+    # B1-bis & B1-ter: unterminated prefix / comment + unquoted meta never activates inert script in Chromium.
+    for sample in (
+        '<a b="foo><meta name=robots content=noindex><script>window.__marker=1</script>',
+        "<!-- x><meta name=robots content=index,--,noindex><script>window.__marker=1</script>",
+    ):
+        code, events, _ = client.run(html=sample)
+        assert code == 200
+        pid = (events[-1].get("result") or {}).get("proposal_id")
+        if pid:
+            res_code, res_data, _ = client.resume(pid)
+            assert res_code == 422 and res_data["patch"] is None
     # Verify patched SVG/MathML documents leave zero live noindex meta in Chromium.
     svg_html = '<meta name="robots" content="noindex"><svg><g><meta name="robots" content="noindex"></g></svg>'
     pid = client.proposal(html=svg_html)
@@ -71,7 +74,7 @@ def test_browser_unterminated_prefix_and_svg_meta(browser, client):
             'meta[name="robots"]', "els => els.map(e => (e.getAttribute('content') || '').toLowerCase())"
         )
         assert contents and all("noindex" not in c for c in contents), contents
-        page.set_content(b1_bis)
+        page.set_content('<a b="foo><meta name=robots content=noindex><script>window.__marker=1</script>')
         assert page.evaluate("window.__marker === undefined")
     finally:
         page.close()

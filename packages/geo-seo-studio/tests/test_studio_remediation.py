@@ -159,6 +159,8 @@ def test_inert_meta(container):
         "<svg><script>{0}</script></svg>",
         "<svg><p>{0}",
         "<math><mtext>{0}</mtext></math>",
+        '<meta name="robots" content="noindex"><svg><foreignObject><p></p></foreignObject><title>{0}</title></svg>',
+        '<meta name="robots" content="noindex"><![CDATA[>{0}]]>',
     ],
 )
 def test_foreign_content_meta_not_ignored(client, html_template):
@@ -168,6 +170,38 @@ def test_foreign_content_meta_not_ignored(client, html_template):
     after, patch = rem._build_unified_patch(html)
     assert patch and not rem._MetaTagSpanLocator(after).restricted
     assert after == html.replace("noindex", "index, follow")
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<!-- x><meta name=robots content=index,--,noindex><script>window.__marker=1</script>",
+        "<!-- x><meta name=robots content=index,--!,noindex><script>window.__marker=1</script>",
+        "<!-- x><meta name=robots content=index,--,none><script>window.__marker=1</script>",
+        "<svg><![CDATA[ x><meta name=robots content=index,]],noindex><script>window.__marker=1</script>",
+        '<meta name="robots" content="noindex"><!-- x><meta name=robots content=index,--,noindex><script>window.__marker=1</script>',
+    ],
+)
+def test_unquoted_never_synthesizes_comment_or_cdata_close(client, html):
+    updated, patch = rem._build_unified_patch(html)
+    assert "-->" not in updated and "--!>" not in updated and "]]>" not in updated
+    code, events, _ = client.run(html=html)
+    assert code == 200
+    pid = (events[-1].get("result") or {}).get("proposal_id")
+    if pid:
+        res_code, res_body, _ = client.resume(pid)
+        if html.startswith('<meta name="robots" content="noindex">'):
+            # On Python 3.12+ the first valid meta may patch while the unterminated comment stays intact;
+            # on Python 3.11 the suspicious prefix refuses approval (422). Either way, no terminator is synthesized.
+            if res_code == 200:
+                out_patch = res_body[-1]["result"]["patch"]
+                assert "-->" not in out_patch and "--!>" not in out_patch and "]]>" not in out_patch
+            else:
+                refused((res_code, res_body, {}))
+        else:
+            refused((res_code, res_body, {}))
+    else:
+        assert not patch
 
 
 @pytest.mark.parametrize(
@@ -186,13 +220,11 @@ def test_unterminated_prefix_never_adds_quotes_or_approves(client, prefix):
     # Never introduces quotes into unquoted content values.
     assert 'content="index"' not in updated
     assert "content='index'" not in updated
-    # On Python 3.11 where html.parser treats the prefix as text, suspicious_prefix refuses editing (422);
-    # on Python 3.12+ where html.parser consumes the unclosed tag, COMPLETED with no patch.
     code, events, _ = client.run(html=html)
     assert code == 200
-    last = events[-1]
-    if last.get("outcome") == "interrupt":
-        refused(client.resume(last["interrupt"]["payload"]["proposal_id"]))
+    pid = (events[-1].get("result") or {}).get("proposal_id")
+    if pid:
+        refused(client.resume(pid))
     else:
         assert not patch
 
