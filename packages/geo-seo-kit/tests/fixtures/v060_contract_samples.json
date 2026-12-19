@@ -1,0 +1,2916 @@
+{
+  "version": 1,
+  "description": "Canonical valid v0.6.0 contract samples covering all 17 schemas / 19 live representations (RFC 2606 example domains only).",
+  "schema_count": 17,
+  "representation_count": 19,
+  "samples": [
+    {
+      "label": "ctr-curve",
+      "family": "ctr-curve.v1",
+      "payload": {
+        "schema": "geo-seo-kit.ctr-curve.v1",
+        "version": "1.1.0",
+        "ctr_unit": "fraction_0_to_1",
+        "curve_name": "default_organic_desktop_heuristic",
+        "source_note": "Synthesized configurable heuristic benchmark curve (not an official Google spec). Modeled as a monotonically decaying desktop organic CTR curve in [0.0, 1.0] fraction units (pos 1 = 0.276, pos 2 = 0.158, pos 3 = 0.110, decaying across positions 4-20). Replace with your site's own historical GSC baseline via --curve-json.",
+        "disclaimer": "Synthesized configurable heuristic benchmark curve — NOT an official Google spec, guarantee, or ranking factor. SERP features (AI Overviews, local packs, ads, sitelinks) shift real CTR materially by vertical and query intent; override via --curve-json for site-specific calibration.",
+        "interpolation": "linear_between_integer_positions",
+        "positions": {
+          "1": {
+            "expected_ctr": 0.276,
+            "low_band": 0.18,
+            "high_band": 0.38
+          },
+          "2": {
+            "expected_ctr": 0.158,
+            "low_band": 0.105,
+            "high_band": 0.22
+          },
+          "3": {
+            "expected_ctr": 0.11,
+            "low_band": 0.07,
+            "high_band": 0.155
+          },
+          "4": {
+            "expected_ctr": 0.084,
+            "low_band": 0.052,
+            "high_band": 0.12
+          },
+          "5": {
+            "expected_ctr": 0.063,
+            "low_band": 0.038,
+            "high_band": 0.092
+          },
+          "6": {
+            "expected_ctr": 0.049,
+            "low_band": 0.029,
+            "high_band": 0.072
+          },
+          "7": {
+            "expected_ctr": 0.039,
+            "low_band": 0.022,
+            "high_band": 0.058
+          },
+          "8": {
+            "expected_ctr": 0.032,
+            "low_band": 0.018,
+            "high_band": 0.048
+          },
+          "9": {
+            "expected_ctr": 0.026,
+            "low_band": 0.014,
+            "high_band": 0.04
+          },
+          "10": {
+            "expected_ctr": 0.022,
+            "low_band": 0.012,
+            "high_band": 0.034
+          },
+          "11": {
+            "expected_ctr": 0.014,
+            "low_band": 0.007,
+            "high_band": 0.022
+          },
+          "12": {
+            "expected_ctr": 0.012,
+            "low_band": 0.006,
+            "high_band": 0.019
+          },
+          "13": {
+            "expected_ctr": 0.01,
+            "low_band": 0.005,
+            "high_band": 0.016
+          },
+          "14": {
+            "expected_ctr": 0.009,
+            "low_band": 0.004,
+            "high_band": 0.014
+          },
+          "15": {
+            "expected_ctr": 0.008,
+            "low_band": 0.004,
+            "high_band": 0.013
+          },
+          "16": {
+            "expected_ctr": 0.007,
+            "low_band": 0.003,
+            "high_band": 0.011
+          },
+          "17": {
+            "expected_ctr": 0.006,
+            "low_band": 0.003,
+            "high_band": 0.01
+          },
+          "18": {
+            "expected_ctr": 0.0055,
+            "low_band": 0.0025,
+            "high_band": 0.009
+          },
+          "19": {
+            "expected_ctr": 0.005,
+            "low_band": 0.002,
+            "high_band": 0.008
+          },
+          "20": {
+            "expected_ctr": 0.0045,
+            "low_band": 0.002,
+            "high_band": 0.0075
+          }
+        },
+        "tail_beyond_20": {
+          "min_expected_ctr": 0.0015,
+          "decay_per_position": 0.92
+        }
+      }
+    },
+    {
+      "label": "serp-font-widths",
+      "family": "serp-font-widths.v1",
+      "payload": {
+        "schema": "geo-seo-kit.serp-font-widths.v1",
+        "version": "1.1.0",
+        "calibration_method": "Additive per-character glyph widths measured via headless Chromium CanvasRenderingContext2D.measureText() using 400 20px Arial (SERP title) and 400 14px Arial (SERP meta description). Because additive lookup ignores pairwise kerning (e.g. AV/To/Wa) and uses fallback widths for out-of-table Unicode/CJK/emoji, treat outputs as an approximate SERP pixel-width estimate.",
+        "disclaimer": "Approximate SERP pixel-width estimate. Heuristic thresholds (~560-600px desktop title at 20px Arial, ~600px mobile title, ~990-1050px 2-line desktop description at 14px Arial, ~680px mobile description) are empirical SERP truncation estimates, NOT official Google limits. Measured against Headless Chromium Canvas (400 20px Arial) on a 20-string diverse corpus (English, kerning pairs like 'AVATAR To Wear', accented Latin, CJK, emoji): p50=1.99px, p95=12.82px, max=14.92px. Override via --widths-json.",
+        "measured_error_summary": {
+          "corpus_size": 20,
+          "font": "400 20px Arial",
+          "p50_abs_err_px": 1.99,
+          "p95_abs_err_px": 12.82,
+          "max_abs_err_px": 14.92,
+          "kerning_counterexample_avatar_to_wear_err_px": 8.52
+        },
+        "thresholds": {
+          "desktop_title_warn_px": 560.0,
+          "desktop_title_truncate_px": 600.0,
+          "mobile_title_truncate_px": 600.0,
+          "title_too_short_px": 180.0,
+          "desktop_desc_warn_px": 990.0,
+          "desktop_desc_truncate_px": 1050.0,
+          "mobile_desc_truncate_px": 680.0,
+          "desc_too_short_px": 320.0
+        },
+        "fallback_width_px": {
+          "title_20px": 11.11,
+          "desc_14px": 7.78,
+          "wide_cjk_multiplier": 1.8
+        },
+        "title_20px_arial": {
+          "0": 11.12,
+          "1": 11.12,
+          "2": 11.12,
+          "3": 11.12,
+          "4": 11.12,
+          "5": 11.12,
+          "6": 11.12,
+          "7": 11.12,
+          "8": 11.12,
+          "9": 11.12,
+          " ": 5.56,
+          "!": 5.56,
+          "\"": 7.1,
+          "#": 11.12,
+          "$": 11.12,
+          "%": 17.78,
+          "&": 13.34,
+          "'": 3.82,
+          "(": 6.66,
+          ")": 6.66,
+          "*": 7.78,
+          "+": 11.68,
+          ",": 5.56,
+          "-": 6.66,
+          ".": 5.56,
+          "/": 5.56,
+          ":": 5.56,
+          ";": 5.56,
+          "<": 11.68,
+          "=": 11.68,
+          ">": 11.68,
+          "?": 11.12,
+          "@": 20.3,
+          "A": 13.34,
+          "B": 13.34,
+          "C": 14.44,
+          "D": 14.44,
+          "E": 13.34,
+          "F": 12.22,
+          "G": 15.56,
+          "H": 14.44,
+          "I": 5.56,
+          "J": 10,
+          "K": 13.34,
+          "L": 11.12,
+          "M": 16.66,
+          "N": 14.44,
+          "O": 15.56,
+          "P": 13.34,
+          "Q": 15.56,
+          "R": 14.44,
+          "S": 13.34,
+          "T": 12.22,
+          "U": 14.44,
+          "V": 13.34,
+          "W": 18.88,
+          "X": 13.34,
+          "Y": 13.34,
+          "Z": 12.22,
+          "[": 5.56,
+          "\\": 5.56,
+          "]": 5.56,
+          "^": 9.38,
+          "_": 11.12,
+          "`": 6.66,
+          "a": 11.12,
+          "b": 11.12,
+          "c": 10,
+          "d": 11.12,
+          "e": 11.12,
+          "f": 5.56,
+          "g": 11.12,
+          "h": 11.12,
+          "i": 4.44,
+          "j": 4.44,
+          "k": 10,
+          "l": 4.44,
+          "m": 16.66,
+          "n": 11.12,
+          "o": 11.12,
+          "p": 11.12,
+          "q": 11.12,
+          "r": 6.66,
+          "s": 10,
+          "t": 5.56,
+          "u": 11.12,
+          "v": 10,
+          "w": 14.44,
+          "x": 10,
+          "y": 10,
+          "z": 10,
+          "{": 6.68,
+          "|": 5.2,
+          "}": 6.68,
+          "~": 11.68,
+          "–": 11.12,
+          "—": 20,
+          "‘": 4.44,
+          "’": 4.44,
+          "“": 6.66,
+          "”": 6.66,
+          "…": 20,
+          "§": 11.12,
+          "·": 6.66,
+          "•": 7,
+          "©": 14.74,
+          "®": 14.74,
+          "™": 20,
+          "€": 11.12,
+          "£": 11.12,
+          " ": 5.56
+        },
+        "desc_14px_arial": {
+          "0": 7.79,
+          "1": 7.79,
+          "2": 7.79,
+          "3": 7.79,
+          "4": 7.79,
+          "5": 7.79,
+          "6": 7.79,
+          "7": 7.79,
+          "8": 7.79,
+          "9": 7.79,
+          " ": 3.89,
+          "!": 3.89,
+          "\"": 4.97,
+          "#": 7.79,
+          "$": 7.79,
+          "%": 12.45,
+          "&": 9.34,
+          "'": 2.67,
+          "(": 4.66,
+          ")": 4.66,
+          "*": 5.45,
+          "+": 8.18,
+          ",": 3.89,
+          "-": 4.66,
+          ".": 3.89,
+          "/": 3.89,
+          ":": 3.89,
+          ";": 3.89,
+          "<": 8.18,
+          "=": 8.18,
+          ">": 8.18,
+          "?": 7.79,
+          "@": 14.21,
+          "A": 9.34,
+          "B": 9.34,
+          "C": 10.11,
+          "D": 10.11,
+          "E": 9.34,
+          "F": 8.55,
+          "G": 10.89,
+          "H": 10.11,
+          "I": 3.89,
+          "J": 7,
+          "K": 9.34,
+          "L": 7.79,
+          "M": 11.66,
+          "N": 10.11,
+          "O": 10.89,
+          "P": 9.34,
+          "Q": 10.89,
+          "R": 10.11,
+          "S": 9.34,
+          "T": 8.55,
+          "U": 10.11,
+          "V": 9.34,
+          "W": 13.21,
+          "X": 9.34,
+          "Y": 9.34,
+          "Z": 8.55,
+          "[": 3.89,
+          "\\": 3.89,
+          "]": 3.89,
+          "^": 6.57,
+          "_": 7.79,
+          "`": 4.66,
+          "a": 7.79,
+          "b": 7.79,
+          "c": 7,
+          "d": 7.79,
+          "e": 7.79,
+          "f": 3.89,
+          "g": 7.79,
+          "h": 7.79,
+          "i": 3.11,
+          "j": 3.11,
+          "k": 7,
+          "l": 3.11,
+          "m": 11.66,
+          "n": 7.79,
+          "o": 7.79,
+          "p": 7.79,
+          "q": 7.79,
+          "r": 4.66,
+          "s": 7,
+          "t": 3.89,
+          "u": 7.79,
+          "v": 7,
+          "w": 10.11,
+          "x": 7,
+          "y": 7,
+          "z": 7,
+          "{": 4.68,
+          "|": 3.64,
+          "}": 4.68,
+          "~": 8.18,
+          "–": 7.79,
+          "—": 14,
+          "‘": 3.11,
+          "’": 3.11,
+          "“": 4.66,
+          "”": 4.66,
+          "…": 14,
+          "§": 7.79,
+          "·": 4.66,
+          "•": 4.9,
+          "©": 10.32,
+          "®": 10.32,
+          "™": 14,
+          "€": 7.79,
+          "£": 7.79,
+          " ": 3.89
+        }
+      }
+    },
+    {
+      "label": "ctr-audit",
+      "family": "ctr-audit",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.ctr-audit.v1",
+        "ctr_unit": "fraction_0_to_1",
+        "width_confidence_values": [
+          "high",
+          "low",
+          null
+        ],
+        "join_contract": {
+          "join_mode": "joined_by_canonical_url",
+          "canonicalization_rules": [
+            "lowercase scheme & hostname",
+            "strip default ports (:80 for http, :443 for https) before scheme normalization",
+            "http normalized to https",
+            "strip URL fragment and tracking params (utm_*, fbclid, gclid, ref)",
+            "strip trailing slash on non-root paths"
+          ],
+          "gsc_rows_input": 2,
+          "gsc_rows_evaluated": 2,
+          "skipped_generative_ai_rows": 0,
+          "skipped_out_of_range_rows": 0,
+          "skipped_invalid_rows": 0,
+          "pages_provided": 2,
+          "joined_matches": 2,
+          "unmatched_gsc_urls": 0
+        },
+        "curve_source": {
+          "schema": "geo-seo-kit.ctr-curve.v1",
+          "version": "1.1.0",
+          "curve_name": "default_organic_desktop_heuristic",
+          "source_note": "Synthesized configurable heuristic benchmark curve (not an official Google spec). Modeled as a monotonically decaying desktop organic CTR curve in [0.0, 1.0] fraction units (pos 1 = 0.276, pos 2 = 0.158, pos 3 = 0.110, decaying across positions 4-20). Replace with your site's own historical GSC baseline via --curve-json.",
+          "loaded_from": "ctr_curve_default.json",
+          "disclaimer": "Synthesized configurable heuristic benchmark curve — NOT an official Google spec, guarantee, or ranking factor. SERP features (AI Overviews, local packs, ads, sitelinks) shift real CTR materially by vertical and query intent; override via --curve-json for site-specific calibration."
+        },
+        "widths_source": {
+          "schema": "geo-seo-kit.serp-font-widths.v1",
+          "version": "1.1.0",
+          "loaded_from": "serp_font_widths.json",
+          "thresholds": {
+            "desktop_title_warn_px": 560.0,
+            "desktop_title_truncate_px": 600.0,
+            "mobile_title_truncate_px": 600.0,
+            "title_too_short_px": 180.0,
+            "desktop_desc_warn_px": 990.0,
+            "desktop_desc_truncate_px": 1050.0,
+            "mobile_desc_truncate_px": 680.0,
+            "desc_too_short_px": 320.0
+          },
+          "disclaimer": "Approximate SERP pixel-width estimate. Heuristic thresholds (~560-600px desktop title at 20px Arial, ~600px mobile title, ~990-1050px 2-line desktop description at 14px Arial, ~680px mobile description) are empirical SERP truncation estimates, NOT official Google limits. Measured against Headless Chromium Canvas (400 20px Arial) on a 20-string diverse corpus (English, kerning pairs like 'AVATAR To Wear', accented Latin, CJK, emoji): p50=1.99px, p95=12.82px, max=14.92px. Override via --widths-json."
+        },
+        "thresholds": {
+          "min_impressions": 50,
+          "max_position": 20.0,
+          "deficit_ratio": 0.65,
+          "min_missed_clicks": 0.0,
+          "include_snippet_issues": true,
+          "ctr_mismatch_tolerance": 0.01,
+          "desktop_title_warn_px": 560.0,
+          "desktop_title_truncate_px": 600.0
+        },
+        "summary": {
+          "total_gsc_rows": 2,
+          "skipped_generative_ai_rows": 0,
+          "skipped_out_of_range_rows": 0,
+          "skipped_invalid_rows": 0,
+          "ctr_mismatch_warnings": 0,
+          "flagged_opportunities": 2,
+          "ctr_underperforming_count": 2,
+          "below_impressions_skipped": 0,
+          "total_estimated_missed_clicks": 417.0,
+          "pages_audited": 2,
+          "pages_with_snippet_issues": 2,
+          "low_width_confidence_pages": 0,
+          "titles_truncated_desktop": 2,
+          "titles_truncation_risk": 0,
+          "descs_truncated_desktop": 0
+        },
+        "pagination": {
+          "total_rows": 2,
+          "returned_rows": 2,
+          "total_opportunities": 2,
+          "returned_opportunities": 2,
+          "total_page_snippets": 2,
+          "returned_page_snippets": 2,
+          "page_snippets_truncated": false,
+          "offset": 0,
+          "limit": 500,
+          "next_offset": null,
+          "byte_capped": false,
+          "max_response_bytes": 2000000,
+          "truncated": false,
+          "summary_only": false
+        },
+        "opportunities": [
+          {
+            "url": "https://example.com/pricing",
+            "canonical_url": "https://example.com/pricing",
+            "query": "example enterprise pricing",
+            "scope": "web",
+            "clicks": 12,
+            "impressions": 1000,
+            "actual_ctr": 0.012,
+            "supplied_ctr": 0.012,
+            "expected_ctr": 0.276,
+            "ctr_gap": 0.264,
+            "ctr_mismatch_warning": null,
+            "estimated_missed_clicks": 264.0,
+            "opportunity_score": 274.0,
+            "position": 1.0,
+            "ctr_underperforming": true,
+            "snippet_joined": true,
+            "title": "Acme Pricing 2026: Transparent Enterprise Plans, Dedicated Support, Custom SLAs, and Global Security Controls",
+            "title_px": 1014.86,
+            "title_width_confidence": "high",
+            "desc_px": 63.04,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 1014.86px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 63.04px is below 320.0px."
+              }
+            ],
+            "flagged": true,
+            "flag_reasons": [
+              "ctr_below_curve",
+              "title_truncated_desktop"
+            ]
+          },
+          {
+            "url": "https://example.com/guide",
+            "canonical_url": "https://example.com/guide",
+            "query": "example compliance guide",
+            "scope": "web",
+            "clicks": 5,
+            "impressions": 1000,
+            "actual_ctr": 0.005,
+            "supplied_ctr": 0.005,
+            "expected_ctr": 0.158,
+            "ctr_gap": 0.153,
+            "ctr_mismatch_warning": null,
+            "estimated_missed_clicks": 153.0,
+            "opportunity_score": 163.0,
+            "position": 2.0,
+            "ctr_underperforming": true,
+            "snippet_joined": true,
+            "title": "Example Compliance Guide 2026: Complete Checklist and Reference Manual for Enterprise Teams Worldwide",
+            "title_px": 980.34,
+            "title_width_confidence": "high",
+            "desc_px": 108.97,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 980.34px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 108.97px is below 320.0px."
+              }
+            ],
+            "flagged": true,
+            "flag_reasons": [
+              "ctr_below_curve",
+              "title_truncated_desktop"
+            ]
+          }
+        ],
+        "page_snippets": [
+          {
+            "url": "https://example.com/guide",
+            "canonical_url": "https://example.com/guide",
+            "title": "Example Compliance Guide 2026: Complete Checklist and Reference Manual for Enterprise Teams Worldwide",
+            "title_chars": 101,
+            "title_px": 980.34,
+            "title_width_confidence": "high",
+            "meta_description": "Short description.",
+            "desc_chars": 18,
+            "desc_px": 108.97,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_flagged": true,
+            "issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 980.34px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 108.97px is below 320.0px."
+              }
+            ]
+          },
+          {
+            "url": "https://example.com/pricing",
+            "canonical_url": "https://example.com/pricing",
+            "title": "Acme Pricing 2026: Transparent Enterprise Plans, Dedicated Support, Custom SLAs, and Global Security Controls",
+            "title_chars": 109,
+            "title_px": 1014.86,
+            "title_width_confidence": "high",
+            "meta_description": "Too short.",
+            "desc_chars": 10,
+            "desc_px": 63.04,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_flagged": true,
+            "issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 1014.86px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 63.04px is below 320.0px."
+              }
+            ]
+          }
+        ],
+        "rows": [
+          {
+            "url": "https://example.com/pricing",
+            "canonical_url": "https://example.com/pricing",
+            "query": "example enterprise pricing",
+            "scope": "web",
+            "clicks": 12,
+            "impressions": 1000,
+            "actual_ctr": 0.012,
+            "supplied_ctr": 0.012,
+            "expected_ctr": 0.276,
+            "ctr_gap": 0.264,
+            "ctr_mismatch_warning": null,
+            "estimated_missed_clicks": 264.0,
+            "opportunity_score": 274.0,
+            "position": 1.0,
+            "ctr_underperforming": true,
+            "snippet_joined": true,
+            "title": "Acme Pricing 2026: Transparent Enterprise Plans, Dedicated Support, Custom SLAs, and Global Security Controls",
+            "title_px": 1014.86,
+            "title_width_confidence": "high",
+            "desc_px": 63.04,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 1014.86px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 63.04px is below 320.0px."
+              }
+            ],
+            "flagged": true,
+            "flag_reasons": [
+              "ctr_below_curve",
+              "title_truncated_desktop"
+            ]
+          },
+          {
+            "url": "https://example.com/guide",
+            "canonical_url": "https://example.com/guide",
+            "query": "example compliance guide",
+            "scope": "web",
+            "clicks": 5,
+            "impressions": 1000,
+            "actual_ctr": 0.005,
+            "supplied_ctr": 0.005,
+            "expected_ctr": 0.158,
+            "ctr_gap": 0.153,
+            "ctr_mismatch_warning": null,
+            "estimated_missed_clicks": 153.0,
+            "opportunity_score": 163.0,
+            "position": 2.0,
+            "ctr_underperforming": true,
+            "snippet_joined": true,
+            "title": "Example Compliance Guide 2026: Complete Checklist and Reference Manual for Enterprise Teams Worldwide",
+            "title_px": 980.34,
+            "title_width_confidence": "high",
+            "desc_px": 108.97,
+            "desc_width_confidence": "high",
+            "width_confidence": "high",
+            "width_confidence_note": null,
+            "snippet_issues": [
+              {
+                "code": "title_truncated_desktop",
+                "severity": "high",
+                "message": "Estimated title width 980.34px exceeds ~600.0px desktop truncation heuristic."
+              },
+              {
+                "code": "desc_too_short",
+                "severity": "low",
+                "message": "Estimated description width 108.97px is below 320.0px."
+              }
+            ],
+            "flagged": true,
+            "flag_reasons": [
+              "ctr_below_curve",
+              "title_truncated_desktop"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "crawl-status",
+      "family": "crawl-status.v1",
+      "payload": {
+        "schema": "geo-seo-kit.crawl-status.v1",
+        "urls": [
+          {
+            "url": "https://example.com/signup",
+            "status_code": 200,
+            "final_url": "https://example.com/signup"
+          },
+          {
+            "url": "https://example.com/waitlist",
+            "status_code": 200,
+            "final_url": "https://example.com/waitlist"
+          }
+        ]
+      }
+    },
+    {
+      "label": "cro-audit",
+      "family": "cro-audit",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.cro-audit.v1",
+        "page_type_rules_version": "1.1.0",
+        "placement_model": "static_html_opening_dom",
+        "crawl_status_applied": true,
+        "disclaimer": "Static HTML audit evaluates opening-DOM placement (<= 1,200 visible chars inside <main>/<body> and before the 2nd <h2>), excludes <head>/<title>, hidden/disabled/aria-hidden/display:none/visibility:hidden controls (on self or ancestor), cookie/consent/auth/search/utility controls, and performs zero network checks unless crawl_status JSON is supplied.",
+        "summary": {
+          "total_pages": 4,
+          "passed_pages": 3,
+          "failed_pages": 1,
+          "pass_rate_pct": 75.0,
+          "excluded_unusable_ctas_total": 0,
+          "by_page_type": {
+            "landing": {
+              "total": 2,
+              "passed": 1,
+              "failed": 1
+            },
+            "research": {
+              "total": 1,
+              "passed": 1,
+              "failed": 0
+            },
+            "coming-soon": {
+              "total": 1,
+              "passed": 1,
+              "failed": 0
+            }
+          }
+        },
+        "evaluation_metrics": null,
+        "finding_level_metrics": null,
+        "pages": [
+          {
+            "url": "https://example.com/",
+            "page_type": "landing",
+            "passed": true,
+            "has_primary_cta": true,
+            "scope_container": "main",
+            "visible_chars": 50,
+            "h2_count": 0,
+            "opening_dom_cta": {
+              "found": true,
+              "count": 1,
+              "rule": "char_offset <= 1200 AND h2_count_before < 2",
+              "first_match": {
+                "tag": "a",
+                "text": "Get Started",
+                "href": "/signup",
+                "char_offset": 38,
+                "h2_count_before": 0
+              }
+            },
+            "signals": {
+              "cta_mode": "primary",
+              "valid_cta_count": 1,
+              "broken_cta_count": 0,
+              "dead_cta_target_count": 0,
+              "excluded_unusable_cta_count": 0,
+              "conversion_form_count": 0,
+              "max_form_fields_observed": 0,
+              "has_trust_signal": true,
+              "has_pricing_clarity": false,
+              "has_source_credibility": false
+            },
+            "exemptions": [
+              "pricing_table_optional"
+            ],
+            "findings": []
+          },
+          {
+            "url": "https://example.com/study",
+            "page_type": "research",
+            "passed": true,
+            "has_primary_cta": true,
+            "scope_container": "main",
+            "visible_chars": 57,
+            "h2_count": 0,
+            "opening_dom_cta": {
+              "found": true,
+              "count": 1,
+              "rule": "char_offset <= 1200 AND h2_count_before < 2",
+              "first_match": {
+                "tag": "a",
+                "text": "Explore the tool",
+                "href": "/tools/calc",
+                "char_offset": 40,
+                "h2_count_before": 0
+              }
+            },
+            "signals": {
+              "cta_mode": "bridge",
+              "valid_cta_count": 1,
+              "broken_cta_count": 0,
+              "dead_cta_target_count": 0,
+              "excluded_unusable_cta_count": 0,
+              "conversion_form_count": 0,
+              "max_form_fields_observed": 0,
+              "has_trust_signal": false,
+              "has_pricing_clarity": false,
+              "has_source_credibility": true
+            },
+            "exemptions": [
+              "opening_dom_sales_cta_exempt",
+              "pricing_table_exempt"
+            ],
+            "findings": []
+          },
+          {
+            "url": "https://example.com/soon",
+            "page_type": "coming-soon",
+            "passed": true,
+            "has_primary_cta": true,
+            "scope_container": "main",
+            "visible_chars": 29,
+            "h2_count": 0,
+            "opening_dom_cta": {
+              "found": true,
+              "count": 1,
+              "rule": "char_offset <= 1200 AND h2_count_before < 2",
+              "first_match": {
+                "tag": "a",
+                "text": "Join the waitlist",
+                "href": "/waitlist",
+                "char_offset": 11,
+                "h2_count_before": 0
+              }
+            },
+            "signals": {
+              "cta_mode": "waitlist_or_contact",
+              "valid_cta_count": 1,
+              "broken_cta_count": 0,
+              "dead_cta_target_count": 0,
+              "excluded_unusable_cta_count": 0,
+              "conversion_form_count": 0,
+              "max_form_fields_observed": 0,
+              "has_trust_signal": false,
+              "has_pricing_clarity": false,
+              "has_source_credibility": false
+            },
+            "exemptions": [
+              "pricing_cta_exempt",
+              "checkout_flow_exempt",
+              "testimonials_exempt"
+            ],
+            "findings": []
+          },
+          {
+            "url": "https://example.com/no-cta",
+            "page_type": "landing",
+            "passed": false,
+            "has_primary_cta": false,
+            "scope_container": "main",
+            "visible_chars": 28,
+            "h2_count": 0,
+            "opening_dom_cta": {
+              "found": false,
+              "count": 0,
+              "rule": "char_offset <= 1200 AND h2_count_before < 2",
+              "first_match": null
+            },
+            "signals": {
+              "cta_mode": "primary",
+              "valid_cta_count": 0,
+              "broken_cta_count": 0,
+              "dead_cta_target_count": 0,
+              "excluded_unusable_cta_count": 0,
+              "conversion_form_count": 0,
+              "max_form_fields_observed": 0,
+              "has_trust_signal": false,
+              "has_pricing_clarity": false,
+              "has_source_credibility": false
+            },
+            "exemptions": [
+              "pricing_table_optional"
+            ],
+            "findings": [
+              {
+                "code": "missing_opening_dom_cta",
+                "severity": "high",
+                "message": "No valid visible/operable primary CTA found in static HTML primary content."
+              },
+              {
+                "code": "missing_trust_signal",
+                "severity": "medium",
+                "message": "No deterministic trust/proof/risk-reversal signal detected for page_type='landing'."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "cohort-retention",
+      "family": "cohort-retention",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.cohort-retention.v1",
+        "currency": "USD",
+        "reference_ts_utc": "2026-12-16T00:00:00Z",
+        "reference_exclusive_utc": "2026-12-16T00:00:00Z",
+        "cutoff_semantics": "exclusive_next_day_utc",
+        "d7_cutoff_utc": "2026-12-09T00:00:00Z",
+        "d30_cutoff_utc": "2026-11-16T00:00:00Z",
+        "total_input_users": 2,
+        "included_users": 2,
+        "future_first_touch_excluded": 0,
+        "post_reference_signups_excluded": 0,
+        "post_reference_paid_excluded": 0,
+        "post_reference_activity_excluded": 0,
+        "post_reference_revenue_excluded_usd": 0.0,
+        "warnings": [],
+        "overall": {
+          "currency": "USD",
+          "users": 2,
+          "users_acquired": 2,
+          "signups": 2,
+          "paid_users": 2,
+          "paid_from_signups": 2,
+          "direct_paid_users": 0,
+          "post_reference_signups_excluded": 0,
+          "post_reference_paid_excluded": 0,
+          "post_reference_activity_excluded": 0,
+          "post_reference_revenue_excluded_usd": 0.0,
+          "total_revenue_usd": 148.0,
+          "visit_to_signup_pct": 100.0,
+          "conversion_rate_pct": 100.0,
+          "signup_to_paid_pct": 100.0,
+          "arpu_usd": 74.0,
+          "arppu_usd": 74.0,
+          "d7_eligible_users": 2,
+          "d7_retained_users": 2,
+          "d7_right_censored_excluded": 0,
+          "d7_retention_pct": 100.0,
+          "d30_eligible_users": 0,
+          "d30_retained_users": 0,
+          "d30_right_censored_excluded": 2,
+          "d30_retention_pct": null
+        },
+        "ai_engines_combined": {
+          "currency": "USD",
+          "users": 2,
+          "users_acquired": 2,
+          "signups": 2,
+          "paid_users": 2,
+          "paid_from_signups": 2,
+          "direct_paid_users": 0,
+          "post_reference_signups_excluded": 0,
+          "post_reference_paid_excluded": 0,
+          "post_reference_activity_excluded": 0,
+          "post_reference_revenue_excluded_usd": 0.0,
+          "total_revenue_usd": 148.0,
+          "visit_to_signup_pct": 100.0,
+          "conversion_rate_pct": 100.0,
+          "signup_to_paid_pct": 100.0,
+          "arpu_usd": 74.0,
+          "arppu_usd": 74.0,
+          "d7_eligible_users": 2,
+          "d7_retained_users": 2,
+          "d7_right_censored_excluded": 0,
+          "d7_retention_pct": 100.0,
+          "d30_eligible_users": 0,
+          "d30_retained_users": 0,
+          "d30_right_censored_excluded": 2,
+          "d30_retention_pct": null
+        },
+        "engines": {
+          "chatgpt": {
+            "currency": "USD",
+            "users": 1,
+            "users_acquired": 1,
+            "signups": 1,
+            "paid_users": 1,
+            "paid_from_signups": 1,
+            "direct_paid_users": 0,
+            "post_reference_signups_excluded": 0,
+            "post_reference_paid_excluded": 0,
+            "post_reference_activity_excluded": 0,
+            "post_reference_revenue_excluded_usd": 0.0,
+            "total_revenue_usd": 49.0,
+            "visit_to_signup_pct": 100.0,
+            "conversion_rate_pct": 100.0,
+            "signup_to_paid_pct": 100.0,
+            "arpu_usd": 49.0,
+            "arppu_usd": 49.0,
+            "d7_eligible_users": 1,
+            "d7_retained_users": 1,
+            "d7_right_censored_excluded": 0,
+            "d7_retention_pct": 100.0,
+            "d30_eligible_users": 0,
+            "d30_retained_users": 0,
+            "d30_right_censored_excluded": 1,
+            "d30_retention_pct": null
+          },
+          "perplexity": {
+            "currency": "USD",
+            "users": 1,
+            "users_acquired": 1,
+            "signups": 1,
+            "paid_users": 1,
+            "paid_from_signups": 1,
+            "direct_paid_users": 0,
+            "post_reference_signups_excluded": 0,
+            "post_reference_paid_excluded": 0,
+            "post_reference_activity_excluded": 0,
+            "post_reference_revenue_excluded_usd": 0.0,
+            "total_revenue_usd": 99.0,
+            "visit_to_signup_pct": 100.0,
+            "conversion_rate_pct": 100.0,
+            "signup_to_paid_pct": 100.0,
+            "arpu_usd": 99.0,
+            "arppu_usd": 99.0,
+            "d7_eligible_users": 1,
+            "d7_retained_users": 1,
+            "d7_right_censored_excluded": 0,
+            "d7_retention_pct": 100.0,
+            "d30_eligible_users": 0,
+            "d30_retained_users": 0,
+            "d30_right_censored_excluded": 1,
+            "d30_retention_pct": null
+          }
+        },
+        "conversion_rate_by_engine": {
+          "chatgpt": 100.0,
+          "perplexity": 100.0
+        },
+        "signup_to_paid_pct_by_engine": {
+          "chatgpt": 100.0,
+          "perplexity": 100.0
+        },
+        "direct_paid_users_by_engine": {
+          "chatgpt": 0,
+          "perplexity": 0
+        },
+        "arpu_by_engine": {
+          "chatgpt": 49.0,
+          "perplexity": 99.0
+        },
+        "d7_retention_by_engine": {
+          "chatgpt": 100.0,
+          "perplexity": 100.0
+        },
+        "d30_retention_by_engine": {
+          "chatgpt": null,
+          "perplexity": null
+        }
+      }
+    },
+    {
+      "label": "cohort-history",
+      "family": "cohort-history.v1",
+      "payload": {
+        "version": 1,
+        "schema": "geo-seo-kit.cohort-history.v1",
+        "updated_at_utc": "2026-12-19T04:38:26Z",
+        "entries": [
+          {
+            "date": "2026-12-08",
+            "brand": "acme.example",
+            "recorded_at_utc": "2026-12-19T04:38:26Z",
+            "reference_ts_utc": "2026-12-16T00:00:00Z",
+            "currency": "USD",
+            "overall": {
+              "currency": "USD",
+              "users": 2,
+              "users_acquired": 2,
+              "signups": 2,
+              "paid_users": 2,
+              "paid_from_signups": 2,
+              "direct_paid_users": 0,
+              "post_reference_signups_excluded": 0,
+              "post_reference_paid_excluded": 0,
+              "post_reference_activity_excluded": 0,
+              "post_reference_revenue_excluded_usd": 0.0,
+              "total_revenue_usd": 148.0,
+              "visit_to_signup_pct": 100.0,
+              "conversion_rate_pct": 100.0,
+              "signup_to_paid_pct": 100.0,
+              "arpu_usd": 74.0,
+              "arppu_usd": 74.0,
+              "d7_eligible_users": 2,
+              "d7_retained_users": 2,
+              "d7_right_censored_excluded": 0,
+              "d7_retention_pct": 100.0,
+              "d30_eligible_users": 0,
+              "d30_retained_users": 0,
+              "d30_right_censored_excluded": 2,
+              "d30_retention_pct": null
+            },
+            "ai_engines_combined": {
+              "currency": "USD",
+              "users": 2,
+              "users_acquired": 2,
+              "signups": 2,
+              "paid_users": 2,
+              "paid_from_signups": 2,
+              "direct_paid_users": 0,
+              "post_reference_signups_excluded": 0,
+              "post_reference_paid_excluded": 0,
+              "post_reference_activity_excluded": 0,
+              "post_reference_revenue_excluded_usd": 0.0,
+              "total_revenue_usd": 148.0,
+              "visit_to_signup_pct": 100.0,
+              "conversion_rate_pct": 100.0,
+              "signup_to_paid_pct": 100.0,
+              "arpu_usd": 74.0,
+              "arppu_usd": 74.0,
+              "d7_eligible_users": 2,
+              "d7_retained_users": 2,
+              "d7_right_censored_excluded": 0,
+              "d7_retention_pct": 100.0,
+              "d30_eligible_users": 0,
+              "d30_retained_users": 0,
+              "d30_right_censored_excluded": 2,
+              "d30_retention_pct": null
+            },
+            "engine_cohorts": {
+              "chatgpt": {
+                "currency": "USD",
+                "users": 1,
+                "users_acquired": 1,
+                "signups": 1,
+                "paid_users": 1,
+                "paid_from_signups": 1,
+                "direct_paid_users": 0,
+                "post_reference_signups_excluded": 0,
+                "post_reference_paid_excluded": 0,
+                "post_reference_activity_excluded": 0,
+                "post_reference_revenue_excluded_usd": 0.0,
+                "total_revenue_usd": 49.0,
+                "visit_to_signup_pct": 100.0,
+                "conversion_rate_pct": 100.0,
+                "signup_to_paid_pct": 100.0,
+                "arpu_usd": 49.0,
+                "arppu_usd": 49.0,
+                "d7_eligible_users": 1,
+                "d7_retained_users": 1,
+                "d7_right_censored_excluded": 0,
+                "d7_retention_pct": 100.0,
+                "d30_eligible_users": 0,
+                "d30_retained_users": 0,
+                "d30_right_censored_excluded": 1,
+                "d30_retention_pct": null
+              },
+              "perplexity": {
+                "currency": "USD",
+                "users": 1,
+                "users_acquired": 1,
+                "signups": 1,
+                "paid_users": 1,
+                "paid_from_signups": 1,
+                "direct_paid_users": 0,
+                "post_reference_signups_excluded": 0,
+                "post_reference_paid_excluded": 0,
+                "post_reference_activity_excluded": 0,
+                "post_reference_revenue_excluded_usd": 0.0,
+                "total_revenue_usd": 99.0,
+                "visit_to_signup_pct": 100.0,
+                "conversion_rate_pct": 100.0,
+                "signup_to_paid_pct": 100.0,
+                "arpu_usd": 99.0,
+                "arppu_usd": 99.0,
+                "d7_eligible_users": 1,
+                "d7_retained_users": 1,
+                "d7_right_censored_excluded": 0,
+                "d7_retention_pct": 100.0,
+                "d30_eligible_users": 0,
+                "d30_retained_users": 0,
+                "d30_right_censored_excluded": 1,
+                "d30_retention_pct": null
+              }
+            }
+          },
+          {
+            "date": "2026-12-15",
+            "brand": "acme.example",
+            "recorded_at_utc": "2026-12-19T04:38:26Z",
+            "reference_ts_utc": "2026-12-16T00:00:00Z",
+            "currency": "USD",
+            "overall": {
+              "currency": "USD",
+              "users": 2,
+              "users_acquired": 2,
+              "signups": 2,
+              "paid_users": 2,
+              "paid_from_signups": 2,
+              "direct_paid_users": 0,
+              "post_reference_signups_excluded": 0,
+              "post_reference_paid_excluded": 0,
+              "post_reference_activity_excluded": 0,
+              "post_reference_revenue_excluded_usd": 0.0,
+              "total_revenue_usd": 148.0,
+              "visit_to_signup_pct": 100.0,
+              "conversion_rate_pct": 100.0,
+              "signup_to_paid_pct": 100.0,
+              "arpu_usd": 74.0,
+              "arppu_usd": 74.0,
+              "d7_eligible_users": 2,
+              "d7_retained_users": 2,
+              "d7_right_censored_excluded": 0,
+              "d7_retention_pct": 100.0,
+              "d30_eligible_users": 0,
+              "d30_retained_users": 0,
+              "d30_right_censored_excluded": 2,
+              "d30_retention_pct": null
+            },
+            "ai_engines_combined": {
+              "currency": "USD",
+              "users": 2,
+              "users_acquired": 2,
+              "signups": 2,
+              "paid_users": 2,
+              "paid_from_signups": 2,
+              "direct_paid_users": 0,
+              "post_reference_signups_excluded": 0,
+              "post_reference_paid_excluded": 0,
+              "post_reference_activity_excluded": 0,
+              "post_reference_revenue_excluded_usd": 0.0,
+              "total_revenue_usd": 148.0,
+              "visit_to_signup_pct": 100.0,
+              "conversion_rate_pct": 100.0,
+              "signup_to_paid_pct": 100.0,
+              "arpu_usd": 74.0,
+              "arppu_usd": 74.0,
+              "d7_eligible_users": 2,
+              "d7_retained_users": 2,
+              "d7_right_censored_excluded": 0,
+              "d7_retention_pct": 100.0,
+              "d30_eligible_users": 0,
+              "d30_retained_users": 0,
+              "d30_right_censored_excluded": 2,
+              "d30_retention_pct": null
+            },
+            "engine_cohorts": {
+              "chatgpt": {
+                "currency": "USD",
+                "users": 1,
+                "users_acquired": 1,
+                "signups": 1,
+                "paid_users": 1,
+                "paid_from_signups": 1,
+                "direct_paid_users": 0,
+                "post_reference_signups_excluded": 0,
+                "post_reference_paid_excluded": 0,
+                "post_reference_activity_excluded": 0,
+                "post_reference_revenue_excluded_usd": 0.0,
+                "total_revenue_usd": 49.0,
+                "visit_to_signup_pct": 100.0,
+                "conversion_rate_pct": 100.0,
+                "signup_to_paid_pct": 100.0,
+                "arpu_usd": 49.0,
+                "arppu_usd": 49.0,
+                "d7_eligible_users": 1,
+                "d7_retained_users": 1,
+                "d7_right_censored_excluded": 0,
+                "d7_retention_pct": 100.0,
+                "d30_eligible_users": 0,
+                "d30_retained_users": 0,
+                "d30_right_censored_excluded": 1,
+                "d30_retention_pct": null
+              },
+              "perplexity": {
+                "currency": "USD",
+                "users": 1,
+                "users_acquired": 1,
+                "signups": 1,
+                "paid_users": 1,
+                "paid_from_signups": 1,
+                "direct_paid_users": 0,
+                "post_reference_signups_excluded": 0,
+                "post_reference_paid_excluded": 0,
+                "post_reference_activity_excluded": 0,
+                "post_reference_revenue_excluded_usd": 0.0,
+                "total_revenue_usd": 99.0,
+                "visit_to_signup_pct": 100.0,
+                "conversion_rate_pct": 100.0,
+                "signup_to_paid_pct": 100.0,
+                "arpu_usd": 99.0,
+                "arppu_usd": 99.0,
+                "d7_eligible_users": 1,
+                "d7_retained_users": 1,
+                "d7_right_censored_excluded": 0,
+                "d7_retention_pct": 100.0,
+                "d30_eligible_users": 0,
+                "d30_retained_users": 0,
+                "d30_right_censored_excluded": 1,
+                "d30_retention_pct": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "gsc-page-archive-complete",
+      "family": "gsc-page-archive.v1",
+      "payload": {
+        "version": 1,
+        "schema": "geo-seo-kit.gsc-page-archive.v1",
+        "granularity": "page",
+        "site": "https://example.com",
+        "updated_at_utc": "2026-12-19T04:38:26Z",
+        "windows": [
+          {
+            "site": "https://example.com",
+            "window_start": "2026-09-23",
+            "window_end": "2026-10-20",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/decaying-alpha",
+                "non_brand_clicks": 120,
+                "clicks": 120,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 2400,
+                "date_modified": "2026-06-01"
+              },
+              {
+                "url": "https://example.com/guide/decaying-beta",
+                "non_brand_clicks": 140,
+                "clicks": 140,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 2800,
+                "date_modified": "2026-05-15"
+              },
+              {
+                "url": "https://example.com/guide/healthy",
+                "non_brand_clicks": 80,
+                "clicks": 80,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1600,
+                "date_modified": "2026-06-01"
+              }
+            ]
+          },
+          {
+            "site": "https://example.com",
+            "window_start": "2026-10-21",
+            "window_end": "2026-11-17",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/decaying-alpha",
+                "non_brand_clicks": 90,
+                "clicks": 90,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1800,
+                "date_modified": "2026-06-01"
+              },
+              {
+                "url": "https://example.com/guide/decaying-beta",
+                "non_brand_clicks": 100,
+                "clicks": 100,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 2000,
+                "date_modified": "2026-05-15"
+              },
+              {
+                "url": "https://example.com/guide/healthy",
+                "non_brand_clicks": 82,
+                "clicks": 82,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1640,
+                "date_modified": "2026-06-01"
+              }
+            ]
+          },
+          {
+            "site": "https://example.com",
+            "window_start": "2026-11-18",
+            "window_end": "2026-12-15",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/decaying-alpha",
+                "non_brand_clicks": 48,
+                "clicks": 48,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 960,
+                "date_modified": "2026-06-01"
+              },
+              {
+                "url": "https://example.com/guide/decaying-beta",
+                "non_brand_clicks": 55,
+                "clicks": 55,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1100,
+                "date_modified": "2026-05-15"
+              },
+              {
+                "url": "https://example.com/guide/healthy",
+                "non_brand_clicks": 85,
+                "clicks": 85,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1700,
+                "date_modified": "2026-06-01"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "gsc-page-archive-partial",
+      "family": "gsc-page-archive.v1",
+      "payload": {
+        "version": 1,
+        "schema": "geo-seo-kit.gsc-page-archive.v1",
+        "granularity": "page",
+        "site": "https://example.com",
+        "updated_at_utc": "2026-12-19T04:38:26Z",
+        "windows": [
+          {
+            "site": "https://example.com",
+            "window_start": "2026-09-23",
+            "window_end": "2026-10-20",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/complete-page",
+                "non_brand_clicks": 120,
+                "clicks": 120,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 2000,
+                "date_modified": "2026-07-15"
+              },
+              {
+                "url": "https://example.com/guide/partial-page",
+                "non_brand_clicks": 100,
+                "clicks": 100,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1700,
+                "date_modified": "2026-08-01"
+              }
+            ]
+          },
+          {
+            "site": "https://example.com",
+            "window_start": "2026-10-21",
+            "window_end": "2026-11-17",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/complete-page",
+                "non_brand_clicks": 90,
+                "clicks": 90,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1600,
+                "date_modified": null
+              },
+              {
+                "url": "https://example.com/guide/partial-page",
+                "non_brand_clicks": null,
+                "clicks": null,
+                "clicks_complete": false,
+                "observed_clicks_partial": 70,
+                "impressions": 1380,
+                "date_modified": null
+              }
+            ]
+          },
+          {
+            "site": "https://example.com",
+            "window_start": "2026-11-18",
+            "window_end": "2026-12-15",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null,
+            "archived_at_utc": "2026-12-19T04:38:26Z",
+            "records": [
+              {
+                "url": "https://example.com/guide/complete-page",
+                "non_brand_clicks": 60,
+                "clicks": 60,
+                "clicks_complete": true,
+                "observed_clicks_partial": null,
+                "impressions": 1200,
+                "date_modified": null
+              },
+              {
+                "url": "https://example.com/guide/partial-page",
+                "non_brand_clicks": null,
+                "clicks": null,
+                "clicks_complete": false,
+                "observed_clicks_partial": 40,
+                "impressions": 1050,
+                "date_modified": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "content-decay",
+      "family": "content-decay",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.content-decay.v1",
+        "granularity": "page",
+        "reference_date": "2026-12-18",
+        "window_days": 28,
+        "windows_comparable": true,
+        "windows": [
+          {
+            "window_id": "2026-09-23..2026-10-20",
+            "window_start": "2026-09-23",
+            "window_end": "2026-10-20",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null
+          },
+          {
+            "window_id": "2026-10-21..2026-11-17",
+            "window_start": "2026-10-21",
+            "window_end": "2026-11-17",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null
+          },
+          {
+            "window_id": "2026-11-18..2026-12-15",
+            "window_start": "2026-11-18",
+            "window_end": "2026-12-15",
+            "window_days": 28,
+            "finalized": true,
+            "brand_filter_mode": "gsc_branded_classification",
+            "brand_regex": null,
+            "classifier_id": null
+          }
+        ],
+        "thresholds": {
+          "drop_threshold_pct": 15.0,
+          "drop_threshold_ratio": 0.15,
+          "comparison_mode": "unrounded_float_strict_gt",
+          "consecutive_windows_required": 2,
+          "min_baseline_clicks": 20,
+          "stale_days_enrichment_only": 90,
+          "gsc_finalization_lag_days": 3
+        },
+        "warnings": [],
+        "summary": {
+          "total_evaluated": 3,
+          "decay_flagged_count": 2,
+          "healthy_count": 1,
+          "recovered_blip_count": 0,
+          "stabilized_after_drop_count": 0,
+          "single_window_drop_watch_count": 0,
+          "insufficient_baseline_count": 0,
+          "incomplete_window_count": 0,
+          "incomparable_windows_count": 0,
+          "stale_healthy_not_flagged_count": 1
+        },
+        "flagged": [
+          {
+            "target": "https://example.com/guide/decaying-beta",
+            "granularity": "page",
+            "evaluated_windows": [
+              "2026-09-23..2026-10-20",
+              "2026-10-21..2026-11-17",
+              "2026-11-18..2026-12-15"
+            ],
+            "window_clicks": {
+              "2026-09-23..2026-10-20": 140,
+              "2026-10-21..2026-11-17": 100,
+              "2026-11-18..2026-12-15": 55
+            },
+            "baseline_clicks": 140,
+            "mid_clicks": 100,
+            "latest_clicks": 55,
+            "step1_drop_ratio": 0.2857142857142857,
+            "step2_drop_ratio": 0.45,
+            "step1_delta_pct": -28.57,
+            "step2_delta_pct": -45.0,
+            "cumulative_delta_pct": -60.71,
+            "date_modified": "2026-05-15",
+            "date_modified_source": "archive_inline",
+            "days_since_modified": 217,
+            "stale_gt_threshold": true,
+            "decay_flagged": true,
+            "status": "decaying",
+            "enrichment_note": "decay_accelerated_by_stale_content",
+            "staleness_multiplier": 1.5,
+            "priority_score": 450.66,
+            "priority_tier": "critical"
+          },
+          {
+            "target": "https://example.com/guide/decaying-alpha",
+            "granularity": "page",
+            "evaluated_windows": [
+              "2026-09-23..2026-10-20",
+              "2026-10-21..2026-11-17",
+              "2026-11-18..2026-12-15"
+            ],
+            "window_clicks": {
+              "2026-09-23..2026-10-20": 120,
+              "2026-10-21..2026-11-17": 90,
+              "2026-11-18..2026-12-15": 48
+            },
+            "baseline_clicks": 120,
+            "mid_clicks": 90,
+            "latest_clicks": 48,
+            "step1_drop_ratio": 0.25,
+            "step2_drop_ratio": 0.4666666666666667,
+            "step1_delta_pct": -25.0,
+            "step2_delta_pct": -46.67,
+            "cumulative_delta_pct": -60.0,
+            "date_modified": "2026-06-01",
+            "date_modified_source": "archive_inline",
+            "days_since_modified": 200,
+            "stale_gt_threshold": true,
+            "decay_flagged": true,
+            "status": "decaying",
+            "enrichment_note": "decay_accelerated_by_stale_content",
+            "staleness_multiplier": 1.5,
+            "priority_score": 431.62,
+            "priority_tier": "critical"
+          }
+        ],
+        "all_items": [
+          {
+            "target": "https://example.com/guide/decaying-alpha",
+            "granularity": "page",
+            "evaluated_windows": [
+              "2026-09-23..2026-10-20",
+              "2026-10-21..2026-11-17",
+              "2026-11-18..2026-12-15"
+            ],
+            "window_clicks": {
+              "2026-09-23..2026-10-20": 120,
+              "2026-10-21..2026-11-17": 90,
+              "2026-11-18..2026-12-15": 48
+            },
+            "baseline_clicks": 120,
+            "mid_clicks": 90,
+            "latest_clicks": 48,
+            "step1_drop_ratio": 0.25,
+            "step2_drop_ratio": 0.4666666666666667,
+            "step1_delta_pct": -25.0,
+            "step2_delta_pct": -46.67,
+            "cumulative_delta_pct": -60.0,
+            "date_modified": "2026-06-01",
+            "date_modified_source": "archive_inline",
+            "days_since_modified": 200,
+            "stale_gt_threshold": true,
+            "decay_flagged": true,
+            "status": "decaying",
+            "enrichment_note": "decay_accelerated_by_stale_content",
+            "staleness_multiplier": 1.5,
+            "priority_score": 431.62,
+            "priority_tier": "critical"
+          },
+          {
+            "target": "https://example.com/guide/decaying-beta",
+            "granularity": "page",
+            "evaluated_windows": [
+              "2026-09-23..2026-10-20",
+              "2026-10-21..2026-11-17",
+              "2026-11-18..2026-12-15"
+            ],
+            "window_clicks": {
+              "2026-09-23..2026-10-20": 140,
+              "2026-10-21..2026-11-17": 100,
+              "2026-11-18..2026-12-15": 55
+            },
+            "baseline_clicks": 140,
+            "mid_clicks": 100,
+            "latest_clicks": 55,
+            "step1_drop_ratio": 0.2857142857142857,
+            "step2_drop_ratio": 0.45,
+            "step1_delta_pct": -28.57,
+            "step2_delta_pct": -45.0,
+            "cumulative_delta_pct": -60.71,
+            "date_modified": "2026-05-15",
+            "date_modified_source": "archive_inline",
+            "days_since_modified": 217,
+            "stale_gt_threshold": true,
+            "decay_flagged": true,
+            "status": "decaying",
+            "enrichment_note": "decay_accelerated_by_stale_content",
+            "staleness_multiplier": 1.5,
+            "priority_score": 450.66,
+            "priority_tier": "critical"
+          },
+          {
+            "target": "https://example.com/guide/healthy",
+            "granularity": "page",
+            "evaluated_windows": [
+              "2026-09-23..2026-10-20",
+              "2026-10-21..2026-11-17",
+              "2026-11-18..2026-12-15"
+            ],
+            "window_clicks": {
+              "2026-09-23..2026-10-20": 80,
+              "2026-10-21..2026-11-17": 82,
+              "2026-11-18..2026-12-15": 85
+            },
+            "baseline_clicks": 80,
+            "mid_clicks": 82,
+            "latest_clicks": 85,
+            "step1_drop_ratio": -0.025,
+            "step2_drop_ratio": -0.036585365853658534,
+            "step1_delta_pct": 2.5,
+            "step2_delta_pct": 3.66,
+            "cumulative_delta_pct": 6.25,
+            "date_modified": "2026-06-01",
+            "date_modified_source": "archive_inline",
+            "days_since_modified": 200,
+            "stale_gt_threshold": true,
+            "decay_flagged": false,
+            "status": "healthy",
+            "enrichment_note": "evergreen_healthy_not_flagged",
+            "staleness_multiplier": 1.0,
+            "priority_score": 0.0,
+            "priority_tier": "none"
+          }
+        ]
+      }
+    },
+    {
+      "label": "passage-telemetry",
+      "family": "passage-telemetry.v1",
+      "payload": {
+        "schema": "geo-seo-kit.passage-telemetry.v1",
+        "telemetry_mode": "text_fragment_opt_in",
+        "capture_text_fragment_opt_in": true,
+        "browser_exposed_nav_directive": true,
+        "text_fragment": "Acme eligibility requirements",
+        "fallback_used": false,
+        "path": "/guide/eligibility",
+        "hash_anchor": "eligibility",
+        "referrer_host": null,
+        "ai_engine": "chatgpt",
+        "utm_source": "chatgpt.com",
+        "utm_medium": "ai_referral",
+        "utm_campaign": "docs",
+        "visible_heading_count": 2,
+        "visible_heading_ids": [
+          "top-overview",
+          "eligibility"
+        ],
+        "consent_granted": true,
+        "beacon_sent": true,
+        "beacon_blocked_reason": null
+      }
+    },
+    {
+      "label": "history-ledger",
+      "family": "history",
+      "payload": {
+        "version": 1,
+        "schema": "geo-seo-kit.visibility-history.v1",
+        "updated_at_utc": "2026-12-19T04:38:27Z",
+        "entries": [
+          {
+            "date": "2026-12-01",
+            "brand": "acme.example",
+            "recorded_at_utc": "2026-12-19T04:38:27Z",
+            "sources": [
+              "gsc"
+            ],
+            "metrics": {
+              "gsc_web_clicks": 100,
+              "gsc_web_impressions": 2000,
+              "gsc_ai_clicks": null,
+              "gsc_ai_impressions": null,
+              "gsc_ai_share_pct": null,
+              "bing_ai_citations": null,
+              "bing_ai_cited_pages": null,
+              "bot_crawler_hits": null,
+              "bot_blocked_hits": null,
+              "bot_blocked_rate_pct": null,
+              "bot_fanout_sessions": null,
+              "bot_multi_page_fanout_sessions": null,
+              "llm_mention_rate_pct": null,
+              "llm_recommendation_rate_pct": null,
+              "llm_first_pick_rate_pct": null,
+              "llm_link_rate_pct": null,
+              "attributed_ai_visits": null,
+              "attributed_ai_conversions": null,
+              "attributed_ai_revenue_usd": null,
+              "self_reported_ai_conversions": null,
+              "self_reported_ai_revenue_usd": null
+            }
+          },
+          {
+            "date": "2026-12-08",
+            "brand": "acme.example",
+            "recorded_at_utc": "2026-12-19T04:38:27Z",
+            "sources": [
+              "gsc"
+            ],
+            "metrics": {
+              "gsc_web_clicks": 130,
+              "gsc_web_impressions": 2400,
+              "gsc_ai_clicks": null,
+              "gsc_ai_impressions": null,
+              "gsc_ai_share_pct": null,
+              "bing_ai_citations": null,
+              "bing_ai_cited_pages": null,
+              "bot_crawler_hits": null,
+              "bot_blocked_hits": null,
+              "bot_blocked_rate_pct": null,
+              "bot_fanout_sessions": null,
+              "bot_multi_page_fanout_sessions": null,
+              "llm_mention_rate_pct": null,
+              "llm_recommendation_rate_pct": null,
+              "llm_first_pick_rate_pct": null,
+              "llm_link_rate_pct": null,
+              "attributed_ai_visits": null,
+              "attributed_ai_conversions": null,
+              "attributed_ai_revenue_usd": null,
+              "self_reported_ai_conversions": null,
+              "self_reported_ai_revenue_usd": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "history-trend",
+      "family": "history",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.visibility-history.v1",
+        "brand_filter": null,
+        "brand_count": 1,
+        "total_snapshots": 2,
+        "brands": [
+          {
+            "brand": "acme.example",
+            "snapshot_count": 2,
+            "first_date": "2026-12-01",
+            "latest_date": "2026-12-08",
+            "metrics": {
+              "gsc_web_clicks": {
+                "observations": 2,
+                "baseline_date": "2026-12-01",
+                "baseline_value": 100,
+                "previous_date": "2026-12-01",
+                "previous_value": 100,
+                "latest_date": "2026-12-08",
+                "latest_value": 130,
+                "period_delta": 30,
+                "period_delta_pct": 30.0,
+                "cumulative_delta": 30,
+                "cumulative_delta_pct": 30.0,
+                "direction": "up"
+              },
+              "gsc_web_impressions": {
+                "observations": 2,
+                "baseline_date": "2026-12-01",
+                "baseline_value": 2000,
+                "previous_date": "2026-12-01",
+                "previous_value": 2000,
+                "latest_date": "2026-12-08",
+                "latest_value": 2400,
+                "period_delta": 400,
+                "period_delta_pct": 20.0,
+                "cumulative_delta": 400,
+                "cumulative_delta_pct": 20.0,
+                "direction": "up"
+              }
+            },
+            "snapshots": [
+              {
+                "date": "2026-12-01",
+                "brand": "acme.example",
+                "recorded_at_utc": "2026-12-19T04:38:27Z",
+                "sources": [
+                  "gsc"
+                ],
+                "metrics": {
+                  "gsc_web_clicks": 100,
+                  "gsc_web_impressions": 2000,
+                  "gsc_ai_clicks": null,
+                  "gsc_ai_impressions": null,
+                  "gsc_ai_share_pct": null,
+                  "bing_ai_citations": null,
+                  "bing_ai_cited_pages": null,
+                  "bot_crawler_hits": null,
+                  "bot_blocked_hits": null,
+                  "bot_blocked_rate_pct": null,
+                  "bot_fanout_sessions": null,
+                  "bot_multi_page_fanout_sessions": null,
+                  "llm_mention_rate_pct": null,
+                  "llm_recommendation_rate_pct": null,
+                  "llm_first_pick_rate_pct": null,
+                  "llm_link_rate_pct": null,
+                  "attributed_ai_visits": null,
+                  "attributed_ai_conversions": null,
+                  "attributed_ai_revenue_usd": null,
+                  "self_reported_ai_conversions": null,
+                  "self_reported_ai_revenue_usd": null
+                }
+              },
+              {
+                "date": "2026-12-08",
+                "brand": "acme.example",
+                "recorded_at_utc": "2026-12-19T04:38:27Z",
+                "sources": [
+                  "gsc"
+                ],
+                "metrics": {
+                  "gsc_web_clicks": 130,
+                  "gsc_web_impressions": 2400,
+                  "gsc_ai_clicks": null,
+                  "gsc_ai_impressions": null,
+                  "gsc_ai_share_pct": null,
+                  "bing_ai_citations": null,
+                  "bing_ai_cited_pages": null,
+                  "bot_crawler_hits": null,
+                  "bot_blocked_hits": null,
+                  "bot_blocked_rate_pct": null,
+                  "bot_fanout_sessions": null,
+                  "bot_multi_page_fanout_sessions": null,
+                  "llm_mention_rate_pct": null,
+                  "llm_recommendation_rate_pct": null,
+                  "llm_first_pick_rate_pct": null,
+                  "llm_link_rate_pct": null,
+                  "attributed_ai_visits": null,
+                  "attributed_ai_conversions": null,
+                  "attributed_ai_revenue_usd": null,
+                  "self_reported_ai_conversions": null,
+                  "self_reported_ai_revenue_usd": null
+                }
+              }
+            ]
+          }
+        ],
+        "brand": "acme.example",
+        "first_date": "2026-12-01",
+        "latest_date": "2026-12-08",
+        "metrics": {
+          "gsc_web_clicks": {
+            "observations": 2,
+            "baseline_date": "2026-12-01",
+            "baseline_value": 100,
+            "previous_date": "2026-12-01",
+            "previous_value": 100,
+            "latest_date": "2026-12-08",
+            "latest_value": 130,
+            "period_delta": 30,
+            "period_delta_pct": 30.0,
+            "cumulative_delta": 30,
+            "cumulative_delta_pct": 30.0,
+            "direction": "up"
+          },
+          "gsc_web_impressions": {
+            "observations": 2,
+            "baseline_date": "2026-12-01",
+            "baseline_value": 2000,
+            "previous_date": "2026-12-01",
+            "previous_value": 2000,
+            "latest_date": "2026-12-08",
+            "latest_value": 2400,
+            "period_delta": 400,
+            "period_delta_pct": 20.0,
+            "cumulative_delta": 400,
+            "cumulative_delta_pct": 20.0,
+            "direction": "up"
+          }
+        }
+      }
+    },
+    {
+      "label": "scoreboard",
+      "family": "scoreboard",
+      "payload": {
+        "ok": true,
+        "ai_ok": true,
+        "ai_data_start": "2026-05-18",
+        "brand_regex": "acme",
+        "t1_regex": "^/(alternatives(/|$)|vs(/|$)|solutions(/|$)|blog/[^/]*(-vs-|alternative|compared)[^/]*$)",
+        "t2_paths": [
+          "/pricing"
+        ],
+        "known_search_updates": [
+          {
+            "id": "nov-2026-core",
+            "name": "November 2026 Core Update",
+            "category": "core",
+            "start_date": "2026-11-10",
+            "end_date": "2026-11-24",
+            "status": "completed",
+            "announced_date": "2026-11-10",
+            "source": "built_in"
+          },
+          {
+            "id": "dec-2026-core",
+            "name": "December 2026 Core Update",
+            "category": "core",
+            "start_date": "2026-12-02",
+            "end_date": "2026-12-18",
+            "status": "completed",
+            "announced_date": "2026-12-02",
+            "source": "built_in"
+          },
+          {
+            "id": "dec-2026-spam",
+            "name": "December 2026 Spam Update",
+            "category": "spam",
+            "start_date": "2026-12-08",
+            "end_date": "2026-12-09",
+            "status": "completed",
+            "announced_date": "2026-12-08",
+            "source": "built_in"
+          },
+          {
+            "id": "jan-2027-core",
+            "name": "January 2027 Core Update",
+            "category": "core",
+            "start_date": null,
+            "end_date": null,
+            "status": "preannounced",
+            "announced_date": "2026-12-16",
+            "source": "built_in"
+          }
+        ],
+        "curve": {
+          "ok": true,
+          "brand_regex": "acme",
+          "weeks_analyzed": 2,
+          "valid_non_brand_weeks": 2,
+          "baseline_week": "2026-11-02..2026-11-08",
+          "latest_week": "2026-11-09..2026-11-15",
+          "clicks_multiplier": 1.67,
+          "impressions_multiplier": 1.5,
+          "queries_with_clicks_multiplier": 1.0,
+          "non_brand_errors": [],
+          "ai_errors": [],
+          "ai_search_trend": {
+            "status": "insufficient_data",
+            "stale": false,
+            "stale_reason": null,
+            "includes_brand_searches": true,
+            "note": "Google Search Console scope=generativeAi includes branded searches (no query-level brand filter is available) and returns clicks, impressions, and CTR only (no average position).",
+            "totals_basis": null,
+            "start_week": null,
+            "end_week": null,
+            "eligible_weeks": 0,
+            "excluded_partial_weeks": [],
+            "clicks_start": null,
+            "clicks_end": null,
+            "clicks_delta": null,
+            "clicks_delta_pct": null,
+            "impressions_start": null,
+            "impressions_end": null,
+            "impressions_delta": null,
+            "impressions_delta_pct": null,
+            "ai_share_start_pct": null,
+            "ai_share_end_pct": null,
+            "ai_share_delta_pp": null
+          },
+          "weeks": [
+            {
+              "week": "2026-11-02..2026-11-08",
+              "start_date": "2026-11-02",
+              "end_date": "2026-11-08",
+              "status": "ok",
+              "non_brand_clicks": 15,
+              "non_brand_impressions": 300,
+              "non_brand_ctr_pct": 5.0,
+              "non_brand_queries_with_clicks": 1,
+              "brand_clicks": 0,
+              "brand_impressions": 0,
+              "clicks_wow_delta": null,
+              "clicks_wow_pct": null,
+              "impressions_wow_delta": null,
+              "impressions_wow_pct": null,
+              "queries_with_clicks_wow_delta": null,
+              "clicks_multiplier_vs_baseline": 1.0,
+              "impressions_multiplier_vs_baseline": 1.0,
+              "queries_multiplier_vs_baseline": 1.0,
+              "top_queries": [
+                {
+                  "query": "workflow tool",
+                  "clicks": 15,
+                  "impressions": 300,
+                  "ctr_pct": 5.0,
+                  "position": 4.0
+                }
+              ],
+              "ai_search": {
+                "includes_brand_searches": true,
+                "note": "Google Search Console scope=generativeAi includes branded searches (no query-level brand filter is available) and returns clicks, impressions, and CTR only (no average position).",
+                "ai_data_start": "2026-05-18",
+                "status": "not_provided",
+                "partial_window": false,
+                "totals_basis": null,
+                "clicks": null,
+                "impressions": null,
+                "ctr_pct": null,
+                "ai_share_of_site_impressions_pct": null,
+                "share_status": "not_provided"
+              }
+            },
+            {
+              "week": "2026-11-09..2026-11-15",
+              "start_date": "2026-11-09",
+              "end_date": "2026-11-15",
+              "status": "ok",
+              "non_brand_clicks": 25,
+              "non_brand_impressions": 450,
+              "non_brand_ctr_pct": 5.56,
+              "non_brand_queries_with_clicks": 1,
+              "brand_clicks": 0,
+              "brand_impressions": 0,
+              "clicks_wow_delta": 10,
+              "clicks_wow_pct": 66.7,
+              "impressions_wow_delta": 150,
+              "impressions_wow_pct": 50.0,
+              "queries_with_clicks_wow_delta": 0,
+              "clicks_multiplier_vs_baseline": 1.67,
+              "impressions_multiplier_vs_baseline": 1.5,
+              "queries_multiplier_vs_baseline": 1.0,
+              "top_queries": [
+                {
+                  "query": "workflow tool",
+                  "clicks": 25,
+                  "impressions": 450,
+                  "ctr_pct": 5.56,
+                  "position": 3.5
+                }
+              ],
+              "ai_search": {
+                "includes_brand_searches": true,
+                "note": "Google Search Console scope=generativeAi includes branded searches (no query-level brand filter is available) and returns clicks, impressions, and CTR only (no average position).",
+                "ai_data_start": "2026-05-18",
+                "status": "not_provided",
+                "partial_window": false,
+                "totals_basis": null,
+                "clicks": null,
+                "impressions": null,
+                "ctr_pct": null,
+                "ai_share_of_site_impressions_pct": null,
+                "share_status": "not_provided"
+              },
+              "overlapping_search_updates": [
+                "nov-2026-core"
+              ]
+            }
+          ]
+        },
+        "tracks": {
+          "ok": true,
+          "status": "ok",
+          "total_pages": 2,
+          "t1_regex": "^/(alternatives(/|$)|vs(/|$)|solutions(/|$)|blog/[^/]*(-vs-|alternative|compared)[^/]*$)",
+          "t2_paths": [
+            "/pricing"
+          ],
+          "track_1": {
+            "pages_count": 1,
+            "clicks": 12,
+            "impressions": 300,
+            "ctr_pct": 4.0,
+            "name": "category_competitor",
+            "pages": [
+              {
+                "path": "/alternatives",
+                "url": "https://example.com/alternatives",
+                "clicks": 12,
+                "impressions": 300,
+                "ctr_pct": 4.0,
+                "position": 4.0
+              }
+            ]
+          },
+          "track_2": {
+            "pages_count": 1,
+            "clicks": 20,
+            "impressions": 250,
+            "ctr_pct": 8.0,
+            "name": "core_product",
+            "pages": [
+              {
+                "path": "/pricing",
+                "url": "https://example.com/pricing",
+                "clicks": 20,
+                "impressions": 250,
+                "ctr_pct": 8.0,
+                "position": 2.0
+              }
+            ]
+          },
+          "track_3": {
+            "pages_count": 0,
+            "clicks": 0,
+            "impressions": 0,
+            "ctr_pct": 0.0,
+            "name": "other_editorial",
+            "pages": []
+          },
+          "track_4": {
+            "pages_count": 0,
+            "clicks": 0,
+            "impressions": 0,
+            "ctr_pct": 0.0,
+            "name": "striking_distance",
+            "status": "ok",
+            "position_range": [
+              4.0,
+              15.0
+            ],
+            "pages": []
+          }
+        },
+        "tracks_ai": null,
+        "ai_search_trend": {
+          "status": "insufficient_data",
+          "stale": false,
+          "stale_reason": null,
+          "includes_brand_searches": true,
+          "note": "Google Search Console scope=generativeAi includes branded searches (no query-level brand filter is available) and returns clicks, impressions, and CTR only (no average position).",
+          "totals_basis": null,
+          "start_week": null,
+          "end_week": null,
+          "eligible_weeks": 0,
+          "excluded_partial_weeks": [],
+          "clicks_start": null,
+          "clicks_end": null,
+          "clicks_delta": null,
+          "clicks_delta_pct": null,
+          "impressions_start": null,
+          "impressions_end": null,
+          "impressions_delta": null,
+          "impressions_delta_pct": null,
+          "ai_share_start_pct": null,
+          "ai_share_end_pct": null,
+          "ai_share_delta_pp": null
+        },
+        "ai_errors": []
+      }
+    },
+    {
+      "label": "semantic-audit",
+      "family": "semantic-audit",
+      "payload": {
+        "ok": false,
+        "scoring_backend": "bm25_tfidf",
+        "approximate": false,
+        "vector_models": [],
+        "thresholds": {
+          "cannibal_threshold": 0.85,
+          "link_gap_threshold": 0.65,
+          "fanout_threshold": 0.25,
+          "outlier_threshold": 0.08
+        },
+        "summary": {
+          "total_pages": 3,
+          "approximate": false,
+          "cannibalization_pair_count": 0,
+          "broken_cluster_link_gap_count": 0,
+          "semantic_outlier_count": 3,
+          "anaphora_warning_count": 0,
+          "fanout_queries_evaluated": 0,
+          "fanout_queries_covered": 0,
+          "overall_fanout_coverage_pct": null,
+          "dispositions": {
+            "KEEP": 0,
+            "MERGE_CANDIDATE": 0,
+            "ADD_INTERNAL_LINKS": 0,
+            "EXPAND_FANOUT": 0,
+            "REWRITE_PASSAGE": 0,
+            "ISOLATED_OUTLIER": 3
+          }
+        },
+        "pca": {
+          "backend": "bm25_tfidf",
+          "pc1_variance_pct": 51.51,
+          "pc2_variance_pct": 48.49,
+          "variance_explained_pct": 100.0,
+          "coordinates": [
+            {
+              "url": "https://example.com/guide",
+              "title": "Workflow Automation Guide",
+              "category": "guides",
+              "disposition": "ISOLATED_OUTLIER",
+              "x": -0.0391,
+              "y": 0.7911
+            },
+            {
+              "url": "https://example.com/pricing",
+              "title": "Pricing Plans Overview",
+              "category": "pricing",
+              "disposition": "ISOLATED_OUTLIER",
+              "x": 0.7258,
+              "y": -0.3606
+            },
+            {
+              "url": "https://example.com/docs/quickstart",
+              "title": "API Quickstart Docs",
+              "category": "docs",
+              "disposition": "ISOLATED_OUTLIER",
+              "x": -0.6867,
+              "y": -0.4305
+            }
+          ]
+        },
+        "cannibalization_pairs": [],
+        "cannibalization_pairs_total": 0,
+        "cannibalization_pairs_truncated": false,
+        "broken_cluster_link_gaps": [],
+        "broken_cluster_link_gaps_total": 0,
+        "broken_cluster_link_gaps_truncated": false,
+        "semantic_outliers": [
+          {
+            "url": "https://example.com/docs/quickstart",
+            "title": "API Quickstart Docs",
+            "category": "docs",
+            "centroid_similarity": 0.0291,
+            "avg_site_similarity": 0.021,
+            "avg_category_similarity": null,
+            "z_score": -0.71,
+            "reason": "Low semantic cohesion with site centroid (0.029, z=-0.71)."
+          },
+          {
+            "url": "https://example.com/pricing",
+            "title": "Pricing Plans Overview",
+            "category": "pricing",
+            "centroid_similarity": 0.0291,
+            "avg_site_similarity": 0.021,
+            "avg_category_similarity": null,
+            "z_score": -0.71,
+            "reason": "Low semantic cohesion with site centroid (0.029, z=-0.71)."
+          },
+          {
+            "url": "https://example.com/guide",
+            "title": "Workflow Automation Guide",
+            "category": "guides",
+            "centroid_similarity": 0.0593,
+            "avg_site_similarity": 0.042,
+            "avg_category_similarity": null,
+            "z_score": 1.41,
+            "reason": "Low semantic cohesion with site centroid (0.059, z=+1.41)."
+          }
+        ],
+        "fanout_coverage": [],
+        "anaphora_warnings": [],
+        "pages": [
+          {
+            "url": "https://example.com/guide",
+            "title": "Workflow Automation Guide",
+            "category": "guides",
+            "target_query": null,
+            "disposition": "ISOLATED_OUTLIER",
+            "reasons": [
+              "semantic_outlier"
+            ],
+            "passage_count": 1,
+            "fanout_coverage_pct": null,
+            "anaphora_warning_count": 0,
+            "centroid_similarity": 0.0593,
+            "avg_site_similarity": 0.042,
+            "avg_category_similarity": null,
+            "pca": {
+              "x": -0.0391,
+              "y": 0.7911
+            }
+          },
+          {
+            "url": "https://example.com/pricing",
+            "title": "Pricing Plans Overview",
+            "category": "pricing",
+            "target_query": null,
+            "disposition": "ISOLATED_OUTLIER",
+            "reasons": [
+              "semantic_outlier"
+            ],
+            "passage_count": 1,
+            "fanout_coverage_pct": null,
+            "anaphora_warning_count": 0,
+            "centroid_similarity": 0.0291,
+            "avg_site_similarity": 0.021,
+            "avg_category_similarity": null,
+            "pca": {
+              "x": 0.7258,
+              "y": -0.3606
+            }
+          },
+          {
+            "url": "https://example.com/docs/quickstart",
+            "title": "API Quickstart Docs",
+            "category": "docs",
+            "target_query": null,
+            "disposition": "ISOLATED_OUTLIER",
+            "reasons": [
+              "semantic_outlier"
+            ],
+            "passage_count": 1,
+            "fanout_coverage_pct": null,
+            "anaphora_warning_count": 0,
+            "centroid_similarity": 0.0291,
+            "avg_site_similarity": 0.021,
+            "avg_category_similarity": null,
+            "pca": {
+              "x": -0.6867,
+              "y": -0.4305
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "bot-logs",
+      "family": "bot-logs",
+      "payload": {
+        "total_lines": 3,
+        "parsed_lines": 3,
+        "ai_search_bot_hits": 3,
+        "spoofed_ai_ua_detected": false,
+        "web_bot_auth_hits": 0,
+        "signature_agents": {},
+        "fanout_sessions": {
+          "window_ms": 500,
+          "bundle_window_ms": 500,
+          "session_count": 0,
+          "multi_page_sessions": 0,
+          "avg_pages_per_session": 0.0,
+          "top_co_fetched_pairs": []
+        },
+        "bots": [
+          {
+            "bot": "ClaudeBot",
+            "role": "anthropic_crawler",
+            "hits": 1,
+            "status_2xx": 1,
+            "status_3xx": 0,
+            "status_4xx": 0,
+            "status_5xx": 0,
+            "blocked_hits": 0,
+            "blocked_rate_pct": 0.0,
+            "explicit_markdown_requests": 0,
+            "explicit_markdown_rate_pct": 0.0,
+            "wildcard_accept_requests": 0,
+            "wildcard_only_requests": 0,
+            "other_accept_requests": 0,
+            "missing_accept_requests": 1,
+            "accept_breakdown": {
+              "explicit_markdown": 0,
+              "wildcard_only": 0,
+              "other_with_wildcard": 0,
+              "other": 0,
+              "missing": 1
+            },
+            "unique_ips": 1,
+            "top_asns": [],
+            "top_paths": [
+              {
+                "path": "/docs",
+                "hits": 1
+              }
+            ]
+          },
+          {
+            "bot": "GPTBot",
+            "role": "openai_training",
+            "hits": 1,
+            "status_2xx": 1,
+            "status_3xx": 0,
+            "status_4xx": 0,
+            "status_5xx": 0,
+            "blocked_hits": 0,
+            "blocked_rate_pct": 0.0,
+            "explicit_markdown_requests": 0,
+            "explicit_markdown_rate_pct": 0.0,
+            "wildcard_accept_requests": 0,
+            "wildcard_only_requests": 0,
+            "other_accept_requests": 0,
+            "missing_accept_requests": 1,
+            "accept_breakdown": {
+              "explicit_markdown": 0,
+              "wildcard_only": 0,
+              "other_with_wildcard": 0,
+              "other": 0,
+              "missing": 1
+            },
+            "unique_ips": 1,
+            "top_asns": [],
+            "top_paths": [
+              {
+                "path": "/pricing",
+                "hits": 1
+              }
+            ]
+          },
+          {
+            "bot": "PerplexityBot",
+            "role": "perplexity_search",
+            "hits": 1,
+            "status_2xx": 1,
+            "status_3xx": 0,
+            "status_4xx": 0,
+            "status_5xx": 0,
+            "blocked_hits": 0,
+            "blocked_rate_pct": 0.0,
+            "explicit_markdown_requests": 0,
+            "explicit_markdown_rate_pct": 0.0,
+            "wildcard_accept_requests": 0,
+            "wildcard_only_requests": 0,
+            "other_accept_requests": 0,
+            "missing_accept_requests": 1,
+            "accept_breakdown": {
+              "explicit_markdown": 0,
+              "wildcard_only": 0,
+              "other_with_wildcard": 0,
+              "other": 0,
+              "missing": 1
+            },
+            "unique_ips": 1,
+            "top_asns": [],
+            "top_paths": [
+              {
+                "path": "/about",
+                "hits": 1
+              }
+            ]
+          }
+        ],
+        "silent_block_alerts": [],
+        "warnings": [],
+        "spoofed_ua_summary": {
+          "detected": false,
+          "total_hits": 0,
+          "chrome_58_hits": 0,
+          "disguised_browser_hits": 0,
+          "reasons": {},
+          "top_asns": [],
+          "top_ips": [],
+          "top_paths": [],
+          "sample_user_agents": []
+        },
+        "cf_bot_category_breakdown": {},
+        "cf_bot_category_warnings": [],
+        "accept_negotiation_summary": {
+          "total_bot_hits": 3,
+          "accept_header_observed_hits": 0,
+          "explicit_markdown_requests": 0,
+          "explicit_markdown_rate_pct": 0.0,
+          "wildcard_accept_requests": 0,
+          "wildcard_only_requests": 0,
+          "other_accept_requests": 0,
+          "missing_accept_requests": 3,
+          "wildcard_excluded_from_markdown_rate": true,
+          "guidance": "Wildcard */* Accept headers are never counted as explicit Markdown preference; pair Accept: text/markdown negotiation with explicit .md URLs, <link rel=\"alternate\" type=\"text/markdown\">, and /llms.txt."
+        },
+        "hallucinated_404_paths": [],
+        "top_crawled_paths": [
+          {
+            "path": "/about",
+            "hits": 1
+          },
+          {
+            "path": "/docs",
+            "hits": 1
+          },
+          {
+            "path": "/pricing",
+            "hits": 1
+          }
+        ]
+      }
+    },
+    {
+      "label": "watch",
+      "family": "watch",
+      "payload": {
+        "ok": false,
+        "as_of": "2026-12-18",
+        "drop_threshold_pct": 25.0,
+        "window_days": 7,
+        "gsc_lag_days": 3,
+        "dry_run": true,
+        "total": 2,
+        "ok_count": 1,
+        "waiting_count": 0,
+        "anomaly_count": 1,
+        "data_error_count": 0,
+        "live_issue_count": 0,
+        "ai_anomaly_count": 0,
+        "ai_data_error_count": 0,
+        "items": [
+          {
+            "url": "https://example.com/guide",
+            "shipped_at": "2026-12-01",
+            "days_since_ship": 17,
+            "within_watch_horizon": false,
+            "ok": false,
+            "status": "anomaly",
+            "recommendation": "alert_owner_for_rollback",
+            "alerts": [
+              "clicks dropped -70.0% (100 -> 30)"
+            ],
+            "live_check": {
+              "skipped": true,
+              "reason": "dry-run"
+            },
+            "traffic_check": {
+              "status": "anomaly",
+              "anomaly": true,
+              "recommendation": "alert_owner_for_rollback",
+              "alerts": [
+                "clicks dropped -70.0% (100 -> 30)"
+              ],
+              "clicks_delta_pct": -70.0,
+              "impressions_delta_pct": -10.0,
+              "baseline_clicks": 100,
+              "current_clicks": 30,
+              "baseline_impressions": 1000,
+              "current_impressions": 900,
+              "window_complete": true,
+              "required_window_days": 7,
+              "current_window_days": null,
+              "gsc_lag_days": 3,
+              "finalized_days": 14
+            },
+            "ai_traffic_check": {
+              "status": "not_tracked"
+            }
+          },
+          {
+            "url": "https://example.com/pricing",
+            "shipped_at": "2026-12-03",
+            "days_since_ship": 15,
+            "within_watch_horizon": false,
+            "ok": true,
+            "status": "ok",
+            "recommendation": "keep_monitoring",
+            "alerts": [],
+            "live_check": {
+              "skipped": true,
+              "reason": "dry-run"
+            },
+            "traffic_check": {
+              "status": "ok",
+              "anomaly": false,
+              "recommendation": "keep_monitoring",
+              "alerts": [],
+              "clicks_delta_pct": 5.0,
+              "impressions_delta_pct": 5.3,
+              "baseline_clicks": 80,
+              "current_clicks": 84,
+              "baseline_impressions": 750,
+              "current_impressions": 790,
+              "window_complete": true,
+              "required_window_days": 7,
+              "current_window_days": null,
+              "gsc_lag_days": 3,
+              "finalized_days": 12
+            },
+            "ai_traffic_check": {
+              "status": "not_tracked"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "attribution",
+      "family": "attribution",
+      "payload": {
+        "ok": true,
+        "conversion_metric": {
+          "count_fields": [
+            "conversions",
+            "purchases",
+            "signups"
+          ],
+          "completed_events": [
+            "checkout_complete",
+            "checkout_completed",
+            "conversion",
+            "convert",
+            "converted",
+            "order_complete",
+            "order_completed",
+            "paid",
+            "payment_completed",
+            "payment_succeeded",
+            "purchase",
+            "purchase_complete",
+            "purchase_completed",
+            "purchased",
+            "sign_up",
+            "sign_up_completed",
+            "signed_up",
+            "signup",
+            "signup_completed",
+            "subscription_created",
+            "subscription_started"
+          ]
+        },
+        "ai_referred_totals": {
+          "crawler_hits": 3,
+          "visits": 73,
+          "leads": 10,
+          "conversions": 3,
+          "revenue_usd": 897.0
+        },
+        "other_traffic_totals": {
+          "crawler_hits": 0,
+          "visits": 0,
+          "leads": 0,
+          "conversions": 0,
+          "revenue_usd": 0.0
+        },
+        "totals": {
+          "crawler_hits": 3,
+          "visits": 73,
+          "leads": 10,
+          "conversions": 3,
+          "revenue_usd": 897.0
+        },
+        "engines": [
+          {
+            "engine": "chatgpt",
+            "crawler_hits": 1,
+            "crawler_blocked": 0,
+            "audit_runs": 0,
+            "mention_rate_pct": null,
+            "link_rate_pct": null,
+            "visits": 48,
+            "leads": 7,
+            "conversions": 2,
+            "revenue_usd": 598.0,
+            "lead_rate_pct": 14.58,
+            "conversion_rate_pct": 4.17,
+            "top_landing_pages": [
+              {
+                "path": "/pricing",
+                "events": 48
+              }
+            ]
+          },
+          {
+            "engine": "claude",
+            "crawler_hits": 1,
+            "crawler_blocked": 0,
+            "audit_runs": 0,
+            "mention_rate_pct": null,
+            "link_rate_pct": null,
+            "visits": 0,
+            "leads": 0,
+            "conversions": 0,
+            "revenue_usd": 0.0,
+            "lead_rate_pct": null,
+            "conversion_rate_pct": null,
+            "top_landing_pages": []
+          },
+          {
+            "engine": "perplexity",
+            "crawler_hits": 1,
+            "crawler_blocked": 0,
+            "audit_runs": 0,
+            "mention_rate_pct": null,
+            "link_rate_pct": null,
+            "visits": 25,
+            "leads": 3,
+            "conversions": 1,
+            "revenue_usd": 299.0,
+            "lead_rate_pct": 12.0,
+            "conversion_rate_pct": 4.0,
+            "top_landing_pages": [
+              {
+                "path": "/guide",
+                "events": 25
+              }
+            ]
+          }
+        ],
+        "top_landing_pages": [
+          {
+            "path": "/pricing",
+            "visits": 48,
+            "leads": 7,
+            "conversions": 2,
+            "revenue_usd": 598.0
+          },
+          {
+            "path": "/guide",
+            "visits": 25,
+            "leads": 3,
+            "conversions": 1,
+            "revenue_usd": 299.0
+          }
+        ]
+      }
+    },
+    {
+      "label": "prioritize",
+      "family": "prioritize",
+      "payload": {
+        "ok": true,
+        "top_n": 5,
+        "total_candidates": 2,
+        "deferred_count": 0,
+        "by_bucket": {
+          "OWN": 2,
+          "CLAIM": 0,
+          "EARN": 0,
+          "CORRECT": 0
+        },
+        "top_actions": [
+          {
+            "rank": 1,
+            "source": "site_verify",
+            "code": "missing_h1",
+            "bucket": "OWN",
+            "target": "https://example.com/guide",
+            "impact_score": 83.0,
+            "effort": "low",
+            "priority_score": 112.1,
+            "why_it_matters": "[HIGH] Missing visible H1 heading",
+            "recommended_action": "Add one clear visible <h1> heading matching page intent.",
+            "evidence": {
+              "severity": "high"
+            }
+          },
+          {
+            "rank": 2,
+            "source": "site_verify",
+            "code": "custom_visibility_gap",
+            "bucket": "OWN",
+            "target": "https://example.com/pricing",
+            "impact_score": 75.0,
+            "effort": "medium",
+            "priority_score": 75.0,
+            "why_it_matters": "[HIGH] Pricing comparison table missing structured summary",
+            "recommended_action": "Resolve `custom_visibility_gap` on https://example.com/pricing and re-verify with geo-seo-site-verify.",
+            "evidence": {
+              "severity": "high"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

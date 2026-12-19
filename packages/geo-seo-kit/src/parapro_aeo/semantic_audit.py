@@ -8,7 +8,7 @@ from html import escape as html_escape
 from html.parser import HTMLParser
 import json
 import math
-from operator import itemgetter
+from operator import itemgetter, mul
 from pathlib import Path
 import re
 from typing import Any
@@ -34,6 +34,13 @@ _MAX_POSTING_LEN = 64
 _MAX_CANDIDATES_PER_DOC = 24
 _MAX_CANDIDATE_PAIRS = 4_000
 _DENSE_INDEX_TOP_DIMS = 20
+
+if hasattr(math, "sumprod"):
+    _dot_seq = math.sumprod
+else:
+
+    def _dot_seq(v1, v2):
+        return sum(map(mul, v1, v2))
 
 DEFAULT_CANNIBAL_THRESHOLD = 0.85
 DEFAULT_LINK_GAP_THRESHOLD = 0.65
@@ -726,7 +733,7 @@ def _lexical_pair_similarity(corpus: dict[str, Any], i: int, j: int) -> tuple[fl
     if not common:
         return 0.0, 0.0, 0.0
 
-    dot = math.sumprod(map(v1.__getitem__, common), map(v2.__getitem__, common))
+    dot = _dot_seq(map(v1.__getitem__, common), map(v2.__getitem__, common))
     tfidf_cos = max(0.0, min(1.0, dot))
 
     self_i = corpus["bm25_self"][i]
@@ -736,8 +743,8 @@ def _lexical_pair_similarity(corpus: dict[str, Any], i: int, j: int) -> tuple[fl
         d_i = corpus["bm25_doc_vecs"][i]
         q_j = corpus["bm25_q_vecs"][j]
         d_j = corpus["bm25_doc_vecs"][j]
-        raw_ij = math.sumprod(map(q_i.__getitem__, common), map(d_j.__getitem__, common))
-        raw_ji = math.sumprod(map(q_j.__getitem__, common), map(d_i.__getitem__, common))
+        raw_ij = _dot_seq(map(q_i.__getitem__, common), map(d_j.__getitem__, common))
+        raw_ji = _dot_seq(map(q_j.__getitem__, common), map(d_i.__getitem__, common))
         bm25_sim = max(0.0, min(1.0, 0.5 * (raw_ij / self_i + raw_ji / self_j)))
     else:
         bm25_sim = 0.0
@@ -745,7 +752,7 @@ def _lexical_pair_similarity(corpus: dict[str, Any], i: int, j: int) -> tuple[fl
 
 
 def _dense_cosine(u: list[float], v: list[float]) -> float:
-    return max(-1.0, min(1.0, math.sumprod(u, v)))
+    return max(-1.0, min(1.0, _dot_seq(u, v)))
 
 
 def _normalize_dense_vector(raw_vec: Any, label: str) -> list[float]:
@@ -886,13 +893,13 @@ def _power_iteration_pc(
     best_norm_sq = -1.0
     for row in x_centered:
         if exclude_v is not None:
-            proj = math.sumprod(row, exclude_v)
-            rnorm_sq = math.sumprod(row, row) - proj * proj
+            proj = _dot_seq(row, exclude_v)
+            rnorm_sq = _dot_seq(row, row) - proj * proj
             if rnorm_sq > best_norm_sq:
                 best_norm_sq = rnorm_sq
                 best_row = [a - proj * b for a, b in zip(row, exclude_v)]
         else:
-            rnorm_sq = math.sumprod(row, row)
+            rnorm_sq = _dot_seq(row, row)
             if rnorm_sq > best_norm_sq:
                 best_norm_sq = rnorm_sq
                 best_row = list(row)
@@ -903,24 +910,24 @@ def _power_iteration_pc(
 
     v = [a / best_norm for a in best_row]
     x_cols = list(zip(*x_centered))
-    u = [math.sumprod(row, v) for row in x_centered]
+    u = [_dot_seq(row, v) for row in x_centered]
     prev_var = -1.0
     iters = min(max_iters, 20) if n > 500 else max_iters
     conv_tol = max(tol, 1e-6) if n > 500 else tol
 
     for _ in range(iters):
         # w = X_c^T @ u
-        w = [math.sumprod(col, u) for col in x_cols]
+        w = [_dot_seq(col, u) for col in x_cols]
         if exclude_v is not None:
-            proj = math.sumprod(w, exclude_v)
+            proj = _dot_seq(w, exclude_v)
             w = [wj - proj * evj for wj, evj in zip(w, exclude_v)]
-        wnorm = math.sqrt(math.sumprod(w, w))
+        wnorm = math.sqrt(_dot_seq(w, w))
         if wnorm <= 1e-12:
             return [0.0] * d, [0.0] * n, 0.0
         inv_wnorm = 1.0 / wnorm
         v = [val * inv_wnorm for val in w]
-        u = [math.sumprod(row, v) for row in x_centered]
-        var = math.sumprod(u, u)
+        u = [_dot_seq(row, v) for row in x_centered]
+        var = _dot_seq(u, u)
         if prev_var >= 0.0 and abs(var - prev_var) <= conv_tol * max(1.0, var):
             break
         prev_var = var
@@ -930,7 +937,7 @@ def _power_iteration_pc(
     if v[max_idx] < 0.0:
         v = [-val for val in v]
         u = [-val for val in u]
-    var = math.sumprod(u, u)
+    var = _dot_seq(u, u)
     return v, u, var
 
 
@@ -950,7 +957,7 @@ def compute_pca_2d(matrix: list[list[float]]) -> dict[str, Any]:
 
     means = [sum(col) / n for col in zip(*matrix)]
     x_centered = [[a - m for a, m in zip(row, means)] for row in matrix]
-    total_var = sum(math.sumprod(row, row) for row in x_centered)
+    total_var = sum(_dot_seq(row, row) for row in x_centered)
     if total_var <= 1e-12:
         return {
             "coords": [(0.0, 0.0) for _ in range(n)],
@@ -1348,7 +1355,7 @@ def _try_exact_lexical_pairs(
     if not shared_list and min_th > 0.0:
         return True
 
-    sumprod = math.sumprod
+    sumprod = _dot_seq
     tfidf_floor = (2.0 * min_th - 1.0 - 1e-9) if min_th > 0.0 else -1.0
 
     # Path A: Exact Bayardo prefix-filtered inverted index over df >= 2 terms when within sparse budget
@@ -1559,8 +1566,8 @@ def _compute_group_row_sums_fast(
             self_sum = 0.0
             for m in covering_models:
                 v = vector_models[m][u]
-                dot_sum += math.sumprod(v, model_sums[m])
-                self_sum += math.sumprod(v, v)
+                dot_sum += _dot_seq(v, model_sums[m])
+                self_sum += _dot_seq(v, v)
             rs = (dot_sum - self_sum) / k + 1.0
             row_sums[idx] = rs
             total_sum += rs
@@ -1609,13 +1616,13 @@ def _compute_group_row_sums_fast(
             row_sums[idx] = 1.0
             total_sum += 1.0
             continue
-        dot_u = math.sumprod(u_vec.values(), map(su_getitem, u_vec))
+        dot_u = _dot_seq(u_vec.values(), map(su_getitem, u_vec))
         si = bm25_self[idx]
         if si > 0.0:
             q_vec = q_vecs[idx]
             d_vec = d_vecs[idx]
-            dot_qd = math.sumprod(q_vec.values(), map(sd_getitem, q_vec)) / si
-            dot_dq = math.sumprod(d_vec.values(), map(sqh_getitem, d_vec))
+            dot_qd = _dot_seq(q_vec.values(), map(sd_getitem, q_vec)) / si
+            dot_dq = _dot_seq(d_vec.values(), map(sqh_getitem, d_vec))
             self_val = 1.0
         else:
             dot_qd = 0.0
@@ -1938,7 +1945,7 @@ def run_semantic_audit(
             per_model_vecs.append((mname, arr))
 
         if covering_any and vec_dense_ops <= _EXACT_DENSE_OPS_BUDGET:
-            sumprod = math.sumprod
+            sumprod = _dot_seq
             for i in range(n):
                 for j in range(i + 1, n):
                     m_scores: dict[str, float] = {}

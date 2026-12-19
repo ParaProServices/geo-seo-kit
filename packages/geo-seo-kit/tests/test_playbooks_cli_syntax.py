@@ -16,6 +16,7 @@ import importlib.util
 import io
 import re
 import shlex
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -185,8 +186,12 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
         cls.site_verify_mod = _load_module_from_path(
             "aeo_site_setup_verifier_playbook_test", SITE_VERIFY_MODULE_PATH
         )
-        cls.setup_mod = _load_module_from_path(
-            "aeo_universal_setup_playbook_test", SETUP_MODULE_PATH
+        cls.setup_mod = (
+            _load_module_from_path(
+                "aeo_universal_setup_playbook_test", SETUP_MODULE_PATH
+            )
+            if sys.version_info >= (3, 12)
+            else None
         )
 
     def test_playbooks_directory_has_markdown_files(self) -> None:
@@ -255,6 +260,9 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
             f"Expected at least 2 site-verify commands, found {parsed_count}",
         )
 
+    @unittest.skipIf(
+        sys.version_info < (3, 12), "geo-seo-setup requires Python >=3.12"
+    )
     def test_all_setup_playbook_commands_parse_cleanly(self) -> None:
         setup_parser = self.setup_mod.parser()
         parsed_count = 0
