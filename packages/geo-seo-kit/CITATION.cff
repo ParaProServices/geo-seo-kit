@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "Please cite this software when using it in your research."
 type: software
 title: geo-seo-kit
-version: 0.6.1
+version: 0.7.0
 authors:
   - name: "ParaProServices, LLC"
 license:

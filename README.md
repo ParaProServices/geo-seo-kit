@@ -17,6 +17,7 @@ Built by [ParaProServices, LLC](https://github.com/ParaProServices). Every packa
 | **Site Setup Verifier & Skills** | `packages/geo-seo-site-verify` | `geo-seo-site-verify` (`aeo-site-verify` alias) | Live diagnostics verified on an offline 9-page, 16-issue zero-false-claim benchmark (`16/16` detected, `0` false claims): SSR/Suspense, `robots.txt` coverage honesty (`audit_complete`, `not_audited_robots_disallowed`), meta/`X-Robots-Tag` noindex, canonical mismatches, missing title/H1/viewport/`alt` (never flagging decorative `alt=""`), redirect-deduplicated duplicate titles/descriptions, multi-hop `redirect_chain`, broken internal/sitemap/hreflang links, `--check-orphans`, `--check-sitemap-urls`, `--allow-private` staging opt-in, `/llms.txt`, RFC 8288 `Link`, `--check-markdown`, IndexNow, DNS SPF/DMARC/BIMI + 5 bundled `setup-*` Agent Skills |
 | **Universal Client Installer** | `packages/geo-seo-setup` | `geo-seo-setup` (`aeo-setup` alias) | Safe dry-run-first MCP config merger, skill installer, and offline `doctor` for **Claude Code, Codex, Antigravity, Grok CLI, and Cursor** |
 | **Core Agent Skills** | `packages/geo-seo-skills` | `install.py`, `validate_skills.py` | 6 portable `SKILL.md` playbooks for audit suites, extractability, claim consistency, LLM hallucination audits, source freshness, and citation outreach operations |
+| **[Studio](packages/geo-seo-studio/README.md)** | `packages/geo-seo-studio` | `geo-seo-studio serve` | Optional loopback workspace for offline HTML lint, robots patch review and verified Git exports (Python 3.11+) |
 | **Weekly Cron Runner** | `packages/geo-seo-cron` | `geo-seo-cron-collect`, `geo-seo-cron-run` (`aeo-cron-*` aliases) | Read-only weekly audit digest generator with fail-closed `--max-budget-usd` / `--dry-run` spend and approval guards (pure-Python fallback + optional `langgraph` extra) |
 
 > **Looking for the Oklahoma / Legal Research MCPs?** Those live in the companion repository [ParaProServices/open-legal-mcp](https://github.com/ParaProServices/open-legal-mcp).
@@ -31,9 +32,11 @@ Install the plugin from the project marketplace in Claude Code.
 
 ## Quickstart
 
-Version 0.6.1 adds robots and noindex checks, internal link findings, query-aware Next.js metadata, optional brand context, fact-level freshness evidence, removal guidance and Search Console comparison warnings. See the [CLI input guide](packages/geo-seo-kit/README.md#optional-checks-in-061) and [site verifier](packages/geo-seo-site-verify/README.md#indexing-and-removal-review-in-061).
+Version 0.7.0 adds [Studio](packages/geo-seo-studio/README.md). Install it with `python -m pip install geo-seo-studio==0.7.0`, then run `geo-seo-studio serve`.
 
-The CLI includes `report`, `ctr-audit`, `cro-audit`, `cohort`, `decay`, `snippet-telemetry` and `pre-commit` for a total of 36 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==0.6.1`.
+The toolkit includes robots and noindex checks, internal link findings, query-aware Next.js metadata, optional brand context, fact-level freshness evidence, removal guidance and Search Console comparison warnings. See the [CLI input guide](packages/geo-seo-kit/README.md#optional-checks-in-070) and [site verifier](packages/geo-seo-site-verify/README.md#indexing-and-removal-review-in-070).
+
+The CLI includes `report`, `ctr-audit`, `cro-audit`, `cohort`, `decay`, `snippet-telemetry` and `pre-commit` for a total of 36 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==0.7.0`.
 
 Install the local packages from the checkout with Python 3.12+.
 

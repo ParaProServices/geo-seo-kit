@@ -1,14 +1,19 @@
-"""Run with the isolated wheel environment's Python (-I), on either host OS."""
+"""Install local wheels offline, verifying standalone MCP before Studio."""
 
-from importlib import metadata, resources
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from importlib import metadata, resources, util
 import io
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
-
-from parapro_aeo import ctr_audit
+import venv
 
 
 def request(method, rid=None, **params):
@@ -54,7 +59,7 @@ def smoke(framed):
         assert reply["id"] == rid and "result" in reply, reply
         result = reply["result"]
         if rid == 1:
-            assert result["serverInfo"]["version"] == "0.6.1"
+            assert result["serverInfo"]["version"] == "0.7.0"
         elif rid == 2:
             tools = result["tools"]
             assert len(tools) == len({t["name"] for t in tools}) == 29
@@ -68,9 +73,12 @@ def smoke(framed):
     print("OK 29 tools and 3 analytics calls", "Content-Length" if framed else "newline")
 
 
-if __name__ == "__main__":
+def check_mcp():
+    from parapro_aeo import ctr_audit
+
+    assert not util.find_spec("parapro_aeo_studio")
     assert sys.prefix != sys.base_prefix and sys.flags.isolated
-    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "0.6.1"
+    assert metadata.version("geo-seo-kit") == metadata.version("geo-seo-kit-mcp") == "0.7.0"
     assert Path(ctr_audit.__file__).is_relative_to(sys.prefix)
     for filename, loader in (("ctr_curve_default.json", ctr_audit.load_ctr_curve),
                              ("serp_font_widths.json", ctr_audit.load_font_widths)):
@@ -79,3 +87,81 @@ if __name__ == "__main__":
     print("OK installed CTR resources", sys.version.split()[0])
     for framed in (False, True):
         smoke(framed)
+
+
+def check_studio():
+    assert sys.prefix != sys.base_prefix and sys.flags.isolated
+    assert metadata.version("geo-seo-studio") == "0.7.0"
+    assert not util.find_spec("ag_ui") and not shutil.which("node")
+    executable = Path(sys.executable).with_name("geo-seo-studio" + (".exe" if os.name == "nt" else ""))
+    for option, expected in (("--version", "geo-seo-studio 0.7.0"), ("--self-test", "OK 27 offline tools")):
+        assert subprocess.check_output([executable, option], text=True, timeout=40).strip() == expected
+    proc = subprocess.Popen([executable, "serve", "--port", "0"], stdout=subprocess.PIPE, text=True)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        try:
+            def line():
+                return reader.submit(proc.stdout.readline).result(timeout=40).rstrip()
+
+            token = re.fullmatch(r"GEO-SEO Studio Bearer token: ([A-Za-z0-9_-]{43})", line())[1]
+            port = int(re.fullmatch(r"Listening on http://127\.0\.0\.1:(\d+)", line())[1])
+
+            def get(path, status=200, **headers):
+                conn = HTTPConnection("127.0.0.1", port, timeout=10)
+                try:
+                    conn.request("GET", path, headers=headers)
+                    response = conn.getresponse()
+                    assert response.status == status
+                    return response.read()
+                finally:
+                    conn.close()
+
+            for path, filename in (("/", "index.html"), ("/static/app.css", "app.css"),
+                                   ("/static/app.js", "app.js")):
+                asset = resources.files("parapro_aeo_studio").joinpath("static", filename)
+                assert get(path) == asset.read_bytes() and asset.read_bytes()
+            get("/health", 401)
+            health = json.loads(get("/health", Authorization="Bearer " + token))
+            assert health["ok"] and health["mcp_server"]["version"] == "0.7.0"
+            assert health["tools_count"] == 29 and health["offline_tools_count"] == 27
+            print("OK installed Studio CLI, assets, session token, MCP and health")
+        finally:
+            if os.name == "nt" and proc.poll() is None:
+                kill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+                subprocess.run([kill, "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10)
+            proc.terminate()
+            proc.wait(timeout=10)
+            proc.stdout.close()
+
+
+def smoke_wheelhouse(wheelhouse):
+    script = Path(__file__).resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        venv.create(root / "env", with_pip=True)
+        scripts = root / "env" / ("Scripts" if os.name == "nt" else "bin")
+        python = scripts / ("python.exe" if os.name == "nt" else "python")
+        pip = [python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+               "install", "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links", wheelhouse]
+        env = dict(os.environ, PATH=str(scripts), TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+        env.pop("PYTHONPATH", None)
+        for package, phase in (("geo-seo-kit-mcp==0.7.0", "mcp"), ("geo-seo-studio==0.7.0", "studio")):
+            subprocess.run([*pip, package], cwd=root, check=True, timeout=90)
+            subprocess.run([python, "-I", script, "--phase", phase], cwd=root, check=True, env=env, timeout=150)
+        others = ["geo-seo-cron==0.7.0"]
+        if sys.version_info >= (3, 12):
+            others.extend(["geo-seo-setup==0.7.0", "geo-seo-site-verify==0.7.0"])
+        subprocess.run([*pip, *others], cwd=root, check=True, timeout=90)
+        subprocess.run([python, "-I", "-m", "pip", "check"], cwd=root, check=True, timeout=60)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wheelhouse", type=Path)
+    parser.add_argument("--phase", choices=("mcp", "studio"), default="mcp", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.wheelhouse:
+        smoke_wheelhouse(args.wheelhouse.resolve(strict=True))
+    elif args.phase == "mcp":
+        check_mcp()
+    else:
+        check_studio()

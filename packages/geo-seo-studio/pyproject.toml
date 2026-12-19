@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geo-seo-studio"
+version = "0.7.0"
+description = "Offline localhost AG-UI workspace for reviewing robots meta patches"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "ParaProServices, LLC" }]
+requires-python = ">=3.11"
+dependencies = ["geo-seo-kit==0.7.0", "geo-seo-kit-mcp==0.7.0"]
+
+[project.optional-dependencies]
+agui = ["ag-ui-protocol==1.0.0"]
+
+[project.scripts]
+geo-seo-studio = "parapro_aeo_studio.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["parapro_aeo_studio"]
+
+[tool.setuptools.package-data]
+parapro_aeo_studio = ["static/index.html", "static/app.js", "static/app.css"]

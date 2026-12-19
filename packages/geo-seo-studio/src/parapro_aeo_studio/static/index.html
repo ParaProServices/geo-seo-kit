@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GEO-SEO Studio</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <strong><span class="mark" aria-hidden="true">G</span> GEO-SEO Studio</strong>
+    <span class="local">Local only</span>
+  </div></header>
+  <main class="wrap">
+    <h1>Robots review</h1>
+    <p>Check a page for indexing restrictions. Review the changes before exporting a patch.</p>
+    <form id="session" class="bar">
+      <label for="token">Bearer token</label>
+      <input id="token" type="password" autocomplete="off" required placeholder="Paste the token from your terminal">
+      <button>Connect</button>
+    </form>
+    <p role="status" id="status">Connect to start an offline review.</p>
+    <div class="workspace">
+      <section>
+        <h2>Source HTML</h2>
+        <label for="file">Open a UTF-8 file to preserve line endings</label>
+        <input type="file" id="file" accept=".html,.htm,text/html">
+        <label for="filename">Relative path</label>
+        <input id="filename" value="page.html" spellcheck="false">
+        <textarea id="html" aria-label="HTML" spellcheck="false" placeholder="Or paste HTML here"></textarea>
+        <button id="audit" disabled>Review page</button>
+      </section>
+      <section>
+        <h2>Proposed changes</h2>
+        <p id="issues">Only robots noindex and none directives can change.</p>
+        <pre id="diff" tabindex="0">Your diff will appear here.</pre>
+        <div class="actions">
+          <button id="approve" disabled>Approve</button>
+          <button id="reject" class="secondary" disabled>Reject</button>
+          <button id="download" class="secondary" disabled>Download .patch</button>
+        </div>
+      </section>
+    </div>
+    <details id="explorer">
+      <summary>Offline tools <span id="count"></span></summary>
+      <p>Read-only tool catalog. Expand a tool to inspect its inputs.</p>
+      <div id="tools"></div>
+    </details>
+  </main>
+</body>
+</html>

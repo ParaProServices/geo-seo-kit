@@ -12,7 +12,8 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-import aeo_universal_setup as setup
+if sys.version_info >= (3, 12):
+    import aeo_universal_setup as setup
 
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +48,18 @@ def snapshot(root):
             if p.is_file() else None for p in root.rglob("*")}
 
 
+class PythonFloor(unittest.TestCase):
+    def test_setup_python_floor(self):
+        run = subprocess.run([sys.executable, HERE / "aeo_universal_setup.py", "--help"],
+                             capture_output=True, text=True, timeout=10)
+        if sys.version_info < (3, 12):
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("needs Python 3.12 or newer", run.stderr)
+        else:
+            self.assertEqual(run.returncode, 0)
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "geo-seo-setup requires Python 3.12+")
 class InstallerCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=HERE)
@@ -367,7 +380,7 @@ class Diagnostics(InstallerCase):
     def test_inline_plugin_without_root_mcp(self):
         entry = {"command": "uvx", "args": ["geo-seo-kit-mcp"], "type": "stdio"}
         path = self.root / ".claude-plugin/plugin.json"
-        for package in ("geo-seo-kit-mcp", "geo-seo-kit-mcp==0.6.1"):
+        for package in ("geo-seo-kit-mcp", "geo-seo-kit-mcp==0.7.0"):
             entry["args"] = [package]
             save(path, json.dumps({"mcpServers": {"geo_seo": entry}}))
             self.assertIn("1 files checked, 0 errors", self.doctor())
@@ -664,7 +677,7 @@ class Diagnostics(InstallerCase):
         if HERE.parent.name == "packages":
             cli_checks = [
                 (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--help"], "usage: geo-seo"),
-                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 0.6.1"),
+                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 0.7.0"),
                 (HERE.parent / "geo-seo-mcp", True, ["-m", "parapro_aeo_mcp", "--help"], "Usage: geo-seo-mcp"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.cli", "--help"], "usage: geo-seo-cron-run"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.collect", "--help"], "usage: geo-seo-cron-collect"),
@@ -705,7 +718,7 @@ class Diagnostics(InstallerCase):
                         with redirect_stdout(out), redirect_stderr(out):
                             rc = setup.doctor(root, None)
                     self.assertEqual(rc, 0, out.getvalue())
-                    self.assertIn("python -m pip install geo-seo-kit-mcp==0.6.1", out.getvalue())
+                    self.assertIn("python -m pip install geo-seo-kit-mcp==0.7.0", out.getvalue())
                     self.assertNotIn("pip install geo-seo-mcp\"", out.getvalue())
 
         # Explicit non-default --command must still reject the aliases

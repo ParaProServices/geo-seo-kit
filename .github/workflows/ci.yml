@@ -17,6 +17,8 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install ruff
       - run: ruff check --select E4,E7,E9,F,W packages
+      - run: ruff check --select E4,E7,E9,F,W .
+      - run: ruff check --select C901 --config "lint.mccabe.max-complexity=35" packages/geo-seo-studio
       - run: python scripts/stage_codex_skills.py --check
       - run: python packages/geo-seo-skills/validate_plugin.py
 
@@ -57,6 +59,17 @@ jobs:
         env:
           PYTHONPATH: src:../geo-seo-kit/src
         run: python -B -m unittest discover -s tests -v
+      - name: Install Studio and test-only SDKs
+        run: |
+          python -m pip install ./packages/geo-seo-kit ./packages/geo-seo-mcp ./packages/geo-seo-studio pytest playwright==1.65.3 ag-ui-protocol==1.0.0
+          python -m playwright install --with-deps chromium
+          npm install --prefix "$RUNNER_TEMP/studio-sdk" --ignore-scripts --no-audit --no-fund @ag-ui/core@0.0.47
+      - name: Run geo-seo-studio tests
+        working-directory: packages/geo-seo-studio
+        env:
+          CI: "true"
+          NODE_PATH: ${{ runner.temp }}/studio-sdk/node_modules
+        run: python -B -m pytest -v tests
 
   packaging:
     strategy:
@@ -74,14 +87,19 @@ jobs:
         run: |
           python -m build --wheel --outdir wheelhouse packages/geo-seo-kit
           python -m build --wheel --outdir wheelhouse packages/geo-seo-mcp
+          python -m build --wheel --outdir wheelhouse packages/geo-seo-cron
+          python -m build --wheel --outdir wheelhouse packages/geo-seo-studio
+      - name: Build Python 3.12 distributions
+        if: matrix.python == '3.12'
+        run: |
+          python -m build --wheel --outdir wheelhouse packages/geo-seo-setup
+          python -m build --wheel --outdir wheelhouse packages/geo-seo-site-verify
       - name: Verify offline launchers and installed stdio
         env:
           UV_OFFLINE: "1"
           UV_NO_CACHE: "1"
           UV_PYTHON: ${{ matrix.python }}
         run: |
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==0.6.1 geo-seo-mcp --self-test | grep -Fx "OK 29 tools"
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit==0.6.1 geo-seo --version | grep -Fx "geo-seo 0.6.1"
-          python -m venv .venv
-          .venv/bin/python -m pip install --no-index --find-links wheelhouse geo-seo-kit-mcp==0.6.1
-          .venv/bin/python -I scripts/smoke_wheels.py
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==0.7.0 geo-seo-mcp --self-test | grep -Fx "OK 29 tools"
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit==0.7.0 geo-seo --version | grep -Fx "geo-seo 0.7.0"
+          python scripts/smoke_wheels.py --wheelhouse wheelhouse
