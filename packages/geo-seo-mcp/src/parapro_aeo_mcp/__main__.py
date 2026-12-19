@@ -3,12 +3,16 @@
 import json
 import sys
 
+from parapro_aeo.common import DeadlineExceededError
+
 from . import __version__
 from .analysis import reject_constant
 from .tools import TOOLS, call, catalogue
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_MESSAGE = 4 * 1024 * 1024
+MAX_ID_BYTES = 256
+MAX_TOOL_RESPONSE_BYTES = 2_097_152
 
 
 def unique_object(pairs):
@@ -58,6 +62,11 @@ class Session:
         rid = message["id"]
         if type(rid) not in (str, int):
             return error(-32600, "Invalid Request")
+        try:
+            if len(str(rid).encode("utf-8")) > MAX_ID_BYTES:
+                return error(-32600, f"Invalid Request: id exceeds {MAX_ID_BYTES}-byte cap")
+        except UnicodeError:
+            return error(-32600, "Invalid Request")
         if not isinstance(params, dict):
             return error(-32602, "Expected object params", rid)
         if method == "ping":
@@ -95,6 +104,11 @@ class Session:
                 return error(-32602, "Invalid tool name or arguments", rid)
             try:
                 result = tool_result(call(name, arguments))
+            except DeadlineExceededError:
+                result = tool_result(
+                    {"error": "Tool execution exceeded deadline", "error_type": "DeadlineExceededError"},
+                    True,
+                )
             except (UnicodeError, RecursionError):
                 result = tool_result({"error": "Unsupported text or nesting depth"}, True)
             except ValueError as exc:
@@ -123,10 +137,14 @@ def read_frame(stream, first):
 
 def write(stream, response, framed):
     data = encode(response).encode("utf-8")
-    if framed:
-        stream.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
-    else:
-        stream.write(data + b"\n")
+    header = f"Content-Length: {len(data)}\r\n\r\n".encode() if framed else b""
+    trailer = b"" if framed else b"\n"
+    if len(header) + len(data) + len(trailer) > MAX_TOOL_RESPONSE_BYTES:
+        message = f"Serialized tool response exceeds {MAX_TOOL_RESPONSE_BYTES}-byte limit"
+        data = encode(error(-32000, message, response.get("id"))).encode()
+        if framed:
+            header = f"Content-Length: {len(data)}\r\n\r\n".encode()
+    stream.write(header + data + trailer)
     stream.flush()
 
 
@@ -157,7 +175,7 @@ def _check_json_depth(text: str, limit: int = MAX_JSON_DEPTH) -> None:
 
 def serve(source, sink):
     session = Session()
-    while first := source.readline(MAX_MESSAGE + 1):
+    while first := source.readline(MAX_MESSAGE + 2):
         framed = first.lower().startswith(b"content-length:")
         if framed:
             try:
@@ -165,7 +183,7 @@ def serve(source, sink):
             except ValueError:
                 write(sink, error(-32700, "Invalid frame"), True)
                 return
-        elif len(first) > MAX_MESSAGE:
+        elif len(first.removesuffix(b"\r\n").removesuffix(b"\n")) > MAX_MESSAGE:
             write(sink, error(-32700, "Message too large"), False)
             return
         try:

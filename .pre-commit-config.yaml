@@ -1,0 +1,21 @@
+# Host-agnostic Git pre-commit configuration for the geo-seo-kit monorepo
+# Works identically across Claude Code, Codex CLI, Cursor, CI, and human commits.
+# Consumer repos should instead reference `.pre-commit-hooks.yaml` (id: geo-seo-pre-commit).
+# Install with: pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: geo-seo-staged-guard
+        name: geo-seo staged HTML/TSX/web-config regression guard
+        description: >-
+          Inspects staged Git index blobs (git diff --cached --diff-filter=ACMR)
+          for accidental noindex (meta robots including unquoted content=noindex,
+          Next.js robots.index=false, X-Robots-Tag in web configs, ignoring comments),
+          invalid JSON-LD, and oversized markup files (> 512 KiB).
+        entry: python scripts/pre-commit-geo-seo.py
+        # Optional stricter flags:
+        # entry: python scripts/pre-commit-geo-seo.py --strict --fail-on-oversized
+        language: system
+        pass_filenames: false
+        files: '(\.(html|htm|tsx|jsx|ts|mdx|astro|vue)$|(^|/)(vercel\.json|_headers|netlify\.toml|next\.config\.(js|mjs|ts))$)'
+        stages: [pre-commit]

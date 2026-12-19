@@ -364,6 +364,19 @@ class Skills(InstallerCase):
 
 
 class Diagnostics(InstallerCase):
+    def test_inline_plugin_without_root_mcp(self):
+        entry = {"command": "uvx", "args": ["geo-seo-kit-mcp"], "type": "stdio"}
+        path = self.root / ".claude-plugin/plugin.json"
+        for package in ("geo-seo-kit-mcp", "geo-seo-kit-mcp==0.6.0"):
+            entry["args"] = [package]
+            save(path, json.dumps({"mcpServers": {"geo_seo": entry}}))
+            self.assertIn("1 files checked, 0 errors", self.doctor())
+            self.assertFalse((self.root / ".mcp.json").exists())
+        for change in ({"args": ["other"]}, {"args": ["geo-seo-kit-mcp", "--other"]},
+                       {"env": {"X": "1"}}, {"url": "https://example.com"}, {"type": "http"}):
+            self.assertFalse(setup.compatible({**entry, **change}))
+
+
     def test_missing_or_empty_project(self):
         self.doctor(expected=1)
         self.assertFalse(self.root.exists())
@@ -651,7 +664,7 @@ class Diagnostics(InstallerCase):
         if HERE.parent.name == "packages":
             cli_checks = [
                 (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--help"], "usage: geo-seo"),
-                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 0.5.0"),
+                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 0.6.0"),
                 (HERE.parent / "geo-seo-mcp", True, ["-m", "parapro_aeo_mcp", "--help"], "Usage: geo-seo-mcp"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.cli", "--help"], "usage: geo-seo-cron-run"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.collect", "--help"], "usage: geo-seo-cron-collect"),
@@ -662,7 +675,9 @@ class Diagnostics(InstallerCase):
                 env = os.environ.copy()
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
                 if use_src:
-                    env["PYTHONPATH"] = str(cwd / "src")
+                    env["PYTHONPATH"] = os.pathsep.join(
+                        (str(cwd / "src"), str(HERE.parent / "geo-seo-kit" / "src"))
+                    )
                 res = subprocess.run([sys.executable, "-B", *argv], cwd=str(cwd), env=env, capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, f"{argv} failed: {res.stderr}")
                 combined = res.stdout + "\n" + res.stderr
@@ -690,7 +705,7 @@ class Diagnostics(InstallerCase):
                         with redirect_stdout(out), redirect_stderr(out):
                             rc = setup.doctor(root, None)
                     self.assertEqual(rc, 0, out.getvalue())
-                    self.assertIn("python -m pip install geo-seo-kit-mcp==0.5.0", out.getvalue())
+                    self.assertIn("python -m pip install geo-seo-kit-mcp==0.6.0", out.getvalue())
                     self.assertNotIn("pip install geo-seo-mcp\"", out.getvalue())
 
         # Explicit non-default --command must still reject the aliases

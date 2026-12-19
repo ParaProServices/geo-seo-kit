@@ -6,16 +6,23 @@ import subprocess
 import sys
 import threading
 import unittest
+from unittest.mock import patch
+
+from parapro_aeo.common import DeadlineExceededError
 
 from parapro_aeo_mcp.__main__ import MAX_MESSAGE, Session, serve
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE = os.pathsep.join(str(p / "src") for p in (ROOT, ROOT.parent / "geo-seo-kit"))
 PARAMS = {
     "protocolVersion": "2025-11-25",
     "capabilities": {},
     "clientInfo": {"name": "test", "version": "1.0"},
 }
 EXPECTED = {
+    "aeo_audit_serp_ctr",
+    "aeo_audit_conversion_readiness",
+    "aeo_analyze_cohort_retention",
     "aeo_lint_html",
     "aeo_lint_url",
     "aeo_check_brand_claims",
@@ -56,6 +63,76 @@ def exchange(raw):
     sink = io.BytesIO()
     serve(io.BytesIO(raw), sink)
     return sink.getvalue()
+
+
+def frame(body, framed):
+    return f"Content-Length: {len(body)}\r\n\r\n".encode() + body if framed else body + b"\n"
+
+
+class Boundaries(unittest.TestCase):
+    def rpc(self, message, framed, size=None):
+        def pack(obj):
+            return frame(json.dumps(obj, ensure_ascii=False).encode(), framed)
+
+        body = json.dumps(message, ensure_ascii=False).encode()
+        wire = exchange(pack(request("initialize", **PARAMS)) + pack(READY)
+                        + frame(body.ljust(size or 0), framed))
+        if framed:
+            header, rest = wire.split(b"\r\n\r\n", 1)
+            reply = rest[int(header.split(b":")[1]):]
+            _, data = reply.split(b"\r\n\r\n", 1)
+        else:
+            _, reply = wire.split(b"\n", 1)
+            data = reply[:-1]
+        self.assertEqual(reply, frame(data, framed))
+        return json.loads(data), len(reply)
+
+    def test_inbound_and_id(self):
+        for framed in (False, True):
+            self.assertIn("result", self.rpc(request("ping"), framed, 4_194_304)[0])
+            self.assertEqual(-32700, self.rpc(request("ping"), framed, 4_194_305)[0]["error"]["code"])
+            for rid in ("é" * 128, "猫" * 85 + "a", 10**255):
+                self.assertEqual(rid, self.rpc(request("ping", rid), framed)[0]["id"])
+            for rid in ("é" * 128 + "a", "x" * 257, 10**256):
+                reply, _ = self.rpc(request("ping", rid), framed)
+                self.assertIsNone(reply["id"])
+                self.assertEqual(-32600, reply["error"]["code"])
+
+    def test_exact_outbound_and_deadline(self):
+        req = request("tools/call", 7, name="aeo_lint_html", arguments={"html": "test"})
+        for framed in (False, True):
+            with patch("parapro_aeo_mcp.__main__.call") as handler:
+                # Both the probe and the target use seven digits in the length header.
+                handler.return_value = "x" * 1_000_000
+                _, probe = self.rpc(req, framed)
+                handler.return_value += "x" * (2_097_152 - probe)
+                reply, size = self.rpc(req, framed)
+                self.assertEqual(2_097_152, size)
+                self.assertFalse(reply["result"]["isError"])
+                handler.return_value += "x"
+                reply, _ = self.rpc(req, framed)
+                self.assertEqual(-32000, reply["error"]["code"])
+                self.assertEqual(7, reply["id"])
+                handler.side_effect = DeadlineExceededError("expired")
+                reply, _ = self.rpc(req, framed)
+                self.assertTrue(reply["result"]["isError"])
+                self.assertIn("DeadlineExceededError", reply["result"]["content"][0]["text"])
+
+    def test_ctr_worst_case_complete_frame(self):
+        rid = "\x01" * 256
+        self.assertEqual(1536, len(json.dumps(rid)) - 2)
+        rows = [dict(url=f"https://example.com/{i}/" + "猫" * 900,
+                     clicks=1, impressions=1000, position=1) for i in range(500)]
+        for framed in (False, True):
+            req = request("tools/call", rid, name="aeo_audit_serp_ctr", arguments={"rows": rows})
+            reply, size = self.rpc(req, framed)
+            self.assertEqual(rid, reply["id"])
+            self.assertLessEqual(size, 2_000_000)
+            self.assertFalse(reply["result"]["isError"])
+            page = json.loads(reply["result"]["content"][0]["text"])["pagination"]
+            self.assertTrue(page["byte_capped"])
+            self.assertEqual(page["returned_rows"], page["next_offset"])
+            self.assertGreater(page["next_offset"], 0)
 
 
 class Protocol(unittest.TestCase):
@@ -228,7 +305,7 @@ class LivePipes(unittest.TestCase):
         with subprocess.Popen(
             [sys.executable, "-B", "-m", "parapro_aeo_mcp"],
             cwd=ROOT,
-            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            env={**os.environ, "PYTHONPATH": SOURCE},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -279,6 +356,14 @@ class LivePipes(unittest.TestCase):
                 )
                 self.assertFalse(result["isError"])
                 self.assertEqual(json.loads(result["content"][0]["text"])["ssr_words"], 2)
+                # R12-H4. A search field outside main still belongs to the target form.
+                html = ('<header><input type="search" form="dest"></header>'
+                        '<main><form id="dest" action="/signup"></form>'
+                        '<button type="submit" form="dest">Get Started</button></main>')
+                cro = send(request("tools/call", 5, name="aeo_audit_conversion_readiness",
+                                   arguments={"pages": [{"url": "https://example.com/", "html": html}]}))
+                self.assertFalse(cro["isError"])
+                self.assertFalse(json.loads(cro["content"][0]["text"])["pages"][0]["has_primary_cta"])
                 blocked = send(
                     request(
                         "tools/call",
@@ -304,11 +389,11 @@ class LivePipes(unittest.TestCase):
         self.exercise(True)
 
     def test_cli_flags(self):
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+        env = {**os.environ, "PYTHONPATH": SOURCE}
         for flag, expected in (
             ("--version", "geo-seo-mcp"),
             ("--help", "Usage:"),
-            ("--self-test", "OK 26 tools"),
+            ("--self-test", "OK 29 tools"),
         ):
             proc = subprocess.run(
                 [sys.executable, "-B", "-m", "parapro_aeo_mcp", flag],

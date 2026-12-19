@@ -34,7 +34,7 @@ HTTPS_URL = re.compile(r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$")
 SECTIONS = ("When to use", "Inputs", "CLI", "MCP", "Workflow", "Verification",
             "Failure modes", "Guardrails", "Output")
 FILES = {"README.md", "LICENSE", "validate_skills.py", "test_validate_skills.py",
-         "install.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
+         "validate_plugin.py", "test_plugin_and_hooks.py", "install.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
 OPTIONAL_ROOT_FILES = {".gitignore", ".gitattributes"}
 OPTIONAL_ROOT_DIRS = {".git", ".github"}
 

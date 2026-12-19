@@ -1,0 +1,35 @@
+{
+  "schema": "geo-seo-kit.ctr-curve.v1",
+  "version": "1.1.0",
+  "ctr_unit": "fraction_0_to_1",
+  "curve_name": "default_organic_desktop_heuristic",
+  "source_note": "Synthesized configurable heuristic benchmark curve (not an official Google spec). Modeled as a monotonically decaying desktop organic CTR curve in [0.0, 1.0] fraction units (pos 1 = 0.276, pos 2 = 0.158, pos 3 = 0.110, decaying across positions 4-20). Replace with your site's own historical GSC baseline via --curve-json.",
+  "disclaimer": "Synthesized configurable heuristic benchmark curve — NOT an official Google spec, guarantee, or ranking factor. SERP features (AI Overviews, local packs, ads, sitelinks) shift real CTR materially by vertical and query intent; override via --curve-json for site-specific calibration.",
+  "interpolation": "linear_between_integer_positions",
+  "positions": {
+    "1": { "expected_ctr": 0.276, "low_band": 0.18, "high_band": 0.38 },
+    "2": { "expected_ctr": 0.158, "low_band": 0.105, "high_band": 0.22 },
+    "3": { "expected_ctr": 0.11, "low_band": 0.07, "high_band": 0.155 },
+    "4": { "expected_ctr": 0.084, "low_band": 0.052, "high_band": 0.12 },
+    "5": { "expected_ctr": 0.063, "low_band": 0.038, "high_band": 0.092 },
+    "6": { "expected_ctr": 0.049, "low_band": 0.029, "high_band": 0.072 },
+    "7": { "expected_ctr": 0.039, "low_band": 0.022, "high_band": 0.058 },
+    "8": { "expected_ctr": 0.032, "low_band": 0.018, "high_band": 0.048 },
+    "9": { "expected_ctr": 0.026, "low_band": 0.014, "high_band": 0.04 },
+    "10": { "expected_ctr": 0.022, "low_band": 0.012, "high_band": 0.034 },
+    "11": { "expected_ctr": 0.014, "low_band": 0.007, "high_band": 0.022 },
+    "12": { "expected_ctr": 0.012, "low_band": 0.006, "high_band": 0.019 },
+    "13": { "expected_ctr": 0.01, "low_band": 0.005, "high_band": 0.016 },
+    "14": { "expected_ctr": 0.009, "low_band": 0.004, "high_band": 0.014 },
+    "15": { "expected_ctr": 0.008, "low_band": 0.004, "high_band": 0.013 },
+    "16": { "expected_ctr": 0.007, "low_band": 0.003, "high_band": 0.011 },
+    "17": { "expected_ctr": 0.006, "low_band": 0.003, "high_band": 0.01 },
+    "18": { "expected_ctr": 0.0055, "low_band": 0.0025, "high_band": 0.009 },
+    "19": { "expected_ctr": 0.005, "low_band": 0.002, "high_band": 0.008 },
+    "20": { "expected_ctr": 0.0045, "low_band": 0.002, "high_band": 0.0075 }
+  },
+  "tail_beyond_20": {
+    "min_expected_ctr": 0.0015,
+    "decay_per_position": 0.92
+  }
+}

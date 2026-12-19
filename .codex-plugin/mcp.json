@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "geo_seo": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "geo-seo-kit-mcp"
+      ],
+      "registryName": "io.github.ParaProServices/geo-seo-mcp"
+    }
+  }
+}

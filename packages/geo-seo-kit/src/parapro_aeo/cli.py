@@ -9,6 +9,13 @@ from pathlib import Path
 
 from . import (
     __version__,
+    cohort_retention,
+    content_decay,
+    cro_audit,
+    ctr_audit,
+    pre_commit,
+    report_dashboard,
+    snippet_telemetry,
     accuracy,
     attribution,
     bot_logs,
@@ -38,7 +45,15 @@ from . import (
     tracker,
     watch,
 )
-from .common import check_output_parents, is_linked, publish, require
+from .common import (
+    ConcurrentModificationError,
+    DeadlineExceededError,
+    LockAcquisitionError,
+    check_output_parents,
+    is_linked,
+    publish,
+    require,
+)
 
 
 def _configure_examples(parser):
@@ -172,6 +187,13 @@ COMMANDS = {
         history,
         "Record, trend, and export unified longitudinal AI/search visibility history beyond vendor retention windows",
     ),
+    "report": (report_dashboard, "Build an offline HTML dashboard from JSON reports"),
+    "ctr-audit": (ctr_audit, "Measure SERP click opportunities and snippet widths"),
+    "cro-audit": (cro_audit, "Audit conversion readiness in static HTML"),
+    "cohort": (cohort_retention, "Analyze conversion and retention by acquisition cohort"),
+    "decay": (content_decay, "Measure content decay across archived GSC windows"),
+    "snippet-telemetry": (snippet_telemetry, "Generate the consent-aware passage telemetry script"),
+    "pre-commit": (pre_commit, "Check staged HTML and TSX files"),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }
 
@@ -193,6 +215,9 @@ def main(argv=None):
     try:
         return args.handler(args)
     except (
+        ConcurrentModificationError,
+        DeadlineExceededError,
+        LockAcquisitionError,
         OSError,
         csv.Error,
         ValueError,

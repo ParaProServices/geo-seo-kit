@@ -463,7 +463,7 @@ class FableDeltaAuditRegressions(unittest.TestCase):
         marketplace = json.loads(
             (REPO_ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(marketplace["metadata"]["license"], "MIT AND CC-BY-SA-3.0")
+        self.assertNotIn("license", marketplace["metadata"])
         self.assertEqual(marketplace["plugins"][0]["license"], "MIT AND CC-BY-SA-3.0")
 
         codex_plugin = json.loads(

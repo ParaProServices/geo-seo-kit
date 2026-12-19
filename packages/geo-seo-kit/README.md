@@ -1,6 +1,6 @@
 # geo-seo-kit
 
-Check what a reader or AI agent can extract from a page, audit HTML <-> Markdown mirror parity and Schema.org JSON-LD `@id` graphs, compare published claims with an approved profile, and track how often saved answers cite your work. The CLI runs on Python 3.12+ with **zero runtime dependencies**.
+Check what a reader or AI agent can extract from a page, audit HTML <-> Markdown mirror parity and Schema.org JSON-LD `@id` graphs, compare published claims with an approved profile, and track how often saved answers cite your work. The CLI runs on Python 3.11+ with **zero runtime dependencies**.
 
 **Live Docs & Interactive Portal:** [https://geoseokit.ai.studio](https://geoseokit.ai.studio)
 
@@ -8,7 +8,7 @@ The examples use fictional sites under `.invalid`. They run offline and make no 
 
 ## Quickstart
 
-The distribution name is `geo-seo-kit` (see `pyproject.toml`). Install it from a local checkout of this directory with `python -m pip install --no-deps .`. On machines whose default Python is older than 3.12, install with `uv tool install --python 3.12 .` from the same directory. Do not install an unrelated package named `aeo-kit`.
+The distribution name is `geo-seo-kit` (see `pyproject.toml`). Install it from a local checkout of this directory with `python -m pip install --no-deps .`. On machines whose default Python is older than 3.11, install with `uv tool install --python 3.11 .` from the same directory. Do not install an unrelated package named `aeo-kit`.
 
 ```sh
 python -m pip install --no-deps .
@@ -71,6 +71,8 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
+Version 0.6.0 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
+
 | Command | What to supply | What it checks |
 | --- | --- | --- |
 | `lint` | `--html-file` (with optional `--robots-file`), repeatable `--url`, or a UTF-8 `--urls-file` | Titles, descriptions, social cards, headings, answer blocks, canonical links, robots controls, JSON-LD and paired language routes |
@@ -83,6 +85,13 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 | `md-parity` | Offline `--html-file` + `--md-file` (plus optional header JSONs) or online `--url` (optional `--md-url`, `--cookie-probe`) | HTML <-> Markdown heading/word drift, `Accept: text/markdown` + `Vary: Accept`, RFC 8288 `Link`, `X-Robots-Tag: noindex`, `x-markdown-tokens`, `Content-Signal`/`Content-Usage`, and fail-closed cookie bypass |
 | `schema-audit` | Offline `--html-file` / `--jsonld-file` (optional `--x-robots-tag`, `--noindex-url`) or online `--url` | JSON-LD syntax, Schema.org `@type` & required/recommended fields, Google Dataset `creator.@type` (`Organization`/`Person`), `@id` graph integrity (duplicates, dangling refs, cycles), and `noindex` leakage |
 | `fanout` | Repeatable `--input` JSON/JSONL trace files (ChatGPT SSE, OpenAI Responses, Gemini Grounding, Claude Web Search, or normalized JSON), optional `--brand`, `--domain`, `--alias`, `--fail-on-bucket` | Fan-out query frequency & modifiers (`pricing`, `official`, `vs`, `alternatives`, `reviews`), pulled-vs-cited funnel conversion, competitor queries, Rob Hallam brand buckets (`NOT_IN_FANOUT`, `IN_FANOUT_NOT_PULLED`, `PULLED_NOT_CITED`, `CITED`), and Google/Bing verification queries |
+| `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
+| `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
+| `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
+| `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
+| `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |
+| `snippet-telemetry` | Optional `--out` JavaScript file | Generates a consent-aware landing page helper |
+| `pre-commit` | `--staged` or filenames | Checks HTML and TSX before committing |
 | `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
 
 Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-seo-freshness` and `geo-seo-cwv`, with the aliases `aeo-lint`, `aeo-claims`, `aeo-tracker`, `aeo-freshness` and `aeo-cwv`. Each command accepts `--help`.

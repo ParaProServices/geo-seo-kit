@@ -4,7 +4,12 @@ import hashlib
 import math
 import re
 
-from . import network
+from typing import Any
+
+from parapro_aeo import cohort_retention, cro_audit, ctr_audit
+from parapro_aeo.common import DEFAULT_DEADLINE_S
+
+from . import network, schemas
 from .ai_search_upgrades import (
     audit_dead_cited_urls_mcp,
     audit_entity_profiles_mcp,
@@ -213,7 +218,68 @@ CONSENSUS_ROW = obj(
     "prompt",
 )
 
+def handle_audit_serp_ctr(
+    *,
+    rows: list[dict[str, Any]],
+    pages: list[dict[str, Any]] | None = None,
+    min_impressions: int = ctr_audit.DEFAULT_MIN_IMPRESSIONS,
+    max_position: float = ctr_audit.DEFAULT_MAX_POSITION,
+    deficit_ratio: float = ctr_audit.DEFAULT_DEFICIT_RATIO,
+    min_missed_clicks: float = ctr_audit.DEFAULT_MIN_MISSED_CLICKS,
+    include_snippet_issues: bool = ctr_audit.DEFAULT_INCLUDE_SNIPPET_ISSUES,
+    limit: int = ctr_audit.DEFAULT_LIMIT,
+    offset: int = ctr_audit.DEFAULT_OFFSET,
+    summary_only: bool = False,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return ctr_audit.audit_serp_ctr_mcp(
+        rows=rows, pages=pages, min_impressions=min_impressions,
+        max_position=max_position, deficit_ratio=deficit_ratio,
+        min_missed_clicks=min_missed_clicks, include_snippet_issues=include_snippet_issues,
+        limit=limit, offset=offset, summary_only=summary_only, timeout_seconds=timeout_seconds,
+    )
+
+
+def handle_audit_conversion_readiness(
+    *,
+    pages: list[dict[str, Any]],
+    default_page_type: str = "landing",
+    opening_dom_max_chars: int = cro_audit.DEFAULT_OPENING_DOM_MAX_CHARS,
+    max_form_fields: int = cro_audit.DEFAULT_MAX_FORM_FIELDS,
+    crawl_status: dict[str, Any] | None = None,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return cro_audit.audit_conversion_readiness_mcp(
+        pages=pages, default_page_type=default_page_type,
+        opening_dom_max_chars=opening_dom_max_chars, max_form_fields=max_form_fields,
+        crawl_status=crawl_status, timeout_seconds=timeout_seconds,
+    )
+
+
+def handle_analyze_cohort_retention(
+    *, events: list[dict[str, Any]], reference_date: str, timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return cohort_retention.analyze_cohort_retention_mcp(
+        events=events, reference_date=reference_date, timeout_seconds=timeout_seconds,
+    )
+
+
 TOOLS = {
+    "aeo_audit_serp_ctr": (
+        "Estimate missed clicks and check snippet widths from supplied GSC rows and optional pages.",
+        schemas.MCP_AUDIT_SERP_CTR_INPUT_SCHEMA,
+        handle_audit_serp_ctr,
+    ),
+    "aeo_audit_conversion_readiness": (
+        "Check supplied static HTML for visible calls to action and conversion obstacles.",
+        schemas.MCP_AUDIT_CONVERSION_READINESS_INPUT_SCHEMA,
+        handle_audit_conversion_readiness,
+    ),
+    "aeo_analyze_cohort_retention": (
+        "Measure conversion, revenue per user and D7/D30 retention by acquisition engine.",
+        schemas.MCP_ANALYZE_COHORT_RETENTION_INPUT_SCHEMA,
+        handle_analyze_cohort_retention,
+    ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",
         obj({"html": string(), "canonical_url": URL, "llms_txt": string()}, "html"),

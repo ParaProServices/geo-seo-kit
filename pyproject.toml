@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geo-seo-pre-commit-hooks"
+version = "0.6.0"
+description = "Zero third-party dependency pre-commit SEO/AEO regression guard for geo-seo-kit."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+geo-seo-pre-commit = "geo_seo_pre_commit:main"
+
+[tool.setuptools]
+py-modules = ["geo_seo_pre_commit"]
+packages = ["_geo_seo_pre_commit_hooks"]
+
+[tool.setuptools.package-dir]
+"_geo_seo_pre_commit_hooks" = "hooks"

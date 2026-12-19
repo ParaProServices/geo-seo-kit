@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Twenty-six read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-four tools work offline. The other two make public HTTPS GET requests. The server has no runtime dependencies, API keys, accounts or database.
+Twenty-nine read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-seven tools work offline, including SERP CTR, conversion readiness and cohort retention. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==0.6.0`. No third-party runtime dependencies, API keys, accounts or database are required.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -16,11 +16,11 @@ geo-seo-mcp --self-test
 Or install from this checkout (Python 3.11 or later; run from the directory containing `pyproject.toml`):
 
 ```sh
-python -m pip install .
+python -m pip install ../geo-seo-kit .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 26 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 29 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-six tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-nine tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -631,20 +631,46 @@ Audits up to 500 site pages offline (total batch `text` + `html` capped at 2,000
 
 Summarizes 1–200 normalized weekly or daily visibility snapshots offline across five metric families (`gsc`, `bing_ai`, `bot_logs`, `brand_audit`, `attribution`). Returns the date-sorted longitudinal `series`, `latest_vs_previous` and `latest_vs_baseline` deltas across every observed metric (with inverted polarity for `bot_logs.blocked_hits`), platform retention-cliff coverage (`span_days`, `exceeds_chatgpt_28d`, `exceeds_bing_90d`, `exceeds_gsc_16m`), and an overall directional status (`improving`, `stable`, `regressing`, or `baseline_only`).
 
+### `aeo_audit_serp_ctr`
+
+```json
+{"rows":[{"url":"https://example.com/guide","query":"guide","clicks":2,"impressions":300,"position":3}]}
+```
+
+Estimates missed clicks and checks optional snippet metadata. Use `pagination.next_offset` as the next `offset` until it is null. The complete response fits within 2,000,000 bytes.
+
+### `aeo_audit_conversion_readiness`
+
+```json
+{"pages":[{"url":"https://example.com/","html":"<main><h1>Guides</h1><a href='/signup'>Get Started</a></main>"}]}
+```
+
+Checks static HTML for visible calls to action, unusable destinations and form friction.
+
+### `aeo_analyze_cohort_retention`
+
+```json
+{"events":[{"user_id_hash":"abcdefab00000001","engine":"chatgpt","first_touch_ts":"2026-01-01"}],"reference_date":"2026-02-01"}
+```
+
+Reports conversion, revenue per user and D7/D30 retention by engine. Supply pseudonymous identifiers and a reference date or timestamp.
+
 ## Protocol and tests
+
+The three analytics tools accept `timeout_seconds` from 0.05 to 30 (default 10). Deadline expiry returns `isError: true`. Split requests larger than 4 MiB and keep IDs within 256 UTF-8 bytes. Responses are limited to 2 MiB including framing.
 
 The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.
 
 Run the offline suite from the checkout on POSIX systems.
 
 ```sh
-PYTHONPATH=src python -m unittest discover -s tests -v
+PYTHONPATH=src:../geo-seo-kit/src python -m unittest discover -s tests -v
 ```
 
 On PowerShell use the following commands.
 
 ```powershell
-$env:PYTHONPATH = "src"
+$env:PYTHONPATH = "src;../geo-seo-kit/src"
 python -m unittest discover -s tests -v
 ```
 

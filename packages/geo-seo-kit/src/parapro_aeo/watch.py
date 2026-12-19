@@ -1143,10 +1143,8 @@ def evaluate_watch_batch(
         except (ValueError, OverflowError):
             days_since_ship = None
             within_watch_horizon = None
-            shipped_at_out = next(
-                (item.get(k) for k in _PUBLISH_DATE_KEYS if item.get(k) is not None),
-                None,
-            )
+            # The traffic check reports the error. Never publish an invalid date.
+            shipped_at_out = None
 
         live_check = check_live_url(
             url,

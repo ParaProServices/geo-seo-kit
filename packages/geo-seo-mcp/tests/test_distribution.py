@@ -15,11 +15,12 @@ class Distribution(unittest.TestCase):
     def test_manifest_and_metadata(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
-        self.assertEqual(project["dependencies"], [])
+        self.assertEqual(project["dependencies"], ["geo-seo-kit==0.6.0"])
         self.assertEqual(project["name"], "geo-seo-kit-mcp")
         self.assertEqual(project["scripts"][project["name"]], "parapro_aeo_mcp.__main__:main")
         self.assertEqual(project["scripts"]["geo-seo-mcp"], "parapro_aeo_mcp.__main__:main")
         self.assertIn("mcp-name: " + manifest["name"], README)
+        self.assertEqual(__version__, "0.6.0")
         self.assertEqual(manifest["version"], __version__)
         self.assertEqual(project["version"], __version__)
         self.assertEqual(manifest["packages"][0]["version"], __version__)
@@ -57,7 +58,7 @@ class Distribution(unittest.TestCase):
             self.assertEqual(config["args"], [])
             self.assertEqual(config.get("type", "stdio"), "stdio")
         security_text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        self.assertIn("Twenty-four tools analyze input in memory.", security_text)
+        self.assertIn("Twenty-seven tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty-three tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty-two tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty tools analyze input in memory.", security_text)
@@ -66,6 +67,7 @@ class Distribution(unittest.TestCase):
 
     def test_tool_examples(self):
         examples = re.findall(r"### `(aeo_\w+)`.*?```json\n(.*?)\n```", README, re.S)
+        self.assertEqual(len(examples), 29)
         self.assertEqual({name for name, _ in examples}, set(TOOLS))
         for name, data in examples:
             args = json.loads(data)

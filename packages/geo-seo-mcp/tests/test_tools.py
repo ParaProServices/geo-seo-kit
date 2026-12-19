@@ -1,4 +1,6 @@
 from collections import defaultdict
+import ast
+import inspect
 import hashlib
 import json
 import time
@@ -33,7 +35,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 29)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -42,6 +44,71 @@ class Offline(unittest.TestCase):
             for args in ({}, {"extra": "unexpected"}, [], None):
                 with self.subTest(name=tool["name"], args=args), self.assertRaises(ValueError):
                     call(tool["name"], args)
+
+    def test_thin_adapters(self):
+        from parapro_aeo import cohort_retention, cro_audit, ctr_audit
+
+        self.assertEqual(27, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
+        for module, name in ((ctr_audit, "audit_serp_ctr"),
+                             (cro_audit, "audit_conversion_readiness"),
+                             (cohort_retention, "analyze_cohort_retention")):
+            with self.subTest(name=name):
+                _, schema, handler = tools.TOOLS["aeo_" + name]
+                self.assertIs(schema, getattr(module, "MCP_" + name.upper() + "_INPUT_SCHEMA"))
+                node = ast.parse(inspect.getsource(handler)).body[0]
+                self.assertLessEqual(node.end_lineno - node.lineno + 1, 40)
+                params = inspect.signature(handler).parameters
+                self.assertEqual(set(params), set(schema["properties"]))
+                canonical = inspect.signature(getattr(module, name + "_mcp")).parameters
+                self.assertIn("timeout_seconds", params)
+                for key, param in params.items():
+                    self.assertIn(param.kind, (param.KEYWORD_ONLY, param.POSITIONAL_OR_KEYWORD))
+                    self.assertIsNot(param.annotation, param.empty)
+                    self.assertEqual(param.default, canonical[key].default)
+                    self.assertEqual(param.default is param.empty, key in schema["required"])
+
+    def test_duplicate_ctr_overflow_returns_tool_error(self):
+        from parapro_aeo_mcp.__main__ import Session
+
+        rows = [dict(url=URL, query="news", clicks=1, impressions=1e308, position=p) for p in (2, 3)]
+        session = Session()
+        session.state = "ready"
+        reply = session.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "aeo_audit_serp_ctr", "arguments": {"rows": rows}}})
+        self.assertNotIn("error", reply)
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("impressions", reply["result"]["content"][0]["text"])
+
+    def test_r12_h1_canonical_duplicates(self):
+        row = dict(url=URL, query="news", clicks=3, impressions=240, position=4)
+        other = dict(row, url=URL + "?utm_source=abc", clicks=5, impressions=160, position=6)
+        report = call("aeo_audit_serp_ctr", {"rows": [row, other]})
+        self.assertEqual(report, call("aeo_audit_serp_ctr", {"rows": [other, row]}))
+        merged, = report["rows"]
+        self.assertEqual((8, 400, 4.8), (merged["clicks"], merged["impressions"], merged["position"]))
+
+    def test_r12_h2_timestamp_bounds(self):
+        event = dict(user_id_hash="abcdefab00000001", engine="chatgpt", first_touch_ts="2026-01-01")
+        for bad in ("2026-01-10T00:00:00+00:99", "2026-01-10T00:00:00-00:60",
+                    "2026-01-10 00:00:00Z", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-23:59"):
+            for field in ("first_touch_ts", "signup_ts", "paid_ts", "last_active_ts", "reference_date"):
+                args = dict(events=[event.copy()], reference_date="2026-02-01")
+                (args if field == "reference_date" else args["events"][0])[field] = bad
+                with self.subTest(bad=bad, field=field), self.assertRaises(ValueError):
+                    call("aeo_analyze_cohort_retention", args)
+
+    def test_r12_h4_external_search_and_fable_n1_login(self):
+        def has_cta(html):
+            result = call("aeo_audit_conversion_readiness", {"pages": [{"url": URL, "html": html}]})
+            return result["pages"][0]["has_primary_cta"]
+
+        form = ('<main><form id="dest" action="/signup"></form>'
+                '<button type="submit" form="dest">Get Started</button></main>')
+        self.assertTrue(has_cta(form))
+        for tag in ("header", "nav", "aside"):
+            self.assertFalse(has_cta(f'<{tag}><input type="search" form="dest"></{tag}>' + form))
+        for path in ("/%6Cogin", "/%256Cogin", "/signup/../login"):
+            self.assertFalse(has_cta(f'<main><a href="{path}">Get Started</a></main>'))
 
     def test_extractable(self):
         result = call("aeo_lint_html", {"html": GOOD, "canonical_url": URL})

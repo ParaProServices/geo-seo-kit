@@ -1,6 +1,7 @@
 """Exercise the public module entry point in fresh Python processes."""
 
 import csv
+import io
 import json
 import os
 import subprocess
@@ -51,6 +52,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Homepage", project["urls"])
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
+        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(len(cli.COMMANDS), 36)
         help_text = self.invoke("--help")
         for name in (
             "lint",
@@ -67,6 +70,7 @@ class CommandTests(unittest.TestCase):
             "claim-trace",
             "dead-cited-urls",
             "profiles",
+            "report", "ctr-audit", "cro-audit", "cohort", "decay", "snippet-telemetry", "pre-commit",
             "examples",
         ):
             self.assertIn(name, help_text)
@@ -79,6 +83,12 @@ class CommandTests(unittest.TestCase):
             ):
                 getattr(cli, target.split(":")[1])()
             self.assertEqual(result.exception.code, 0)
+
+    def test_concurrent_modification_exits_cleanly(self):
+        with (patch.object(cli.pre_commit, "run", side_effect=cli.ConcurrentModificationError("changed")),
+              patch("sys.stderr", new_callable=io.StringIO) as err):
+            self.assertEqual(cli.main(["pre-commit"]), 2)
+        self.assertIn("geo-seo pre-commit error: changed", err.getvalue())
 
     def test_all_reports(self):
         flags = ["--json-out", "out.json", "--md-out", "out.md"]
@@ -579,7 +589,7 @@ class CommandTests(unittest.TestCase):
 
     def test_wheel_matches_source_if_built(self):
         # K4: built wheel must byte-match src/parapro_aeo/* and ship licenses & examples
-        wheels = sorted((ROOT / "dist").glob("parapro_aeo_kit-*.whl"))
+        wheels = sorted((ROOT / "dist").glob("geo_seo_kit-*.whl"))
         if not wheels:
             self.skipTest("No wheel in dist/")
         with zipfile.ZipFile(wheels[-1]) as zf:

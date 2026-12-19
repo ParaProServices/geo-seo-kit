@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-kit"
-version = "0.5.0"
+version = "0.6.0"
 description = "Audit static pages, brand claims, answer citations and source freshness"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "MIT AND CC-BY-SA-3.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "ParaProServices, LLC" }]
@@ -16,6 +16,7 @@ keywords = ["seo", "geo", "aeo", "llm", "citations", "structured-data", "core-we
 classifiers = [
     "Environment :: Console",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Operating System :: OS Independent",
 ]
@@ -26,13 +27,13 @@ Source = "https://github.com/ParaProServices/geo-seo-kit"
 Issues = "https://github.com/ParaProServices/geo-seo-kit/issues"
 
 [project.scripts]
-geo-seo = "parapro_aeo.cli:main"
+geo-seo = "parapro_aeo.__main__:main"
 geo-seo-lint = "parapro_aeo.cli:lint_main"
 geo-seo-claims = "parapro_aeo.cli:claims_main"
 geo-seo-tracker = "parapro_aeo.cli:tracker_main"
 geo-seo-freshness = "parapro_aeo.cli:freshness_main"
 geo-seo-cwv = "parapro_aeo.cli:cwv_main"
-aeo-kit = "parapro_aeo.cli:main"
+aeo-kit = "parapro_aeo.__main__:main"
 aeo-lint = "parapro_aeo.cli:lint_main"
 aeo-claims = "parapro_aeo.cli:claims_main"
 aeo-tracker = "parapro_aeo.cli:tracker_main"
@@ -43,4 +44,4 @@ aeo-cwv = "parapro_aeo.cli:cwv_main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-parapro_aeo = ["schema.json", "examples/*.json", "examples/offline/*.html"]
+parapro_aeo = ["schema.json", "data/*.json", "examples/*.json", "examples/offline/*.html"]
