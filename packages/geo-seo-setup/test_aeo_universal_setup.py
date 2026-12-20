@@ -757,6 +757,155 @@ class Diagnostics(InstallerCase):
             data = json.loads(changes[0].after.decode("utf-8"))
             self.assertEqual(data["mcpServers"][setup.SERVER]["command"], "geo-seo-mcp")
 
+    def test_yaml_quoted_scalar_trailing_comments_and_fenced_tool_examples(self):
+        # Quoted YAML scalars with trailing comments are accepted; internal # is preserved.
+        valid_skill = (
+            "---\n"
+            'name: "aeo-quoted" # inline comment\n'
+            "description: 'Works # inside' # trailing comment\n"
+            'note: "Escaped \\" # inside" # ok\n'
+            "---\n\n"
+            "# Skill\n\n"
+            "Valid no-arg tools/call:\n"
+            "~~~json\n"
+            '{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "aeo_lint_html"}}\n'
+            "~~~\n\n"
+            "Unrelated JSON-LD snippet with a name field must not be treated as an MCP tool:\n"
+            "  ```json\n"
+            '  {"@context": "https://schema.org", "@type": "Organization", "name": "Example Corp"}\n'
+            "  ```\n"
+        ).encode("utf-8")
+        setup.validate_skill(Path("aeo-quoted/SKILL.md"), valid_skill)
+
+        # Invalid trailing text after quoted scalars must still be rejected.
+        for bad_desc in (
+            '"Works" trailing',
+            '"Works"#nospace',
+            "'Works' trailing",
+            "'Works'#nospace",
+        ):
+            with self.subTest(bad_desc=bad_desc):
+                bad = f"---\nname: aeo-quoted\ndescription: {bad_desc}\n---\n\n# Body\n".encode("utf-8")
+                with self.assertRaises(setup.Problem):
+                    setup.validate_skill(Path("aeo-quoted/SKILL.md"), bad)
+
+        # Tilde-fenced and indented tools/call examples (including without `arguments`) must be validated.
+        bad_fences = (
+            (
+                "tilde-no-args",
+                '~~~json\n{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bad tool!"}}\n~~~\n',
+            ),
+            (
+                "indented-backtick-no-args",
+                '  ```json\n  {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bad tool!"}}\n  ```\n',
+            ),
+            (
+                "tilde-with-args",
+                '~~~json\n{"name":"bad tool!","arguments":{}}\n~~~\n',
+            ),
+        )
+        for label, fence in bad_fences:
+            with self.subTest(fence=label):
+                doc = f"---\nname: aeo-quoted\ndescription: Valid\n---\n\n# Body\n\n{fence}".encode("utf-8")
+                with self.assertRaises(setup.Problem):
+                    setup.validate_skill(Path("aeo-quoted/SKILL.md"), doc)
+
+    def test_structured_summary_refreshed_backup_and_partial_install_recovery(self):
+        # Dry-run emits structured summary counts.
+        dry_out = self.generate("--platform", "claude")
+        self.assertIn("Summary: Created=1 Merged=0 Unchanged=0 Failed=0 Backups=0", dry_out)
+
+        # Merge with pre-existing stale .aeo-bak refreshes backup AND reports it in output + summary.
+        cfg = self.root / ".mcp.json"
+        bak = self.root / ".mcp.json.aeo-bak"
+        save(cfg, '{"mcpServers":{"other":{"command":"tool","args":[]}}}\n')
+        save(bak, '{"mcpServers":{"older":{"command":"old","args":[]}}}\n')
+        merge_out = self.generate("--platform", "claude", "--apply")
+        self.assertIn("backup", merge_out)
+        self.assertIn("Summary: Created=0 Merged=1 Unchanged=0 Failed=0 Backups=1", merge_out)
+        self.assertEqual(bak.read_bytes(), b'{"mcpServers":{"other":{"command":"tool","args":[]}}}\n')
+
+        # Repeat apply reports Unchanged=1 and execute() returns structured dict.
+        repeat_out = self.generate("--platform", "claude", "--apply")
+        self.assertIn("Summary: Created=0 Merged=0 Unchanged=1 Failed=0 Backups=0", repeat_out)
+        plan = setup.config_plan(self.root, ["claude"], False, setup.COMMAND)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            report = setup.execute(plan, apply=False)
+        self.assertEqual(report["mode"], "dry_run")
+        self.assertEqual(len(report["unchanged"]), 1)
+        self.assertEqual(report["failed"], [])
+
+        # Partial-install failure emits structured summary + RECOVERY guidance on stderr.
+        self.root = self.base / "partial-recovery"
+        save(self.root / ".mcp.json", '{"mcpServers":{"other":{"command":"tool","args":[]}}}\n')
+        orig_write = setup.Change.write
+        calls = {"n": 0}
+
+        def _fail_second(change_self):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            return orig_write(change_self)
+
+        with patch.object(setup.Change, "write", _fail_second):
+            out = StringIO()
+            err = StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = setup.main(["generate", "--platform", "all", "--project-dir", str(self.root), "--apply"])
+        self.assertEqual(rc, 1)
+        stderr_text = err.getvalue()
+        self.assertIn("Summary: Created=0 Merged=1 Unchanged=0 Failed=1 Backups=1", stderr_text)
+        self.assertIn("RECOVERY:", stderr_text)
+        self.assertIn(".aeo-bak", stderr_text)
+
+    def test_posix_x_ok_check_and_skills_only_doctor_skips_default_path_warn(self):
+        # POSIX absolute --command checks os.X_OK, not just os.path.isfile().
+        fake_bin = "/usr/local/bin/geo-seo-mcp"
+        with (
+            patch.object(setup.os, "name", "posix"),
+            patch.object(setup.os.path, "isabs", return_value=True),
+            patch.object(setup.os.path, "isfile", return_value=True),
+            patch.object(setup.os, "access", return_value=False) as mock_access,
+        ):
+            warn = setup._command_path_warning(fake_bin)
+            self.assertIsNotNone(warn)
+            self.assertIn("WARN", warn)
+            mock_access.assert_called_once_with(fake_bin, setup.os.X_OK)
+
+        with (
+            patch.object(setup.os, "name", "posix"),
+            patch.object(setup.os.path, "isabs", return_value=True),
+            patch.object(setup.os.path, "isfile", return_value=True),
+            patch.object(setup.os, "access", return_value=True),
+        ):
+            self.assertIsNone(setup._command_path_warning(fake_bin))
+
+        # Skills-only project with no configured MCP server skips default geo-seo-mcp PATH warning.
+        self.root = self.base / "skills-only-proj"
+        self.install("--platform", "claude", "--apply")
+        with patch.object(setup.shutil, "which", return_value=None):
+            out_skills = self.doctor()
+        self.assertIn("0 errors", out_skills)
+        self.assertNotIn("WARN", out_skills)
+
+        # Explicit non-default --command on skills-only project still warns when missing.
+        with patch.object(setup.shutil, "which", return_value=None):
+            out_custom = self.doctor("--command", "custom-geo-mcp")
+        self.assertIn("WARN custom-geo-mcp not found on PATH", out_custom)
+
+    def test_packaging_declares_compatibility_matrix_and_updated_description(self):
+        manifest = HERE / "MANIFEST.in"
+        self.assertTrue(manifest.is_file(), "packages/geo-seo-setup/MANIFEST.in must exist")
+        manifest_text = manifest.read_text(encoding="utf-8")
+        self.assertIn("COMPATIBILITY_MATRIX.md", manifest_text)
+        self.assertIn("LICENSE", manifest_text)
+        self.assertIn("README.md", manifest_text)
+        pyproject = tomllib.loads((HERE / "pyproject.toml").read_text(encoding="utf-8"))
+        desc = pyproject["project"]["description"].lower()
+        for word in ("analytics", "parity", "schema"):
+            self.assertIn(word, desc)
+
 
 if __name__ == "__main__":
     unittest.main()

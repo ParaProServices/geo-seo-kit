@@ -155,7 +155,7 @@ class Change:
                         Path(btmp).unlink(missing_ok=True)
             os.replace(temporary, self.path)
             primary_replaced = True
-            return bak_path if bak_created else None
+            return bak_path if (bak_created or bak_overwritten) else None
         except BaseException as exc:
             if not primary_replaced and bak_path is not None:
                 try:
@@ -185,20 +185,65 @@ def execute(plan, apply, *, next_steps=()):
     # Materialize first so a late validation failure cannot cause a partial install.
     changes = list(plan)
     print("APPLY" if apply else "DRY RUN (no writes)")
+    report = {
+        "mode": "apply" if apply else "dry_run",
+        "created": [],
+        "merged": [],
+        "unchanged": [],
+        "failed": [],
+        "backups": [],
+    }
+    written = []
     for change in changes:
         if change.before == change.after:
+            report["unchanged"].append(str(change.path))
             print("unchanged", change.path)
         else:
             action = "create" if change.before is None else "merge"
-            bak = change.write() if apply else None
+            try:
+                bak = change.write() if apply else None
+            except (Problem, OSError):
+                report["failed"].append(str(change.path))
+                _safe_print(
+                    f"Summary: Created={len(report['created'])} Merged={len(report['merged'])} "
+                    f"Unchanged={len(report['unchanged'])} Failed={len(report['failed'])} "
+                    f"Backups={len(report['backups'])}",
+                    file=sys.stderr,
+                )
+                _safe_print(
+                    f"RECOVERY: partial install stopped at {change.path} "
+                    f"({len(written)} file(s) already written).",
+                    file=sys.stderr,
+                )
+                if report["backups"]:
+                    _safe_print(
+                        "RECOVERY: prior configs backed up at: " + ", ".join(report["backups"]),
+                        file=sys.stderr,
+                    )
+                _safe_print(
+                    "RECOVERY: fix the error and re-run with --apply (safe to retry), "
+                    "or restore prior configs from *.aeo-bak.",
+                    file=sys.stderr,
+                )
+                raise
+            bucket = "created" if action == "create" else "merged"
+            report[bucket].append(str(change.path))
+            if apply:
+                written.append(str(change.path))
             print(action, change.path)
             if bak is not None:
+                report["backups"].append(str(bak))
                 print("backup", bak)
+    print(
+        f"Summary: Created={len(report['created'])} Merged={len(report['merged'])} "
+        f"Unchanged={len(report['unchanged'])} Failed=0 Backups={len(report['backups'])}"
+    )
     if not apply:
         print("Nothing written; re-run with --apply to write changes.")
     else:
         for step in next_steps:
             _safe_print(f"Next: {step}")
+    return report
 
 
 def unique_object(pairs):
@@ -388,16 +433,25 @@ def config_plan(root, platforms, global_agy, command=COMMAND):
         yield Change(path, before, after, mode, backup=True)
 
 
+def _trailing_yaml_comment_ok(rest):
+    return not rest or re.fullmatch(r"[ \t]+#.*", rest) is not None
+
+
 def scalar(value, *, require_string):
     """Read the flat YAML string subset used by the AEO pack."""
     if value.startswith('"'):
         try:
-            return json.loads(value)
+            parsed, end = json.JSONDecoder().raw_decode(value)
         except ValueError:
             raise Problem("malformed quoted YAML string") from None
+        require(isinstance(parsed, str) and _trailing_yaml_comment_ok(value[end:]),
+                "malformed quoted YAML string")
+        return parsed
     if value.startswith("'"):
-        require(re.fullmatch(r"'(?:[^']|'')*'", value), "malformed quoted YAML string")
-        return value[1:-1].replace("''", "'")
+        match = re.match(r"'((?:[^']|'')*)'(.*)", value)
+        require(match is not None and _trailing_yaml_comment_ok(match.group(2)),
+                "malformed quoted YAML string")
+        return match.group(1).replace("''", "'")
     value = re.split(r"\s+#", value, maxsplit=1)[0]
     if require_string:
         require(not re.fullmatch(r"(?i:null|true|false|~|[-+]?\d+(?:\.\d+)?)", value),
@@ -406,6 +460,28 @@ def scalar(value, *, require_string):
             and value not in ("-", "?")
             and not re.search(r":(?:\s|$)", value), "unsupported YAML scalar")
     return value
+
+
+def _iter_json_fences(lines):
+    fence_char = None
+    fence_len = 0
+    buf = []
+    for line in lines:
+        if fence_char is None:
+            m = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*json[ \t]*$", line)
+            if m:
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+                buf = []
+        else:
+            close_pat = rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$"
+            if re.match(close_pat, line):
+                yield "\n".join(buf)
+                fence_char = None
+                fence_len = 0
+                buf = []
+            else:
+                buf.append(line)
 
 
 def validate_skill(path, content):
@@ -446,14 +522,16 @@ def validate_skill(path, content):
     require(description.strip() and len(description) <= 1024, "invalid skill description")
     require(any(line.strip() for line in lines[end + 1:]), "missing skill instructions")
     # Inspect the pack's fenced tools/call examples without executing instructions.
-    body = "\n".join(lines[end + 1:])
-    for block in re.findall(r"^```json[ \t]*\n(.*?)^```[ \t]*$", body, re.M | re.S):
-        if '"arguments"' not in block:
+    for block in _iter_json_fences(lines[end + 1:]):
+        if '"arguments"' not in block and '"tools/call"' not in block:
             continue
         example = parse(block)
-        params = example.get("params") if example.get("method") == "tools/call" else example
-        if isinstance(params, dict) and "arguments" in params and "name" in params:
-            check_tools([params["name"]], SERVER)
+        if example.get("method") == "tools/call":
+            params = example.get("params")
+            if isinstance(params, dict) and "name" in params:
+                check_tools([params["name"]], SERVER)
+        elif "arguments" in example and "name" in example:
+            check_tools([example["name"]], SERVER)
 
 
 def skill_dirs(base):
@@ -759,7 +837,8 @@ def doctor(root, capture, command=COMMAND):
         errors.append("no supported config or skills found")
     if capture:
         inspect(capture, lambda: tools(capture))
-    for cmd in dict.fromkeys(aeo_commands or [command]):
+    commands_to_check = aeo_commands if aeo_commands else ([] if command == COMMAND else [command])
+    for cmd in dict.fromkeys(commands_to_check):
         warn = _command_path_warning(cmd)
         if warn:
             warnings.append(warn)

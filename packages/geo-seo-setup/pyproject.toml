@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "geo-seo-setup"
 version = "1.0.0"
-description = "Offline multi-client MCP registration, Agent Skills installer, and doctor for ParaPro AEO"
+description = "Offline multi-client MCP registration, Agent Skills installer, and doctor for GEO/AEO analytics, parity, and schema-graph tooling"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
