@@ -20,9 +20,11 @@ SPECIALISTS = {
     "aeo-llm-hallucination-audit": ("accuracy", "aeo_audit_llm_accuracy"),
     "aeo-source-freshness-watch": ("freshness", "aeo_check_source_freshness"),
     "aeo-citation-outreach-ops": ("tracker", "aeo_check_brand_claims"),
+    "aeo-web-credibility-trust": ("credibility", "aeo_audit_web_credibility"),
 }
 SKILLS = (SUITE, *SPECIALISTS)
 EXAMPLE_FIELDS = {
+    "aeo_audit_web_credibility": {"pages"},
     "aeo_lint_html": {"html"},
     "aeo_check_brand_claims": {"content", "facts"},
     "aeo_audit_llm_accuracy": {"answer", "rules"},
@@ -165,6 +167,16 @@ def check_example(tool, section):
         args = request["arguments"]
         if request["name"] != tool or not isinstance(args, dict) or set(args) != EXAMPLE_FIELDS[tool]:
             return False
+        if "pages" in args:
+            pages = args["pages"]
+            return isinstance(pages, list) and 1 <= len(pages) <= 200 and all(
+                isinstance(page, dict)
+                and {"url", "html"} <= set(page) <= {"url", "html", "page_type"}
+                and _non_empty_str(page["url"], 2048)
+                and _non_empty_str(page["html"], 512_000)
+                and ("page_type" not in page or _non_empty_str(page["page_type"], MAX_TERM_LEN))
+                for page in pages
+            )
         if "facts" in args:
             facts = args["facts"]
             content = args["content"]
@@ -254,7 +266,7 @@ def check_skill(name, content):
     if tuple(titles) != SECTIONS:
         return errors + ["missing, duplicate or out-of-order section"]
     steps = re.findall(r"^(\d+)\. ", sections["Workflow"], re.M)
-    count = 8 if name == "aeo-citation-outreach-ops" else 5
+    count = {SUITE: len(SPECIALISTS), "aeo-citation-outreach-ops": 8}.get(name, 5)
     if steps != [str(i) for i in range(1, count + 1)]:
         errors.append("missing or unordered workflow steps")
     for title, section in sections.items():
@@ -297,7 +309,7 @@ def check_skill(name, content):
             cli_fence = None
             continue
         if (
-            re.search(r"\b(?:geo-seo|aeo-kit)\s+freshness\b", line)
+            re.search(r"\b(?:geo-seo|aeo-kit)\s+freshness(?:\s|$)", line)
             and "--help" not in line
             and "--offline-dir" not in line
             and not saw_live_label
@@ -313,7 +325,7 @@ def check_skill(name, content):
     if name == SUITE:
         links = re.findall(r"\]\(\.\./([\w-]+)/SKILL\.md\)", sections["Workflow"])
         if links != list(SPECIALISTS):
-            errors.append("suite must link all five specialists in audit order")
+            errors.append("suite must link all specialists in audit order")
     return errors
 
 

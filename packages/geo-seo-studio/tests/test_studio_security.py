@@ -203,13 +203,13 @@ def test_cwd_isolation(tmp_path, monkeypatch):
     proc = subprocess.run(
         [sys.executable, "-m", "parapro_aeo_studio", "--self-test"], capture_output=True, timeout=40
     )
-    assert proc.returncode == 0 and b"OK 27" in proc.stdout, proc.stderr
+    assert proc.returncode == 0 and b"OK 28" in proc.stdout, proc.stderr
     with_bridge = mcp_bridge.StdioMcpBridge()
     try:
         with_bridge.start()
         assert not list(Path(with_bridge._cwd.name).iterdir())
         assert with_bridge._proc.args == [sys.executable, "-P", "-m", "parapro_aeo_mcp"]
-        assert len(with_bridge.tools) == 29
+        assert len(with_bridge.tools) == 30
     finally:
         with_bridge.close()
     assert not marker.exists()

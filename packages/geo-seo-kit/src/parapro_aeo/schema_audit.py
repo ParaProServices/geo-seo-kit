@@ -68,6 +68,18 @@ TYPE_FIELD_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
 }
 
+_PUBLISHER_TRUST_FIELDS = ("contactPoint", "publishingPrinciples", "correctionsPolicy", "actionableFeedbackPolicy")
+_CONTENT_TRUST_FIELDS = ("reviewedBy", "lastReviewed", "citation")
+TRUST_RECOMMENDED_FIELDS = {
+    "Organization": (*_PUBLISHER_TRUST_FIELDS, "address"),
+    "LegalService": _PUBLISHER_TRUST_FIELDS,
+    "Person": ("affiliation", "knowsAbout", "hasCredential"),
+    **dict.fromkeys(
+        ("Article", "NewsArticle", "BlogPosting", "ScholarlyArticle", "TechArticle", "WebPage"),
+        _CONTENT_TRUST_FIELDS,
+    ),
+}
+
 _LEAKAGE_FIELDS = ("url", "@id", "sameAs", "mainEntityOfPage")
 _PRICE_SPEC_TYPES = frozenset(
     {
@@ -298,6 +310,7 @@ def _walk_schema_documents(
     _validate_dataset_creator_node,
     nodes_report,
     parsed_docs,
+    trust_advisories,
 ):
     def _audit_node(
         node: dict[str, Any],
@@ -365,6 +378,16 @@ def _walk_schema_documents(
                     "Declare a valid Schema.org `@type` on every structured-data entity definition.",
                 )
         else:
+            if trust_advisories is not None:
+                missing_trust = sorted({
+                    prop for kind in types for prop in TRUST_RECOMMENDED_FIELDS.get(kind, ())
+                    if not _is_nonempty(node.get(prop))
+                })
+                if missing_trust:
+                    trust_advisories.append({
+                        "block": block_num, "id": node_id or None, "types": types,
+                        "trust_recommended_missing": missing_trust,
+                    })
             _audit_typed_node(
                 types=types,
                 unique_types=unique_types,
@@ -706,6 +729,7 @@ def audit_schema(
     x_robots_tags: list[str] | None = None,
     noindex_urls: list[str] | None = None,
     mode: str = "offline",
+    include_trust_advisories: bool = False,
 ) -> Report:
     """Audit Schema.org JSON-LD syntax, types, required/recommended fields, @id graph integrity, and noindex leakage."""
     require(
@@ -781,6 +805,7 @@ def audit_schema(
 
     # 3. Walk JSON-LD graph: collect nodes, @id definitions, @id references, edges, and noindex leaks
     nodes_report: list[dict[str, Any]] = []
+    trust_advisories: list[dict[str, Any]] | None = [] if include_trust_advisories else None
     defined_ids_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
     raw_defined_ids: set[str] = set()
     referenced_ids: set[str] = set()
@@ -835,6 +860,7 @@ def audit_schema(
         _validate_dataset_creator_node=_validate_dataset_creator_node,
         nodes_report=nodes_report,
         parsed_docs=parsed_docs,
+        trust_advisories=trust_advisories,
     )
 
     # 3b. Second pass: validate locally defined @id references for FAQPage.mainEntity & Dataset.creator
@@ -954,6 +980,7 @@ def audit_schema(
             "referenced_noindex_urls": leaked_refs,
         },
         "findings": findings,
+        **({"trust_advisories": trust_advisories} if trust_advisories is not None else {}),
     }
 
 
@@ -962,6 +989,7 @@ def audit_schema_online(
     *,
     noindex_urls: list[str] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    include_trust_advisories: bool = False,
 ) -> Report:
     """Fetch a public HTTPS page over SSRF-safe transport and run full Schema.org JSON-LD audit."""
     resp = fetch(
@@ -1000,6 +1028,7 @@ def audit_schema_online(
                     "fix": "Ensure the URL is publicly reachable and returns HTTP 200 text/html.",
                 }
             ],
+            **({"trust_advisories": []} if include_trust_advisories else {}),
         }
     hop = resp.hops[-1] if resp.hops else {}
     x_robots = hop.get("x_robots_tag") or []
@@ -1009,6 +1038,7 @@ def audit_schema_online(
         x_robots_tags=x_robots,
         noindex_urls=noindex_urls,
         mode="online",
+        include_trust_advisories=include_trust_advisories,
     )
 
 
@@ -1035,10 +1065,16 @@ def _render_md(report: Report) -> str:
             )
     else:
         lines.extend(["", "No Schema.org JSON-LD issues detected."])
+    if report.get("trust_advisories"):
+        lines.extend(["", "## Trust Project and YMYL recommendations", ""])
+        for item in report["trust_advisories"]:
+            fields = ", ".join(f"`{name}`" for name in item["trust_recommended_missing"])
+            lines.append(f"- Block {item['block']}, {md(', '.join(item['types']))}: consider {fields} where applicable.")
     return "\n".join(lines) + "\n"
 
 
 def configure(parser) -> None:
+    parser.add_argument("--trust-advisories", action="store_true", help="Include optional Trust Project and YMYL field recommendations")
     parser.add_argument("--url", help="Public HTTPS URL (online mode) or reference page URL (offline mode)")
     parser.add_argument("--html-file", type=Path, help="Offline HTML file containing JSON-LD script blocks")
     parser.add_argument("--jsonld-file", type=Path, help="Offline raw JSON-LD file")
@@ -1080,6 +1116,7 @@ def run(args) -> int:
             x_robots_tags=list(args.x_robots_tag or []),
             noindex_urls=list(args.noindex_url or []),
             mode="offline",
+            include_trust_advisories=args.trust_advisories,
         )
         inputs = (args.html_file, args.jsonld_file)
     else:
@@ -1088,6 +1125,7 @@ def run(args) -> int:
             args.url,
             noindex_urls=list(args.noindex_url or []),
             timeout=args.timeout,
+            include_trust_advisories=args.trust_advisories,
         )
         inputs = ()
 

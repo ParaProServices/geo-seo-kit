@@ -150,6 +150,9 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
                 },
             ]
         },
+        "aeo_audit_web_credibility": {
+            "pages": [{"url": "https://example.com/guide", "html": SAMPLE_HTML}],
+        },
         "aeo_audit_conversion_readiness": {
             "pages": [
                 {"url": "https://example.com/guide", "html": SAMPLE_HTML, "page_type": "landing"},
@@ -841,9 +844,15 @@ def _capture_site_verify_goldens() -> dict:
         )
 
     skills_path = Path(site_verify.skills_dir())
+    today_utc = site_verify._today_utc
     with (
         patch.object(site_verify, "get_once", side_effect=fake_get_once),
         patch.object(site_verify, "dns_report", side_effect=fake_dns_report),
+        patch.object(
+            site_verify,
+            "_today_utc",
+            side_effect=lambda reference_date=None: today_utc(reference_date or "2026-12-19"),
+        ),
     ):
         try:
             report = site_verify.verify_setup("https://example.com")

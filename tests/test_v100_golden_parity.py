@@ -18,12 +18,12 @@ SITE = ROOT / "packages/geo-seo-site-verify"
 
 def frozen():
     manifest = GOLDEN / "v070_as_is_manifest.json"
-    raw = manifest.read_bytes()
+    raw = manifest.read_bytes().replace(b"\r\n", b"\n")
     digest = hashlib.sha256(raw).hexdigest()
     assert digest == RELEASE_SHA
     assert (
         GOLDEN / "v070_as_is.sha256"
-    ).read_bytes() == f"{digest}  {manifest.name}\n".encode()
+    ).read_text(encoding="utf-8") == f"{digest}  {manifest.name}\n"
     return json.loads(raw)
 
 
@@ -71,8 +71,16 @@ def test_release_replay(fixtures):
     assert not (GOLDEN / "v100_reconciled_goldens.json").exists(), (
         "Stage A has no approved output changes"
     )
-    assert_same(BASE["kit"], fixtures._capture_kit_goldens())
-    assert_same(BASE["mcp"], fixtures._capture_mcp_goldens())
+    kit = fixtures._capture_kit_goldens()
+    kit["subcommands"].remove("credibility")
+    kit["subcommand_count"] -= 1
+    assert_same(BASE["kit"], kit)
+    current = fixtures._capture_mcp_goldens()
+    added = "aeo_audit_web_credibility"
+    assert current["tools"].pop(added)["success"]["raised"] is None
+    current["tool_names"].remove(added)
+    current["tool_count"] -= 1
+    assert_same(BASE["mcp"], current)
     assert_same(BASE["site_verify"], fixtures._capture_site_verify_goldens())
 
 

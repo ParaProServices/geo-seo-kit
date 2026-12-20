@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Twenty-nine read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-seven tools work offline, including SERP CTR, conversion readiness and cohort retention. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.0.0`. No third-party runtime dependencies, API keys, accounts or database are required.
+Thirty read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-eight tools work offline, including SERP CTR, conversion readiness and cohort retention. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.0.0`. No third-party runtime dependencies, API keys, accounts or database are required.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install ../geo-seo-kit .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 29 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 30 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that twenty-nine tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that thirty tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -649,6 +649,14 @@ Optionally include a comparable `page_clicks` total on web query rows to flag a 
 
 Checks static HTML for visible calls to action, unusable destinations and form friction.
 
+### `aeo_audit_web_credibility`
+
+```json
+{"pages":[{"url":"https://example.com/contact","html":"<html lang='en'><main><form><label>Question <textarea></textarea></label></form></main></html>","page_type":"contact"}]}
+```
+
+Scores organization and contact proof, primary citations, editorial transparency, disclosures, and error and accessibility signals in supplied static HTML. Optionally include a `geo-seo-kit.crawl-status.v1` artifact as `crawl_status`. The report includes individual page scores, findings, and a batch summary. `ok` indicates a completed audit and `pages[].passed` indicates zero findings for the page.
+
 ### `aeo_analyze_cohort_retention`
 
 ```json
@@ -659,7 +667,7 @@ Reports conversion, revenue per user and D7/D30 retention by engine. Supply pseu
 
 ## Protocol and tests
 
-The three analytics tools accept `timeout_seconds` from 0.05 to 30 (default 10). Deadline expiry returns `isError: true`. Split requests larger than 4 MiB and keep IDs within 256 UTF-8 bytes. Responses are limited to 2 MiB including framing.
+The CTR, conversion, credibility and cohort tools accept `timeout_seconds` from 0.05 to 30 (default 10). Deadline expiry returns `isError: true`. Split requests larger than 4 MiB and keep IDs within 256 UTF-8 bytes. Responses are limited to 2 MiB including framing.
 
 The server implements [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) using UTF-8 JSON-RPC 2.0, one message per line. For older integrations it also accepts byte-counted `Content-Length` headers terminated by a blank line and mirrors that framing. Send `initialize` with protocol version, client information and capabilities, then `notifications/initialized` before calling `tools/list` or `tools/call`. The server supports `ping`. The preferred revision is 2025-11-25.
 

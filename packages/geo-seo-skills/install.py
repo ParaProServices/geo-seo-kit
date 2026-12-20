@@ -1,4 +1,4 @@
-"""Install the six skills into an existing project without replacing user files."""
+"""Install the skill pack into an existing project without replacing user files."""
 
 import argparse
 import os
@@ -210,8 +210,8 @@ def main():
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
-    print(f"Verified all six skills in {destination.resolve()}")
-    print("Next: open a fresh session in your project and confirm all six aeo-* skills appear.")
+    print(f"Verified all {len(SKILLS)} skills in {destination.resolve()}")
+    print("Open a fresh session in your project and confirm the installed skills appear.")
 
 
 if __name__ == "__main__":

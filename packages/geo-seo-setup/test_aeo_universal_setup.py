@@ -648,7 +648,7 @@ class Diagnostics(InstallerCase):
         self.assertNotIn("x.pyc", copied)
         self.assertNotIn(".env", copied)
 
-        # Real 6 core + 5 setup skills install cleanly (50 files checked)
+        # Install the complete core and setup skill packs.
         core_skills = HERE.parent / "geo-seo-skills/skills"
         setup_skills = HERE.parent / "geo-seo-site-verify/skills"
         if HERE.parent.name == "packages":
@@ -660,7 +660,7 @@ class Diagnostics(InstallerCase):
             self.install("--apply", source=core_skills)
             self.install("--apply", source=setup_skills)
             out_full = self.doctor()
-            self.assertIn("50 files checked, 0 errors", out_full)
+            self.assertIn("54 files checked, 0 errors", out_full)
 
     def test_docs_and_cli_use_canonical_geo_seo_names(self):
         for doc_name in ("README.md", "COMPATIBILITY_MATRIX.md"):
