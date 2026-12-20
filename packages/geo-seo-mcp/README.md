@@ -88,6 +88,18 @@ command = "geo-seo-mcp"
 args = []
 ```
 
+### Kimi Code
+
+Add a project MCP configuration in `.kimi-code/mcp.json`.
+
+```json
+{
+  "mcpServers": {
+    "geo_seo": { "command": "geo-seo-mcp", "args": [] }
+  }
+}
+```
+
 ## Tool arguments and results
 
 Each example is the `arguments` object of a `tools/call` request. Read the JSON report in `result.content[0].text`. An audit finding is a successful call. Check `result.isError` for input or execution failures. The tool catalogue provides the complete input schemas.

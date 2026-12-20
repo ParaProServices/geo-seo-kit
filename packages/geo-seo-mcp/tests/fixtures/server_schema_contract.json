@@ -1,0 +1,9 @@
+{
+  "$schema_prefix": "https://static.modelcontextprotocol.io/schemas/2025-12-11/",
+  "required_top_level": ["$schema", "name", "description", "version", "packages"],
+  "name_regex": "^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$",
+  "max_description_length": 100,
+  "required_package_fields": ["registryType", "identifier", "version", "runtimeHint", "transport"],
+  "allowed_registry_types": ["pypi", "npm", "oci", "nuget", "mcpb"],
+  "allowed_transports": ["stdio", "streamable-http", "sse"]
+}

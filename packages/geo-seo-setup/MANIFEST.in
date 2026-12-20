@@ -1,0 +1,2 @@
+include LICENSE README.md COMPATIBILITY_MATRIX.md
+include test_aeo_universal_setup.py
