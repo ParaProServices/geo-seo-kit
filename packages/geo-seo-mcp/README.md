@@ -185,7 +185,7 @@ Scores multi-run stateless LLM answers offline for mention, recommendation, and 
 }
 ```
 
-Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions.
+Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions. Optionally accepts `custom_regex` (safe bounded regex subset: rejects nested quantifiers, backreferences, lookarounds, and excessive repetition bounds); when supplied, matched rows carry the `"custom"` bucket and `counts.custom` reports the match count.
 
 ### `aeo_analyze_bot_logs` · offline
 

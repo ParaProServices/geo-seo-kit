@@ -14,7 +14,7 @@ _LONG_RE = re.compile(LONG_CONVERSATIONAL_REGEX)
 
 def mine_gsc_queries(rows, custom_regex=None):
     custom_re = _compile_safe_custom_regex(custom_regex) if custom_regex else None
-    long_q, quest_q, combined = [], [], {}
+    long_q, quest_q, custom_q, combined = [], [], [], {}
     for row in rows:
         q = row["query"].strip()
         impressions = int(row.get("impressions", 0))
@@ -44,6 +44,8 @@ def mine_gsc_queries(rows, custom_regex=None):
             long_q.append(entry)
         if is_quest:
             quest_q.append(entry)
+        if is_custom:
+            custom_q.append(entry)
         if buckets:
             k = q.casefold()
             if k not in combined or impressions > combined[k]["impressions"]:
@@ -63,6 +65,7 @@ def mine_gsc_queries(rows, custom_regex=None):
         "counts": {
             "long_conversational": len(long_q),
             "question_prefix": len(quest_q),
+            **({"custom": len(custom_q)} if custom_re else {}),
             "unique_matched": len(combined),
         },
         "top_buyer_candidates": sorted(combined.values(), key=_sort_key)[:50],
