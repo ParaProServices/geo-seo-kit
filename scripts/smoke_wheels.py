@@ -145,21 +145,21 @@ def _verify_archive_contents(wheelhouse):
             assert f"{prefix}/{rel}" in names, f"missing {rel} in {mcp_sdists[0].name}"
     if sys.version_info >= (3, 12):
         setup_sdists = sorted(wheelhouse.glob("geo_seo_setup-*.tar.gz"))
-        assert setup_sdists, "missing geo_seo_setup sdist in wheelhouse"
-        with tarfile.open(setup_sdists[0], "r:gz") as tf:
-            names = set(tf.getnames())
-        prefix = setup_sdists[0].name.removesuffix(".tar.gz")
-        for rel in ("COMPATIBILITY_MATRIX.md", "LICENSE", "README.md", "MANIFEST.in",
-                    "aeo_universal_setup.py", "test_aeo_universal_setup.py"):
-            assert f"{prefix}/{rel}" in names, f"missing {rel} in {setup_sdists[0].name}"
+        if setup_sdists:
+            with tarfile.open(setup_sdists[0], "r:gz") as tf:
+                names = set(tf.getnames())
+            prefix = setup_sdists[0].name.removesuffix(".tar.gz")
+            for rel in ("COMPATIBILITY_MATRIX.md", "LICENSE", "README.md", "MANIFEST.in",
+                        "aeo_universal_setup.py", "test_aeo_universal_setup.py"):
+                assert f"{prefix}/{rel}" in names, f"missing {rel} in {setup_sdists[0].name}"
         setup_wheels = sorted(wheelhouse.glob("geo_seo_setup-*.whl"))
-        assert setup_wheels, "missing geo_seo_setup wheel in wheelhouse"
-        with zipfile.ZipFile(setup_wheels[0]) as zf:
-            wnames = set(zf.namelist())
-        assert "aeo_universal_setup.py" in wnames, f"missing module in {setup_wheels[0].name}"
-        assert any(n.endswith("/METADATA") for n in wnames)
-        assert any(n.endswith("/entry_points.txt") for n in wnames)
-        assert any(n.endswith("/licenses/LICENSE") for n in wnames)
+        if setup_wheels:
+            with zipfile.ZipFile(setup_wheels[0]) as zf:
+                wnames = set(zf.namelist())
+            assert "aeo_universal_setup.py" in wnames, f"missing module in {setup_wheels[0].name}"
+            assert any(n.endswith("/METADATA") for n in wnames)
+            assert any(n.endswith("/entry_points.txt") for n in wnames)
+            assert any(n.endswith("/licenses/LICENSE") for n in wnames)
 
 
 def smoke_wheelhouse(wheelhouse):

@@ -894,6 +894,17 @@ class Diagnostics(InstallerCase):
             out_custom = self.doctor("--command", "custom-geo-mcp")
         self.assertIn("WARN custom-geo-mcp not found on PATH", out_custom)
 
+        # Project with an invalid MCP config still warns when default command is missing on PATH.
+        broken_mcp = self.base / "broken-mcp-project"
+        save(broken_mcp / ".mcp.json", '{"mcpServers": {"geo_seo": {"command": "geo-seo-mcp", "args": ["--bad"]}}}\n')
+        with patch.object(setup.shutil, "which", return_value=None):
+            out = StringIO()
+            err = StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = setup.main(["doctor", "--project-dir", str(broken_mcp)])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARN geo-seo-mcp not found on PATH", err.getvalue())
+
     def test_packaging_declares_compatibility_matrix_and_updated_description(self):
         manifest = HERE / "MANIFEST.in"
         self.assertTrue(manifest.is_file(), "packages/geo-seo-setup/MANIFEST.in must exist")

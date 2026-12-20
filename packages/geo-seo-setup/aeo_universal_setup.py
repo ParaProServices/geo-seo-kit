@@ -803,6 +803,7 @@ def doctor(root, capture, command=COMMAND):
         check_tools(result["tools"], SERVER)
 
     require(root.is_dir(), f"{root}: project directory does not exist")
+    saw_mcp_config = False
     for platform, rel in [
         *CONFIGS.items(), ("antigravity", GLOBAL_AGY), ("plugin", ".claude-plugin/plugin.json")
     ]:
@@ -812,6 +813,7 @@ def doctor(root, capture, command=COMMAND):
             errors.append(str(exc))
             continue
         if path.exists():
+            saw_mcp_config = True
             inspect(path, lambda p=path, pl=platform: config(p, pl))
     for rel in dict.fromkeys([*SKILLS.values(), ".cursor/skills"]):
         try:
@@ -837,7 +839,7 @@ def doctor(root, capture, command=COMMAND):
         errors.append("no supported config or skills found")
     if capture:
         inspect(capture, lambda: tools(capture))
-    commands_to_check = aeo_commands if aeo_commands else ([] if command == COMMAND else [command])
+    commands_to_check = aeo_commands or ([command] if (saw_mcp_config or command != COMMAND) else [])
     for cmd in dict.fromkeys(commands_to_check):
         warn = _command_path_warning(cmd)
         if warn:
