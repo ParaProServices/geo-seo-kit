@@ -161,7 +161,7 @@ The two claim tools use case-insensitive literal phrases and local English negat
 {"url":"https://schema.org/"}
 ```
 
-Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare all provided snapshot fields (`url`, `final_url`, `normalization`, `sha256`, `etag`, `last_modified`) and report `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs), `changed` (any compared snapshot field differs, including redirect target `final_url` or `normalization`), and before/after values under `diff`.
+Call once per primary source you select. Save the returned `snapshot` on the client and supply it as `prior` with the same URL on the next call. The first result has `changed: null`, `redirect_changed: null`, `content_changed: null`, and `headers_changed: null`. Subsequent results compare every field present in `prior` (`final_url`, `normalization`, `sha256`, `etag`, `last_modified`), report `compared_fields` and `unavailable_comparisons`, and return `redirect_changed` (`final_url` differs, or `null` if omitted from `prior`), `content_changed` (SHA-256 differs), `headers_changed` (`etag` or `last_modified` differs, or `null` when neither header was present in `prior`), `changed` (any compared snapshot field differs), and before/after values under `diff`.
 
 HTML uses extracted visible text. Text, JSON and XML use decoded text. Both normalize Unicode to NFC and collapse whitespace before hashing UTF-8 bytes. PDF files use original bytes after basic header and end-marker checks. Changes to markup or link targets alone can go undetected. No snapshots are stored by the server.
 
@@ -184,7 +184,7 @@ HTML uses extracted visible text. Text, JSON and XML use decoded text. Both norm
 }
 ```
 
-Scores multi-run stateless LLM answers offline for mention, recommendation, and first-pick rates, unbranded vs branded prompt separation (`unbranded_summary`, `branded_summary`), uncontested `open_questions`, direct brand-link rate, cross-run consensus stability, boilerplate overlap, optional `brand_facts` ground-truth checking (`wrong_claims`), pricing drift, forbidden claims, and third-party cited URLs carrying drift.
+Scores multi-run stateless LLM answers offline for mention, recommendation, and first-pick rates, unbranded vs branded prompt separation (`unbranded_summary`, `branded_summary`), uncontested `open_questions`, direct brand-link rate, cross-run consensus stability (`consistent_across_runs`, separate `mention_consistent_across_runs` / `link_consistent_across_runs`, `sample_size`, and `low_sample_size` when `< 3` runs), boilerplate overlap, optional `brand_facts` ground-truth checking (`wrong_claims`), pricing drift, forbidden claims, and third-party cited URLs carrying drift. `prompt_consensus` feeds directly into `aeo_join_gsc_ai.ai_prompts` and `aeo_diff_brand_audits`, and `engine_summary` feeds directly into `aeo_attribute_ai_traffic.citation_rates`.
 
 ### `aeo_mine_gsc_queries` · offline
 
@@ -197,7 +197,7 @@ Scores multi-run stateless LLM answers offline for mention, recommendation, and 
 }
 ```
 
-Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions. Optionally accepts `custom_regex` (safe bounded regex subset: rejects nested quantifiers, backreferences, lookarounds, and excessive repetition bounds); when supplied, matched rows carry the `"custom"` bucket and `counts.custom` reports the match count.
+Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|what|when|where|why|how|which|can|should|does|is|are)\b`) Google Search Console regexes offline to rank high-intent buyer questions. Optionally accepts `custom_regex` (safe bounded regex subset: rejects nested quantifiers, backreferences, lookarounds, and excessive repetition bounds) and/or `custom_substring` (case-insensitive literal substring filter); when either is supplied, matched rows carry the `"custom"` bucket and `counts.custom` reports the match count.
 
 ### `aeo_analyze_bot_logs` · offline
 
@@ -209,7 +209,7 @@ Applies the conversational (`^\S+(?:\s+\S+){6,}$`) and question-prefix (`^(who|w
 }
 ```
 
-Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (including 2026 bots `OAI-SearchBot`, `OAI-AdsBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `Claude-Agent`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Google-CloudVertexBot`, `GoogleOther`, `Googlebot`, `Bingbot`, `MSNBot`, `Applebot`, `Applebot-Extended`, `GrokAgent`, `GrokBot`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amzn-SearchBot`, `Amzn-User`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), alert on silent 401/403/429/451 blocks, flag `Chrome/58.` spoofed or disguised-browser AI UAs, verify client IPs offline against optional `ip_ranges` CIDR blocks, count RFC 9421 `Signature-Agent` Web Bot Auth hits, bundle clean-room query fan-out sessions within `bundle_sessions_ms` (default `500`), break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler, and optionally compute `sitemap_coverage` when `sitemap_urls` or `sitemap_xml` is supplied.
+Parses Apache/NGINX Combined or JSONL/Vercel/Cloudflare server logs offline to count non-JS AI crawler and live-fetch hits (including 2026 bots `OAI-SearchBot`, `OAI-AdsBot`, `ChatGPT-User`, `GPTBot`, `PerplexityBot`, `Perplexity-User`, `Claude-SearchBot`, `Claude-User`, `Claude-Code`, `Claude-Agent`, `ClaudeBot`, `Google-GeminiNotebook`, `Google-NotebookLM`, `Google-CloudVertexBot`, `GoogleOther`, `Googlebot`, `Bingbot`, `MSNBot`, `Applebot`, `Applebot-Extended`, `GrokAgent`, `GrokBot`, `Meta-ExternalFetcher`, `YouBot`, `DuckAssistBot`, `Amzn-SearchBot`, `Amzn-User`, `Amazonbot`, `DeepSeek`, `ExaSearchBot`, `ShapBot`), report raw `observed_status_counts` separately from `heuristic_classifications` (`silent_block_alerts` for discovery-critical crawlers vs `training_bot_block_alerts` and `disguised_browser_evidence`), flag `Chrome/58.` spoofed or disguised-browser AI UAs, verify client IPs offline against optional `ip_ranges` CIDR blocks, count RFC 9421 `Signature-Agent` Web Bot Auth hits, bundle clean-room query fan-out sessions within `bundle_sessions_ms` (default `500`), break down explicit `Accept: text/markdown` vs `*/*` wildcard requests per crawler, and optionally compute `sitemap_coverage` when `sitemap_urls` or `sitemap_xml` is supplied. `bots` rows feed directly into `aeo_attribute_ai_traffic.bot_counts`.
 
 ### `aeo_attribute_ai_traffic` · offline
 
@@ -322,7 +322,7 @@ Ranks site-verifier findings, link-graph orphans, GSC×AI blindspots, and zero-m
 }
 ```
 
-Audits HTML <-> Markdown heading and word parity drift, `Content-Type: text/markdown`, `Vary: Accept`, RFC 8288 `Link` (`rel="alternate"` and `rel="canonical"`), `X-Robots-Tag: noindex`, `x-markdown-tokens` presence and accuracy against `len(md)/4`, `Content-Signal`/`Content-Usage`, and fail-closed cookie bypass headers offline.
+Audits HTML <-> Markdown heading and word parity drift, `Content-Type: text/markdown`, `Vary: Accept`, RFC 8288 `Link` (`rel="alternate"` and `rel="canonical"`), `X-Robots-Tag: noindex`, `x-markdown-tokens` presence and accuracy against `len(md)/4`, `Content-Signal`/`Content-Usage`, and fail-closed cookie bypass headers offline. Set `header_mode` to `"complete"` (default, flags missing headers on supplied header maps) or `"partial"` (validates only the headers explicitly supplied without false missing-header findings on omitted headers). `findings` feed directly into `aeo_prioritize_findings.site_findings`.
 
 ### `aeo_audit_schema` · offline
 

@@ -366,6 +366,10 @@ def score_brand_audit(
                 "link_hits": l_hits,
                 "link_rate_pct": round(100.0 * l_hits / total, 1),
                 "consistent_across_runs": m_hits in (0, total),
+                "mention_consistent_across_runs": m_hits in (0, total),
+                "link_consistent_across_runs": l_hits in (0, total),
+                "sample_size": total,
+                "low_sample_size": total < 3,
                 "cited_urls": prompt_cited_urls,
             }
         )
