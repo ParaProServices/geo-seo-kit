@@ -175,13 +175,17 @@ def _extract_markdown(markdown):
         fm = _FENCE_RE.match(line)
         if fm:
             marker = fm.group(1)
+            trailing = line[fm.end() :].strip()
             if not in_fence:
-                in_fence = True
-                fence_char, fence_len = marker[0], len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
+                if marker[0] != "`" or "`" not in trailing:
+                    in_fence = True
+                    fence_char, fence_len = marker[0], len(marker)
+                    i += 1
+                    continue
+            elif marker[0] == fence_char and len(marker) >= fence_len and not trailing:
                 in_fence = False
-            i += 1
-            continue
+                i += 1
+                continue
         if in_fence:
             plain.append(line)
             i += 1
@@ -275,8 +279,8 @@ def _parse_links(values, base_url=""):
             params = {}
             for pm in _LINK_PARAM_RE.finditer(m.group(2) or ""):
                 pname = pm.group(1).strip().lower()
-                pval = (pm.group(2) if pm.group(2) is not None else pm.group(3) or "").strip()
-                params[pname] = pval
+                raw_val = re.sub(r"\\(.)", r"\1", pm.group(2)) if pm.group(2) is not None else (pm.group(3) or "")
+                params[pname] = raw_val.strip()
             if base_url:
                 try:
                     raw_sp = _validate_raw_http_ref(href)
@@ -608,7 +612,7 @@ def check_md_parity(
     cookie_checked = bool(c_hdrs)
     cookie_ok = None
     cookie_media = _first_hdr(c_hdrs, "content-type").split(";", 1)[0].strip().lower()
-    cookie_cc = _first_hdr(c_hdrs, "cache-control")
+    cookie_cc = ", ".join(c_hdrs.get("cache-control") or [])
     if cookie_checked:
         cc_tokens = {t.strip().lower().split("=", 1)[0] for t in cookie_cc.split(",") if t.strip()}
         md_leaked = cookie_media == "text/markdown"
