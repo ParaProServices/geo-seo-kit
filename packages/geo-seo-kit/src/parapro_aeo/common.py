@@ -41,6 +41,19 @@ class DeadlineExceededError(TimeoutError):
     """Raised when a cooperative DeadlineBudget expires."""
 
 
+def validate_deadline_seconds(seconds: float) -> None:
+    if (
+        not isinstance(seconds, (int, float))
+        or isinstance(seconds, bool)
+        or isinstance(seconds, float) and not math.isfinite(seconds)
+    ):
+        raise ValueError("timeout_seconds must be a finite number")
+    if not MIN_DEADLINE_S <= seconds <= MAX_DEADLINE_S:
+        raise ValueError(
+            f"timeout_seconds must be within [{MIN_DEADLINE_S}, {MAX_DEADLINE_S}]"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class DeadlineBudget:
     """Cooperative monotonic wall-clock deadline shared across CLI and MCP operations."""
@@ -50,17 +63,8 @@ class DeadlineBudget:
 
     @classmethod
     def from_seconds(cls, seconds: float = DEFAULT_DEADLINE_S) -> DeadlineBudget:
-        if (
-            not isinstance(seconds, (int, float))
-            or isinstance(seconds, bool)
-            or not math.isfinite(float(seconds))
-        ):
-            raise ValueError("timeout_seconds must be a finite number")
+        validate_deadline_seconds(seconds)
         val = float(seconds)
-        if val < MIN_DEADLINE_S or val > MAX_DEADLINE_S:
-            raise ValueError(
-                f"timeout_seconds must be within [{MIN_DEADLINE_S}, {MAX_DEADLINE_S}]"
-            )
         return cls(deadline=time.monotonic() + val, total_seconds=val)
 
     def remaining(self) -> float:

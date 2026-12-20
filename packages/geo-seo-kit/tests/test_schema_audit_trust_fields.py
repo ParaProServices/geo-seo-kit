@@ -9,6 +9,28 @@ from parapro_aeo import cli, schema_audit
 
 
 class SchemaTrustFieldsTests(unittest.TestCase):
+    def test_schema_document_walker_accepts_legacy_arguments(self):
+        findings, nodes = [], []
+        schema_audit._walk_schema_documents(
+            add_finding=lambda *finding: findings.append(finding),
+            _id_key=str,
+            referenced_ids=set(),
+            edges={},
+            ref_sources={},
+            _check_leakage=lambda *_: None,
+            defined_ids_by_key={},
+            raw_defined_ids=set(),
+            unique_types=set(),
+            pending_faq_refs=[],
+            pending_dataset_creator_refs=[],
+            _validate_dataset_creator_node=lambda *_: None,
+            nodes_report=nodes,
+            parsed_docs=[(1, {"@type": "Organization", "name": "Example"})],
+        )
+        (node,) = nodes
+        self.assertEqual(node["types"], ["Organization"])
+        self.assertNotIn("trust_recommended_missing", node)
+
     def test_all_supported_types_and_preserved_strict_output(self):
         publishers = {
             "contactPoint",

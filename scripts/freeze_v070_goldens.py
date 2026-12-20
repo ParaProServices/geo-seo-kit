@@ -844,6 +844,8 @@ def _capture_site_verify_goldens() -> dict:
         )
 
     skills_path = Path(site_verify.skills_dir())
+    # The frozen report exposes freshness_integrity.reference_date_utc. Replay its
+    # 2026-12-19 reference date so the date and future-date checks stay stable.
     today_utc = site_verify._today_utc
     with (
         patch.object(site_verify, "get_once", side_effect=fake_get_once),

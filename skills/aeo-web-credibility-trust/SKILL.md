@@ -27,14 +27,14 @@ geo-seo brand-audit score brand-answers.json --brand-facts facts.json --json-out
 geo-seo brand-audit diff brand-baseline.json brand-current.json --json-out brand-diff.json
 ```
 
-Omit the crawl-status option when observations are unavailable. Use `brand_audit.py` to score approved multi-run captures and compare the result with a baseline collected using the same prompts, locales and methods.
+Omit the crawl-status option when observations are unavailable. Use `geo-seo brand-audit` to score approved multi-run captures and compare the result with a baseline collected using the same prompts, locales and methods.
 
 ## MCP
 
 Initialize `geo-seo-mcp` over stdio and confirm `aeo_audit_web_credibility` in `tools/list`. Submit this params object with `tools/call`. Use the same captured HTML for CLI and MCP comparisons.
 
 ```json
-{"name":"aeo_audit_web_credibility","arguments":{"pages":[{"url":"https://example.org/contact","page_type":"contact","html":"<html lang=\"en\"><body><nav><a href=\"/about\">About</a></nav><main><form><label>Question <textarea name=\"question\"></textarea></label></form></main><footer></footer></body></html>"}]}}
+{"name":"aeo_audit_web_credibility","arguments":{"pages":[{"url":"https://example.org/contact","page_type":"contact","html":"<html lang=\"en\"><body><nav><a href=\"/about\">About</a></nav><main><form><label>Question <textarea name=\"question\"></textarea></label><button>Send</button></form></main><footer></footer></body></html>"}]}}
 ```
 
 Check `isError` separately from the report. Use `aeo_audit_freshness_integrity`, `aeo_trace_wrong_claims`, `aeo_audit_conversion_readiness`, `aeo_audit_schema`, and `aeo_score_brand_audit` with their own tool schemas. Use the Schema Audit CLI for optional trust field recommendations.

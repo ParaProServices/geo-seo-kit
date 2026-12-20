@@ -310,7 +310,7 @@ def _walk_schema_documents(
     _validate_dataset_creator_node,
     nodes_report,
     parsed_docs,
-    trust_advisories,
+    trust_advisories=None,
 ):
     def _audit_node(
         node: dict[str, Any],

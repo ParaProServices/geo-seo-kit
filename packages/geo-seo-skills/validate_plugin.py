@@ -4,13 +4,13 @@
 Validates:
 1. NO repo-root `.mcp.json` (prevents contributor trust prompts and setup doctor conflicts).
 2. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`:
-   - Exact version `"1.0.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
-   - Accurate v1.0.0 descriptions: `"30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"`
+   - Exact version `"1.1.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
+   - Accurate v1.1.0 descriptions: `"30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"`
      and `"Zero third-party runtime dependencies (Python stdlib)"`; REJECTS stale `"26-tool"`,
      `"24-tool"`, or `"Zero-runtime-dependency"`.
    - Two-root `skills`, inline `mcpServers.geo_seo` (Claude), `.codex-plugin/mcp.json` (Codex).
    - Strict `mcpServers.geo_seo` command, args & env contract:
-     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.0.0"]` OR direct
+     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.1.0"]` OR direct
        `geo-seo-kit-mcp` with `args: []` -> REJECTS `"geo-seo-mcp"` (404 typosquattable name on PyPI)
        and tampered commands like `bash -c ...` or `evil-mcp`!
      - REJECTS any non-empty `env` dict (`UV_INDEX_URL`, `PIP_INDEX_URL`, `PYTHONPATH`, `LD_PRELOAD`, etc.):
@@ -49,7 +49,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_VERSION = "1.0.0"
+EXPECTED_VERSION = "1.1.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
 REQUIRED_TOOL_PHRASE = "30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
@@ -114,8 +114,9 @@ APPROVED_MCP_TOOLS = frozenset(
         # 3 new v0.6.0 tools (offline)
         "aeo_audit_serp_ctr",
         "aeo_audit_conversion_readiness",
-        "aeo_audit_web_credibility",
         "aeo_analyze_cohort_retention",
+        # Web credibility and trust audit (v1.1.0, offline)
+        "aeo_audit_web_credibility",
     }
 )
 assert len(APPROVED_MCP_TOOLS) == 30
@@ -464,7 +465,7 @@ def _check_plugin_manifests(root, errors, checks):
         if codex_plugin.get("mcpServers") != "./.codex-plugin/mcp.json":
             errors.append(".codex-plugin/plugin.json mcpServers must be './.codex-plugin/mcp.json'")
         if "hooks" in codex_plugin:
-            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks in v1.0.0")
+            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks in v1.1.0")
         _check_manifest_copy(".codex-plugin/plugin.json description", str(codex_plugin.get("description", "")), errors)
         iface = codex_plugin.get("interface", {})
         if isinstance(iface, dict) and "longDescription" in iface:
@@ -609,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.0.0, 30-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.1.0, 30-tool allowlist, 4 commands, 4 read-only agents)")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")

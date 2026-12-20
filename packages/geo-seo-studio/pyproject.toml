@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-studio"
-version = "1.0.0"
+version = "1.1.0"
 description = "Offline localhost AG-UI workspace for reviewing robots meta patches"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "ParaProServices, LLC" }]
 requires-python = ">=3.11"
-dependencies = ["geo-seo-kit==1.0.0", "geo-seo-kit-mcp==1.0.0"]
+dependencies = ["geo-seo-kit==1.1.0", "geo-seo-kit-mcp==1.1.0"]
 
 [project.optional-dependencies]
 agui = ["ag-ui-protocol==1.0.0"]

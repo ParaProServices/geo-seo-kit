@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parapro_aeo import cli, credibility_audit as audit
-from parapro_aeo.common import DeadlineExceededError
+from parapro_aeo.common import DeadlineBudget, DeadlineExceededError, MAX_BYTES
 
 URL = "https://example.org/research"
 POLICIES = """
@@ -62,6 +62,322 @@ def findings(page):
 
 
 class CredibilityTests(unittest.TestCase):
+    def audit_page(self, markup, url=URL):
+        return audit.audit_web_credibility_mcp([{"url": url, "html": markup}])["pages"][
+            0
+        ]
+
+    def test_optional_end_tags_keep_following_content_visible(self):
+        for head_end in ("<body>", ""):
+            with self.subTest(head_end=head_end):
+                markup = (
+                    '<html lang="en"><head><title>Guide</title>'
+                    + head_end
+                    + '<nav><a href="/about">About</a></nav><main>'
+                    '<p hidden>Hidden<p><a href="mailto:help@example.org">Write</a>'
+                    '<ul><li hidden>Hidden<li><a href="https://doi.org/10.1234/guide">Source</a></ul>'
+                    "</main>" + POLICIES
+                )
+                page = self.audit_page(markup)
+                signals = page["signals"]
+                self.assertEqual(
+                    (
+                        signals["about_present"],
+                        signals["contact_pathways"],
+                        signals["primary_citation_count"],
+                    ),
+                    (True, ["phone_or_email"], 1),
+                )
+                self.assertNotIn("missing_landmarks", findings(page))
+
+    def test_other_implied_end_tags_restore_siblings(self):
+        for markup, visible_tag in (
+            ("<dl><dt hidden>Hidden<dd>Visible</dl>", "dd"),
+            ("<dl><dd hidden>Hidden<dt>Visible</dl>", "dt"),
+            ("<select><option hidden>Hidden<option>Visible</select>", "option"),
+            ("<table><tr hidden><td>Hidden<tr><td>Visible</table>", "td"),
+            ("<table><tr><td hidden>Hidden<th>Visible</table>", "th"),
+            ("<table><tr><th hidden>Hidden<td>Visible</table>", "td"),
+        ):
+            with self.subTest(markup=markup):
+                doc = audit._Document(DeadlineBudget.from_seconds())
+                doc.feed(markup)
+                doc.close()
+                self.assertEqual(
+                    [doc.text_of(el) for el in doc.elements if el.tag == visible_tag],
+                    ["Visible"],
+                )
+                self.assertEqual(doc.text, ["Visible"])
+
+    def test_positive_opt_in_is_not_confirmshaming(self):
+        for phrase in (
+            "I want to learn more",
+            "I want to save 20%",
+            "Yes, I want to protect my family",
+            "I want to stay updated",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(
+                    "confirmshaming",
+                    findings(self.audit_page(f"<button>{phrase}</button>")),
+                )
+        for phrase in (
+            "I don't want to save",
+            "I’d rather not learn",
+            "No thanks, I want to stay uninformed",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(
+                    "confirmshaming",
+                    findings(self.audit_page(f"<button>{phrase}</button>")),
+                )
+
+    def test_street_like_prose_does_not_supply_a_contact_address(self):
+        for phrase in (
+            "3 easy steps to find your way",
+            "5 reasons customers drive",
+            "10 tips for the road",
+        ):
+            with self.subTest(phrase=phrase):
+                page = self.audit_page(document(f"<p>{phrase}</p>", graph=None))
+                self.assertEqual(page["signals"]["contact_pathways"], [])
+                self.assertIn("missing_contact", findings(page))
+        page = self.audit_page(
+            document("<address>100 Sample Road, Example City</address>", graph=None)
+        )
+        self.assertEqual(page["signals"]["contact_pathways"], ["address"])
+
+    def test_jsonld_type_and_context_placeholders_do_not_supply_contact(self):
+        for field, kind in (
+            ("contactPoint", "ContactPoint"),
+            ("address", "PostalAddress"),
+        ):
+            with self.subTest(field=field):
+                graph = {
+                    "@type": "Organization",
+                    field: [{"@type": kind, "@context": "https://schema.org"}],
+                }
+                page = self.audit_page(document(graph=graph))
+                self.assertEqual(page["signals"]["identity_fields"], [])
+                self.assertIn("missing_contact", findings(page))
+
+    def test_related_jsonld_entities_do_not_supply_publisher_or_review_proof(self):
+        related = {
+            "@type": "ScholarlyArticle",
+            "dateModified": "2026-01-05",
+            "url": "https://doi.org/10.1234/cited",
+            "publisher": {
+                "@type": "Organization",
+                "address": "Example City",
+                "publishingPrinciples": "/ethics",
+            },
+        }
+        missing = {
+            "missing_contact",
+            "missing_editorial_metadata",
+            "missing_review_metadata",
+        }
+        for field in (
+            "citation",
+            "isBasedOn",
+            "mentions",
+            "about",
+            "author",
+            "reviewedBy",
+        ):
+            with self.subTest(field=field):
+                # An actual reviewer can satisfy reviewedBy, but their details must stay separate.
+                parent_type = "Organization" if field == "reviewedBy" else "Article"
+                graph = {"@type": parent_type, field: related}
+                page = self.audit_page(document(graph=graph))
+                self.assertLessEqual(missing, findings(page))
+                if field == "citation":
+                    self.assertEqual(
+                        page["signals"]["jsonld_primary_citation_count"], 1
+                    )
+        local = {"@type": "WebPage", "mainEntity": related}
+        self.assertTrue(
+            missing.isdisjoint(findings(self.audit_page(document(graph=local))))
+        )
+
+    def test_about_and_policies_require_site_links_and_about_labels(self):
+        page = self.audit_page(
+            document(
+                '<a href="/pricing">Learn more about pricing</a><h2>Questions about refunds</h2>'
+                '<a href="//example.com/about">About us</a>'
+                '<a href="https://policies.google.com/privacy">Privacy</a><a href="//policies.google.com/terms">Terms</a>',
+                nav="",
+                footer="",
+            )
+        )
+        self.assertEqual(page["signals"]["policy_links"], [])
+        self.assertLessEqual({"missing_policy_links", "missing_about"}, findings(page))
+        page = self.audit_page(
+            document(
+                '<a href="https://example.org/about-us">Meet the team</a>'
+                '<a href="//example.org/privacy">Privacy</a><a href="/terms">Terms</a>',
+                nav="",
+                footer="",
+            )
+        )
+        self.assertTrue(page["signals"]["about_present"])
+        self.assertEqual(page["signals"]["policy_links"], ["privacy", "terms"])
+
+    def test_contact_form_requires_contact_input_and_submit_and_excludes_other_forms(
+        self,
+    ):
+        submit = "<button>Go</button>"
+        for form in (
+            "<form><input type=search>" + submit + "</form>",
+            "<form><input type=SEARCH><input type=email>" + submit + "</form>",
+            "<form><input type=password><textarea></textarea>" + submit + "</form>",
+            "<form><input type=text>" + submit + "</form>",
+            "<form><input type=email><button type=button>Go</button></form>",
+            "<form><textarea></textarea></form><form>" + submit + "</form>",
+            "<form action=/checkout><input type=email>" + submit + "</form>",
+        ):
+            with self.subTest(form=form):
+                page = self.audit_page(document(form, graph=None))
+                self.assertEqual(page["signals"]["contact_pathways"], [])
+                self.assertLessEqual(
+                    {"missing_contact", "missing_structured_identity_proof"},
+                    findings(page),
+                )
+        page = self.audit_page(
+            document("<form><input type=TEL><input type=SUBMIT></form>", graph=None)
+        )
+        self.assertEqual(page["signals"]["contact_pathways"], ["webform"])
+
+    def test_article_footer_citations_and_site_landmark_scope(self):
+        page = self.audit_page(
+            document(
+                '<article><footer><h2>References</h2><a href="https://doi.org/10.1234/guide">Guide</a>'
+                "</footer></article>",
+                footer="",
+            )
+        )
+        self.assertEqual(page["signals"]["primary_citation_count"], 4)
+        self.assertIn("missing_landmarks", findings(page))
+        page = self.audit_page(
+            document(
+                '<article><footer><a href="https://doi.org/10.1234/guide">Guide</a></footer></article>',
+                graph=None,
+                footer='<footer><a href="https://www.nist.gov/">Site nav</a></footer>',
+            )
+        )
+        self.assertEqual(page["signals"]["primary_citation_count"], 1)
+        self.assertNotIn("missing_landmarks", findings(page))
+
+    def test_policy_requirements_by_page_type(self):
+        html = document(
+            '<a href="/privacy">Privacy</a><a href="/terms">Terms</a>',
+            graph=None,
+            footer="",
+        )
+        for kind in (
+            "coming-soon",
+            "docs",
+            "contact",
+            "pricing",
+            "research",
+            "article",
+            "legal",
+            "methodology",
+        ):
+            with self.subTest(page_type=kind):
+                page = self.audit_page(html, f"https://example.org/{kind}/")
+                self.assertEqual(page["page_type"], kind)
+                self.assertEqual(
+                    "missing_editorial_metadata" in findings(page),
+                    kind in audit.SOURCE_PAGES,
+                )
+                self.assertEqual(
+                    "missing_policy_links" in findings(page), kind in audit.SOURCE_PAGES
+                )
+
+    def test_review_labels_require_real_month_names(self):
+        for phrase in (
+            "Updated: Marketing 101",
+            "Reviewed: Decide 5",
+            "Modified: Septemberish 17",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(
+                    "missing_visible_review_date",
+                    findings(self.audit_page(f"<p>{phrase}</p>")),
+                )
+        for date in (
+            "Updated: March 5, 2026",
+            "Reviewed: Sept. 2, 2026",
+            "Modified: 2026-05-06",
+        ):
+            with self.subTest(date=date):
+                self.assertNotIn(
+                    "missing_visible_review_date",
+                    findings(self.audit_page(f"<p>{date}</p>")),
+                )
+
+    def test_button_input_types_are_case_insensitive_and_exclude_hidden(self):
+        self.assertNotIn(
+            "asymmetric_opt_out",
+            findings(self.audit_page('<input type=hidden value="Accept all">')),
+        )
+        self.assertIn(
+            "asymmetric_opt_out",
+            findings(self.audit_page('<input type=SUBMIT value="Accept all">')),
+        )
+
+    def test_template_jsonld_is_inert(self):
+        graph = {"@type": "Organization", "address": "Example City"}
+        script = f'<script type="application/ld+json">{json.dumps(graph)}</script>'
+        for html, has_contact in (
+            (script, True),
+            (f"<template><div>{script}</div></template>", False),
+        ):
+            with self.subTest(html=html):
+                page = self.audit_page(document(html, graph=None))
+                self.assertEqual(bool(page["signals"]["contact_pathways"]), has_contact)
+
+    def test_primary_citations_exclude_same_site_domains_and_subdomains(self):
+        for domain in ("example.org", "example.gov.uk"):
+            with self.subTest(domain=domain):
+                graph = {
+                    "@type": "Article",
+                    "citation": f"https://api.{domain}/document",
+                }
+                page = self.audit_page(
+                    document(
+                        f'<a href="https://{domain}/report">Report</a><a href="https://docs.{domain}/guide">Guide</a>'
+                        '<a href="https://different.gov.uk/paper">Paper</a>',
+                        graph=graph,
+                    ),
+                    f"https://www.{domain}/research",
+                )
+                self.assertEqual(page["signals"]["primary_citation_count"], 1)
+                self.assertEqual(page["signals"]["jsonld_primary_citation_count"], 0)
+
+    def test_hidden_aria_labels_and_title_are_accessible_names(self):
+        html = (
+            '<input aria-labelledby="hidden-details"><span id="hidden-details" hidden>Details <b>here</b></span>'
+            '<input aria-labelledby="aria-details"><span id="aria-details" aria-hidden="true" aria-label="Email"></span>'
+            '<input type=search title="Search this site">'
+        )
+        self.assertNotIn(
+            "unlabelled_form_controls", findings(self.audit_page(document(html)))
+        )
+        self.assertIn(
+            "unlabelled_form_controls",
+            findings(self.audit_page(document('<input title=" ">'))),
+        )
+
+    def test_elements_use_identity_even_with_self_referencing_labels(self):
+        doc = audit._Document(DeadlineBudget.from_seconds())
+        doc.feed("<label></label><label></label>")
+        doc.close()
+        first, second = doc.elements
+        self.assertIs(first.label, first)
+        self.assertNotEqual(first, second)
+
     def test_clean_webform_only_research_page_and_unique_citations(self):
         markup = document(
             '<p>Last reviewed <time datetime="2026-01-10">January 10, 2026</time></p><h2>Contact</h2>'
@@ -261,18 +577,22 @@ class CredibilityTests(unittest.TestCase):
         pages = [{"url": URL + "/", "html": html}]
         observed = audit.audit_web_credibility_mcp(pages, crawl_status=crawl)
         self.assertTrue(observed["crawl_status_applied"])
-        self.assertEqual(observed["pages"][0]["signals"]["broken_link_count"], 3)
+        signals = observed["pages"][0]["signals"]
+        self.assertEqual(signals["broken_link_count"], 3)
+        self.assertEqual(signals["crawl_matched_count"], 4)
+        self.assertTrue(signals["base_url_resolved"])
         self.assertIn("broken_links", findings(observed["pages"][0]))
         unknown = audit.audit_web_credibility_mcp(pages)
         self.assertFalse(unknown["crawl_status_applied"])
         self.assertNotIn("broken_links", findings(unknown["pages"][0]))
 
     def test_deadline_checked_inside_parser(self):
-        with patch("parapro_aeo.common.time.monotonic", side_effect=[10, 10, 10, 11]):
-            with self.assertRaisesRegex(DeadlineExceededError, "credibility.parse"):
-                audit.audit_web_credibility_mcp(
-                    [{"url": URL, "html": "<main>text</main>"}], timeout_seconds=0.05
-                )
+        doc = audit._Document(DeadlineBudget(deadline=10, total_seconds=0.05))
+        with (
+            patch("parapro_aeo.common.time.monotonic", return_value=11),
+            self.assertRaisesRegex(DeadlineExceededError, "credibility.parse"),
+        ):
+            doc.feed("<main>text</main>")
 
     def test_strict_input_and_output_schema(self):
         page = {"url": URL, "html": "<main>Text</main>"}
@@ -317,7 +637,7 @@ class CredibilityTests(unittest.TestCase):
                         ],
                     }
                 ),
-                encoding="utf-8",
+                encoding="utf-8-sig",
             )
             self.assertEqual(
                 cli.main(
@@ -338,10 +658,8 @@ class CredibilityTests(unittest.TestCase):
             result = json.loads(output.read_text(encoding="utf-8"))
             self.assertIn("broken_links", findings(result["pages"][0]))
             batch = root / "batch.json"
-            batch.write_text(
-                json.dumps({"pages": [{"url": URL, "html": document()}]}),
-                encoding="utf-8",
-            )
+            valid_pages = json.dumps([{"url": URL, "html": document()}])
+            batch.write_text('{"pages":' + valid_pages + "}", encoding="utf-8-sig")
             buffer = io.StringIO()
             with redirect_stdout(buffer):
                 self.assertEqual(
@@ -353,12 +671,69 @@ class CredibilityTests(unittest.TestCase):
             self.assertEqual(
                 json.loads(buffer.getvalue())["pages"][0]["page_type"], "article"
             )
-            with redirect_stderr(io.StringIO()):
-                self.assertNotEqual(
-                    cli.main(
-                        ["credibility", "--input", str(batch), "--out", str(batch)]
-                    ),
-                    0,
+            self.assert_cli_error(
+                batch, "Choose distinct input and output paths", "--out", str(batch)
+            )
+            batch.write_text(
+                '{"pages":' + valid_pages + ',"pages":' + valid_pages + "}",
+                encoding="utf-8",
+            )
+            self.assert_cli_error(batch, "page batch has repeated JSON key")
+
+    def assert_cli_error(self, source, message, *options):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertNotEqual(
+                cli.main(["credibility", "--input", str(source), *options]), 0
+            )
+        self.assertIn(message, stderr.getvalue())
+
+    def test_cli_filename_inference_and_relative_only_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pricing.html"
+            source.write_text(
+                document(
+                    '<a href="https://example.org/guide">Guide</a>'
+                    '<a href="https://doi.org/10.1234/guide">Candidate source</a>'
+                ),
+                encoding="utf-8-sig",
+            )
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                self.assertEqual(cli.main(["credibility", "--input", str(source)]), 0)
+            (page,) = json.loads(buffer.getvalue())["pages"]
+            self.assertEqual(page["page_type"], "pricing")
+            self.assertFalse(page["signals"]["base_url_resolved"])
+            self.assertEqual(page["signals"]["crawl_matched_count"], 0)
+            self.assertEqual(page["signals"]["primary_citation_count"], 0)
+            for url_options in ([], ["--url", "pricing.html"]):
+                self.assert_cli_error(
+                    source,
+                    "--url with an absolute HTTP(S) URL is required",
+                    "--crawl-status-json",
+                    str(root / "crawl.json"),
+                    *url_options,
                 )
-                batch.write_text('{"pages":[],"pages":[]}', encoding="utf-8")
-                self.assertNotEqual(cli.main(["credibility", "--input", str(batch)]), 0)
+
+    def test_cli_caps_reads_and_rejects_nonfinite_timeouts_before_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for filename, limit in (
+                ("batch.json", MAX_BYTES),
+                ("page.html", audit.MAX_HTML_CHARS * 4 + 3),
+            ):
+                with self.subTest(filename=filename):
+                    source = Path(tmp) / filename
+                    with source.open("wb") as handle:
+                        handle.truncate(limit + 1)
+                    self.assert_cli_error(source, "exceeds size limit")
+            with patch.object(DeadlineBudget, "from_seconds") as from_seconds:
+                for value in ("nan", "inf"):
+                    with self.subTest(timeout=value):
+                        self.assert_cli_error(
+                            source,
+                            "timeout_seconds must be a finite number",
+                            "--timeout-seconds",
+                            value,
+                        )
+                from_seconds.assert_not_called()

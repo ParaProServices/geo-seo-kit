@@ -150,16 +150,20 @@ class PluginTests(TempCase):
         new = {f"mcp__geo_seo__aeo_{tool}" for tool in (
             "audit_serp_ctr", "audit_conversion_readiness", "analyze_cohort_retention")}
         self.assertEqual(validator.V060_NEW_QUALIFIED_TOOLS, new)
+        credibility = "mcp__geo_seo__aeo_audit_web_credibility"
         for group, field in (("agents", "tools"), ("commands", "allowed-tools")):
             self.assertEqual(len(checks[group]), 4)
             for name in checks[group]:
                 path = self.root / group / name
                 if name == "geo-ship.md":
                     body = path.read_text(encoding="utf-8")
+                    self.assertIn(credibility, validator._split_tool_list(validator._parse_frontmatter(path)[field]))
                     self.assertIn("geo-seo pre-commit --staged", body)
                     self.assertNotIn("scripts/pre-commit-geo-seo.py", body)
                     continue
                 tools = set(validator._split_tool_list(validator._parse_frontmatter(path)[field]))
+                if name != "semantic-fanout-analyst.md":
+                    self.assertIn(credibility, tools)
                 self.assertLessEqual(tools, validator.APPROVED_READONLY_AGENT_AND_CMD_TOOLS)
                 if group == "commands" or name == "ctr-cro-reviewer.md":
                     self.assertLessEqual(new, tools)
@@ -176,7 +180,7 @@ class PluginTests(TempCase):
         for rel in SKILL_ROOTS:
             (self.root / rel).rename(self.root / Path(rel).parent.name)
         self.assertTrue(self.validate("--root", self.root)["checks"]["codex_skills_sync"]["skipped"])
-        for cmd, args in (("uvx", ["geo-seo-kit-mcp==1.0.0"]), ("geo-seo-kit-mcp", [])):
+        for cmd, args in (("uvx", ["geo-seo-kit-mcp==1.1.0"]), ("geo-seo-kit-mcp", [])):
             for rel in (CLAUDE, CODEX):
                 manifest = read_json(self.root / rel)
                 manifest["mcpServers"]["geo_seo"].update(command=cmd, args=args, env={})

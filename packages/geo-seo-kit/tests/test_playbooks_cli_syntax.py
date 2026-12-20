@@ -237,6 +237,20 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
             f"Expected at least 15 geo-seo playbook commands, found {parsed_count}",
         )
 
+    def test_web_credibility_skill_commands_parse_cleanly(self) -> None:
+        skill = (
+            REPO_ROOT / "packages" / "geo-seo-skills" / "skills"
+            / "aeo-web-credibility-trust" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        commands = _extract_shell_commands(skill)
+        self.assertEqual(len(commands), 7)
+        self.assertNotIn("brand_audit.py", skill)
+        for _, command, tokens in commands:
+            with self.subTest(command=command):
+                self.assertEqual(tokens[0], "geo-seo")
+                args = self.geo_seo_parser.parse_args(tokens[1:])
+                self.assertTrue(callable(args.handler))
+
     def test_all_site_verify_playbook_commands_parse_cleanly(self) -> None:
         parsed_count = 0
         failures: list[str] = []

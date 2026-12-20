@@ -2,7 +2,7 @@
 
 Public HTTPS site diagnostics and portable Agent Skills (`skills/setup-*/SKILL.md`) for verifying Search Console readiness, Bing Webmaster / IndexNow key hosting, Next.js App Router SSR & structured data, DNS SPF/DMARC/BIMI publication, and open-source release hygiene. Python 3.12+, standard library only.
 
-## Indexing and removal review in 1.0.0
+## Indexing and removal review in 1.1.0
 
 The verifier reports `robots_noindex_contradiction` only when it observes `noindex` and Googlebot is blocked by robots.txt or the URL appears in a sitemap. A crawlable, unlisted page can serve `noindex` without a contradiction. The verifier respects its own crawl restrictions and never assumes a blocked page contains a tag.
 

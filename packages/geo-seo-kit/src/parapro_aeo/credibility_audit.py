@@ -20,6 +20,9 @@ from .common import (
     distinct,
     pretty,
     publish,
+    read_bytes,
+    read_text,
+    validate_deadline_seconds,
     validate_no_linked_ancestors,
 )
 from .cro_audit import (
@@ -74,6 +77,7 @@ EDITORIAL_FIELDS = (
 )
 REVIEW_FIELDS = ("reviewedBy", "lastReviewed", "dateModified")
 LANDMARKS = {"main": "main", "nav": "navigation", "footer": "contentinfo"}
+SECTIONING_ANCESTORS = {"article", "aside", "main", "nav", "section"}
 PRIMARY_DOMAINS = {
     "doi.org",
     "legislation.gov.uk",
@@ -85,30 +89,97 @@ PRIMARY_DOMAINS = {
     "w3.org",
     "ietf.org",
 }
-CHROME = {"nav", "header", "footer"}
 NON_VISIBLE = {"head", "script", "style", "template", "noscript", "title"}
+HEAD_TAGS = {
+    "base",
+    "link",
+    "meta",
+    "noframes",
+    "noscript",
+    "script",
+    "style",
+    "template",
+    "title",
+}
+P_END_TAGS = {
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "details",
+    "dialog",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "search",
+    "section",
+    "table",
+    "ul",
+    "li",
+    "dt",
+    "dd",
+}
+IMPLIED_ENDS = {
+    "li": ({"li"}, {"ul", "ol", "menu"}),
+    "dt": ({"dt", "dd"}, {"dl"}),
+    "dd": ({"dt", "dd"}, {"dl"}),
+    "option": ({"option"}, {"select", "datalist"}),
+    "optgroup": ({"optgroup"}, {"select"}),
+    "tr": ({"tr"}, {"table", "thead", "tbody", "tfoot"}),
+    "td": ({"td", "th"}, {"tr", "table"}),
+    "th": ({"td", "th"}, {"tr", "table"}),
+    **dict.fromkeys(
+        {"thead", "tbody", "tfoot"}, ({"thead", "tbody", "tfoot"}, {"table"})
+    ),
+}
 CONTROLS = {"input", "select", "textarea"}
-BUTTON_TYPES = {"hidden", "submit", "button", "reset", "image"}
+BUTTON_TYPES = {"submit", "button", "reset", "image"}
+MAX_HTML_CHARS = 512_000
+MAX_PAGES = 200
 POLICY_PATTERNS = {
     "privacy": r"\bprivacy\b",
     "terms": r"\bterms\b",
     "disclaimer": r"\bdisclaimer\b",
     "editorial_standards": r"\b(?:editorial (?:standards|policy|guidelines)|publishing principles)\b",
 }
-ABOUT = re.compile(r"\babout(?: us)?\b", re.I)
+ABOUT = re.compile(
+    r"(?:about(?: us| the (?:company|organization|team))?|who we are|our story)", re.I
+)
 CONTACT = re.compile(r"\b(?:contact(?: us)?|get in touch)\b", re.I)
-DIRECT_CONTACT = re.compile(
-    r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?:\+\d[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]\d{3}[ .-]\d{4}\b",
+NON_CONTACT_FORM = re.compile(
+    r"\b(?:search|login|sign[ -]?in|newsletter|subscribe|checkout|cart|filter|comments?|cookie[ -]preferences)\b",
     re.I,
 )
-POSTAL_ADDRESS = re.compile(
-    r"\b\d{1,6}\s+(?:[\w.]+\s+){1,5}(?:st(?:reet)?|ave(?:nue)?|rd|road|blvd|boulevard|lane|drive|way)\b",
+DIRECT_CONTACT = re.compile(
+    r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?:\+\d[ .-]?)?(?:\(\d{3}\)|\b\d{3})[ .-]\d{3}[ .-]\d{4}\b",
     re.I,
 )
 REVIEW_DATE = re.compile(
     r"\b(?:last\s+)?(?:reviewed|updated|modified)(?:\s+on)?[\s:–-]+(?:\d{4}-\d{2}-\d{2}|"
     r"\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|(?:\d{1,2}\s+)?"
-    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,4}(?:,?\s+\d{4})?)\b",
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+"
+    r"\d{1,4}(?:,?\s+\d{4})?)\b",
     re.I,
 )
 PRICING = re.compile(
@@ -130,9 +201,11 @@ SCARCITY = re.compile(
     re.I,
 )
 CONFIRMSHAMING = re.compile(
-    r"\b(?:no(?:,| thanks,?)?\s+i(?:['’]d rather| would rather| do not| don['’]t| want to)|"
-    r"i(?:['’]d rather| would rather| want to))\s+(?:pay (?:more|full price)|(?:miss|lose) out|"
-    r"waste (?:money|time)|(?:stay|remain)\s+\w+|(?:save|learn|protect)\b)",
+    r"\b(?:no(?:,| thanks,?)?\s+i(?:['’]d rather| would rather| want to)\s+"
+    r"(?:pay (?:more|full price)|(?:miss|lose) out|waste (?:money|time)|"
+    r"(?:stay|remain)\s+(?:uninformed|ignorant|unprotected|overweight))|"
+    r"i(?: do not want to| don['’]t want to|['’]d rather not| would rather not)\s+"
+    r"(?:save|learn|protect))\b",
     re.I,
 )
 ACCEPT = re.compile(r"\b(?:accept all|allow all|agree to all)\b", re.I)
@@ -153,12 +226,12 @@ def _object(**properties: Any) -> dict[str, Any]:
 
 _PAGE_INPUT = _object(
     url={"type": "string", "minLength": 1, "maxLength": 2048},
-    html={"type": "string", "minLength": 1, "maxLength": 512_000},
+    html={"type": "string", "minLength": 1, "maxLength": MAX_HTML_CHARS},
     page_type={"type": "string", "enum": list(PAGE_TYPES)},
 )
 _PAGE_INPUT["required"] = ["url", "html"]
 MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA = _object(
-    pages={"type": "array", "items": _PAGE_INPUT, "minItems": 1, "maxItems": 200},
+    pages={"type": "array", "items": _PAGE_INPUT, "minItems": 1, "maxItems": MAX_PAGES},
     default_page_type={"type": "string", "enum": list(PAGE_TYPES)},
     crawl_status=CRAWL_STATUS_SCHEMA,
     timeout_seconds={
@@ -188,6 +261,8 @@ _PAGE_OUTPUT = _object(
     score=_SCORE,
     pillar_scores=_object(**dict.fromkeys(PILLARS, _SCORE)),
     signals=_object(
+        base_url_resolved={"type": "boolean"},
+        crawl_matched_count=_COUNT,
         about_present={"type": "boolean"},
         contact_section_present={"type": "boolean"},
         contact_pathways=_STRINGS,
@@ -218,24 +293,35 @@ CREDIBILITY_AUDIT_REPORT_SCHEMA = _object(
 )
 
 
-@dataclass
+@dataclass(eq=False)
 class _Element:
     tag: str
     attrs: dict[str, str]
     start: int
     end: int
+    hidden_start: int
+    hidden_end: int
     hidden: bool
     chrome: bool
+    site_header_footer: bool
     label: _Element | None
+    form: _Element | None
     jsonld: list[str] | None = None
+
+    @property
+    def control_type(self) -> str:
+        return self.attrs.get("type", "").strip().lower()
 
 
 @dataclass
 class _Document(HTMLParser):
     budget: DeadlineBudget
     elements: list[_Element] = field(default_factory=list, init=False)
+    ids: dict[str, _Element] = field(default_factory=dict, init=False)
     stack: list[_Element] = field(default_factory=list, init=False)
+    open_tags: Counter[str] = field(default_factory=Counter, init=False)
     text: list[str] = field(default_factory=list, init=False)
+    hidden_text: list[str] = field(default_factory=list, init=False)
     scripts: list[list[str]] = field(default_factory=list, init=False)
     overlay_count: int = field(default=0, init=False)
     lang: str = field(default="", init=False)
@@ -245,6 +331,7 @@ class _Document(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.budget.check("credibility.parse")
+        self._close_implied(tag)
         attributes = {key: value or "" for key, value in attrs}
         parent = self.stack[-1] if self.stack else None
         if tag == "html" and not self.lang:
@@ -256,20 +343,29 @@ class _Document(HTMLParser):
         )
         if tag == "dialog" and "open" not in attributes:
             hidden = True
-        chrome = bool(parent and parent.chrome) or tag in CHROME
+        site_header_footer = tag in {"header", "footer"} and not any(
+            self.open_tags[ancestor] for ancestor in SECTIONING_ANCESTORS
+        )
         element = _Element(
-            tag,
-            attributes,
-            len(self.text),
-            len(self.text),
-            hidden,
-            chrome,
-            parent.label if parent else None,
+            tag=tag,
+            attrs=attributes,
+            start=len(self.text),
+            end=len(self.text),
+            hidden_start=len(self.hidden_text),
+            hidden_end=len(self.hidden_text),
+            hidden=hidden,
+            chrome=bool(parent and parent.chrome) or tag == "nav" or site_header_footer,
+            site_header_footer=site_header_footer,
+            label=parent.label if parent else None,
+            form=parent.form if parent else None,
         )
         if tag == "label":
             element.label = element
+        if tag == "form":
+            element.form = element
         if (
             tag == "script"
+            and not self.open_tags["template"]
             and attributes.get("type", "").split(";")[0].strip().lower()
             == "application/ld+json"
         ):
@@ -283,8 +379,34 @@ class _Document(HTMLParser):
             self.overlay_count += 1
         if not hidden:
             self.elements.append(element)
+        if attributes.get("id"):
+            self.ids.setdefault(attributes["id"], element)
         if tag not in VOID_HTML_TAGS:
             self.stack.append(element)
+            self.open_tags[tag] += 1
+
+    def _close_implied(self, tag: str) -> None:
+        if self.open_tags["head"] and tag not in HEAD_TAGS:
+            self._close_open({"head"})
+        if self.open_tags["p"] and tag in P_END_TAGS:
+            self._close_open({"p"}, {"button", "table", "td", "th", "html"})
+        if tag == "optgroup" and self.open_tags["option"]:
+            self._close_open({"option"}, {"select"})
+        if tag in IMPLIED_ENDS:
+            tags, boundaries = IMPLIED_ENDS[tag]
+            if any(self.open_tags[open_tag] for open_tag in tags):
+                self._close_open(tags, boundaries)
+
+    def _close_open(
+        self, tags: set[str], boundaries: set[str] | frozenset[str] = frozenset()
+    ) -> None:
+        for index in range(len(self.stack) - 1, -1, -1):
+            tag = self.stack[index].tag
+            if tag in boundaries or tag == "template":
+                return
+            if tag in tags:
+                self._close_from(index)
+                return
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -293,7 +415,7 @@ class _Document(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         self.budget.check("credibility.parse")
-        if tag in VOID_HTML_TAGS:
+        if not self.open_tags[tag]:
             return
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index].tag == tag:
@@ -305,13 +427,17 @@ class _Document(HTMLParser):
         element = self.stack[-1] if self.stack else None
         if element and element.jsonld is not None:
             element.jsonld.append(data)
-        elif not element or not element.hidden:
-            if data.strip():
+        elif data.strip():
+            if not element or not element.hidden:
                 self.text.append(data.strip())
+            elif not any(self.open_tags[tag] for tag in NON_VISIBLE):
+                self.hidden_text.append(data.strip())
 
     def _close_from(self, index: int) -> None:
         for element in self.stack[index:]:
             element.end = len(self.text)
+            element.hidden_end = len(self.hidden_text)
+            self.open_tags[element.tag] -= 1
         del self.stack[index:]
 
     def close(self) -> None:
@@ -319,9 +445,12 @@ class _Document(HTMLParser):
         self._close_from(0)
 
     def text_of(self, element: _Element) -> str:
-        return " ".join(
-            self.text[element.start : min(element.end, element.start + 32)]
-        )[:1024]
+        text, start, end = (
+            (self.hidden_text, element.hidden_start, element.hidden_end)
+            if element.hidden
+            else (self.text, element.start, element.end)
+        )
+        return " ".join(text[start : min(end, start + 32)])[:1024]
 
 
 def _web_url(raw: str, base: str = "") -> str:
@@ -356,14 +485,55 @@ def _route(raw: str) -> str:
 
 
 def _primary_url(url: str, page_host: str) -> bool:
-    host = urlsplit(url).hostname or ""
-    if not host or host.removeprefix("www.") == page_host.removeprefix("www."):
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    if not host or not page_host or _site_domain(host) == _site_domain(page_host):
         return False
     return (
         host.endswith((".gov", ".edu", ".org", ".gov.uk", ".gov.au", ".gc.ca"))
         or host in PRIMARY_DOMAINS
         or any(host.endswith("." + domain) for domain in PRIMARY_DOMAINS)
     )
+
+
+def _site_domain(host: str) -> str:
+    # Use the conventional country-code second levels relevant to citation hosts.
+    labels = host.rstrip(".").split(".")
+    size = 2
+    if (
+        len(labels[-1]) == 2
+        and labels[-2:-1]
+        and labels[-2]
+        in {
+            "ac",
+            "co",
+            "com",
+            "edu",
+            "gc",
+            "go",
+            "gov",
+            "net",
+            "ne",
+            "or",
+            "org",
+        }
+    ):
+        size = 3
+    return ".".join(labels[-size:])
+
+
+def _internal_link(href: str, target: str, host: str) -> bool:
+    try:
+        parts = urlsplit(href.strip())
+    except ValueError:
+        return False
+    if not parts.scheme and not parts.netloc:
+        return True
+    return bool(host and target and urlsplit(target).hostname == host)
+
+
+def _infer_page_type(url: str) -> str:
+    route = re.sub(r"\bcoming soon\b", "coming-soon", _route(url))
+    return next((kind for kind in route.split() if kind in PAGE_TYPES), "landing")
 
 
 def _has_value(value: Any) -> bool:
@@ -373,7 +543,7 @@ def _has_value(value: Any) -> bool:
         if isinstance(item, str) and item.strip():
             return True
         if isinstance(item, dict):
-            pending.extend(item.values())
+            pending.extend(v for key, v in item.items() if not key.startswith("@"))
         elif isinstance(item, list):
             pending.extend(item)
     return False
@@ -397,7 +567,9 @@ def _jsonld_signals(
             if isinstance(node, list):
                 pending.extend(node)
             elif isinstance(node, dict):
-                pending.extend(v for v in node.values() if isinstance(v, (list, dict)))
+                pending.extend(
+                    node.get(key) for key in ("@graph", "publisher", "mainEntity")
+                )
                 types = set(_types(node))
                 for applicable, fields, detected in (
                     (IDENTITY_TYPES, IDENTITY_FIELDS, identity),
@@ -423,12 +595,12 @@ def _jsonld_signals(
     return identity, editorial, review, citations
 
 
-def _accessible_name(
-    element: _Element, doc: _Document, ids: dict[str, _Element], labels: set[str]
-) -> bool:
+def _accessible_name(element: _Element, doc: _Document, labels: set[str]) -> bool:
     attrs = element.attrs
-    if attrs.get("aria-label", "").strip() or (
-        attrs.get("id") and attrs["id"] in labels
+    if (
+        attrs.get("aria-label", "").strip()
+        or attrs.get("title", "").strip()
+        or (attrs.get("id") and attrs["id"] in labels)
     ):
         return True
     if element.label and (
@@ -438,9 +610,48 @@ def _accessible_name(
         if doc.text_of(element.label):
             return True
     return any(
-        ref in ids
-        and (doc.text_of(ids[ref]) or ids[ref].attrs.get("aria-label", "").strip())
+        ref in doc.ids
+        and (
+            doc.text_of(doc.ids[ref])
+            or doc.ids[ref].attrs.get("aria-label", "").strip()
+        )
         for ref in attrs.get("aria-labelledby", "").split()
+    )
+
+
+def _has_contact_form(doc: _Document) -> bool:
+    controls_by_form: dict[_Element, set[str]] = {}
+    for element in doc.elements:
+        if element.tag not in {"input", "textarea", "button"}:
+            continue
+        form = (
+            doc.ids.get(element.attrs["form"])
+            if "form" in element.attrs
+            else element.form
+        )
+        if form is None or form.tag != "form" or form.hidden:
+            continue
+        kind = element.control_type
+        if element.tag == "textarea":
+            kind = "textarea"
+        elif element.tag == "button":
+            kind = "submit" if kind not in {"reset", "button"} else ""
+        elif kind == "image":
+            kind = "submit"
+        if "disabled" in element.attrs and kind not in {"search", "password"}:
+            continue
+        controls_by_form.setdefault(form, set()).add(kind)
+    return any(
+        "submit" in controls
+        and controls.intersection({"textarea", "email", "tel"})
+        and not controls.intersection({"search", "password"})
+        and not NON_CONTACT_FORM.search(
+            " ".join(
+                form.attrs.get(key, "")
+                for key in ("id", "class", "role", "action", "aria-label")
+            )
+        )
+        for form, controls in controls_by_form.items()
     )
 
 
@@ -458,11 +669,7 @@ def _audit_page(
     canonical_url = _web_url(url)
     base = url.strip() if canonical_url else ""
     host = urlsplit(canonical_url).hostname or ""
-    page_type = (
-        page.get("page_type")
-        or default
-        or next((kind for kind in _route(url).split() if kind in PAGE_TYPES), "landing")
-    )
+    page_type = page.get("page_type") or default or _infer_page_type(url)
     text = " ".join(doc.text)
     identity, editorial, review, json_citations = _jsonld_signals(doc, base, host)
     links = [
@@ -470,34 +677,27 @@ def _audit_page(
     ]
     targets = [(el, _web_url(el.attrs["href"], base)) for el in links]
     link_labels = [
-        " ".join((_route(el.attrs["href"]), doc.text_of(el))) for el, _ in targets
+        (_route(el.attrs["href"]), doc.text_of(el).strip())
+        for el, target in targets
+        if _internal_link(el.attrs["href"], target, host)
     ]
     reaches_about = page_type == "about" or any(
-        ABOUT.search(label) for label in link_labels
+        ABOUT.fullmatch(label) for pair in link_labels for label in pair
     )
+    link_labels = [" ".join(pair) for pair in link_labels]
     pathways = set()
     if any(CONTACT.search(label) for label in link_labels):
         pathways.add("contact_page")
     contact_section = False
     for el in doc.elements:
         if el.tag in {"section", "h1", "h2", "h3"}:
-            label = _route(el.attrs.get("id", ""))
-            if el.tag != "section":
-                label += " " + doc.text_of(el)
-            reaches_about |= bool(ABOUT.search(label))
-            contact_section |= bool(CONTACT.search(label))
-    if any(
-        el.tag == "form"
-        and not re.search(
-            r"\b(?:search|login|sign[ -]?in|newsletter|subscribe)\b",
-            " ".join(
-                el.attrs.get(key, "")
-                for key in ("id", "class", "role", "action", "aria-label")
-            ),
-            re.I,
-        )
-        for el in doc.elements
-    ):
+            labels = (
+                _route(el.attrs.get("id", "")),
+                doc.text_of(el).strip() if el.tag != "section" else "",
+            )
+            reaches_about |= any(ABOUT.fullmatch(label) for label in labels)
+            contact_section |= any(CONTACT.search(label) for label in labels)
+    if _has_contact_form(doc):
         pathways.add("webform")
     if "contactPoint" in identity:
         pathways.add("structured_contact")
@@ -505,10 +705,8 @@ def _audit_page(
         re.match(r"^(?:mailto|tel):\S", el.attrs["href"].strip(), re.I) for el in links
     ):
         pathways.add("phone_or_email")
-    if (
-        "address" in identity
-        or POSTAL_ADDRESS.search(text)
-        or any(el.tag == "address" and doc.text_of(el) for el in doc.elements)
+    if "address" in identity or any(
+        el.tag == "address" and doc.text_of(el) for el in doc.elements
     ):
         pathways.add("address")
     policies = {
@@ -521,9 +719,12 @@ def _audit_page(
         for el, target in targets
         if target and not el.chrome and _primary_url(target, host)
     }
-    broken = {target for _, target in targets if crawl.get(target, 0) >= 400}
+    matched = {target for _, target in targets if target in crawl}
+    broken = {target for target in matched if crawl[target] >= 400}
     visible_review = bool(REVIEW_DATE.search(text))
     signals = {
+        "base_url_resolved": bool(base),
+        "crawl_matched_count": len(matched),
         "about_present": reaches_about,
         "contact_section_present": contact_section,
         "contact_pathways": sorted(pathways),
@@ -617,7 +818,10 @@ def _editorial_findings(findings, page_type, signals):
             "Place direct links to authoritative source documents alongside the claims they support.",
         )
     pillar = "editorial_policy"
-    missing_policies = sorted(POLICY_PATTERNS.keys() - set(signals["policy_links"]))
+    required = (
+        POLICY_PATTERNS.keys() if page_type in SOURCE_PAGES else {"privacy", "terms"}
+    )
+    missing_policies = sorted(required - set(signals["policy_links"]))
     if missing_policies:
         _finding(
             findings,
@@ -628,7 +832,7 @@ def _editorial_findings(findings, page_type, signals):
             f"Policy links were absent for {', '.join(missing_policies)}.",
             "Link applicable policies visibly using descriptive labels.",
         )
-    if not signals["editorial_fields"]:
+    if page_type in SOURCE_PAGES and not signals["editorial_fields"]:
         _finding(
             findings,
             pillar,
@@ -694,7 +898,7 @@ def _disclosure_findings(findings, page_type, doc, text, link_labels):
         for el in doc.elements
         if el.tag in {"button", "a"}
         or el.tag == "input"
-        and el.attrs.get("type") in BUTTON_TYPES
+        and el.control_type in BUTTON_TYPES
     ]
     if any(CONFIRMSHAMING.search(label) for label in controls):
         _finding(
@@ -771,11 +975,13 @@ def _accessibility_findings(findings, doc, broken):
             "No non-empty document language was detected.",
             "Set the primary language using the html lang attribute.",
         )
-    tags = {el.tag for el in doc.elements}
-    roles = {el.attrs.get("role", "").strip().lower() for el in doc.elements}
-    missing = [
-        tag for tag, role in LANDMARKS.items() if tag not in tags and role not in roles
-    ]
+    landmarks = {
+        el.attrs.get("role", "").strip().lower()
+        or ("banner" if el.tag == "header" else LANDMARKS.get(el.tag, ""))
+        for el in doc.elements
+        if el.tag not in {"header", "footer"} or el.site_header_footer
+    }
+    missing = [tag for tag, role in LANDMARKS.items() if role not in landmarks]
     if missing:
         _finding(
             findings,
@@ -797,7 +1003,6 @@ def _accessibility_findings(findings, doc, broken):
             f"{images} visible image(s) lack an alt attribute.",
             "Describe meaningful images and use empty alt text for purely decorative images.",
         )
-    ids = {el.attrs["id"]: el for el in doc.elements if el.attrs.get("id")}
     labels = {
         el.attrs["for"]
         for el in doc.elements
@@ -806,11 +1011,8 @@ def _accessibility_findings(findings, doc, broken):
     unlabelled = 0
     for el in doc.elements:
         doc.budget.check("credibility.accessibility")
-        if (
-            el.tag in CONTROLS
-            and el.attrs.get("type", "").strip().lower() not in BUTTON_TYPES
-        ):
-            unlabelled += not _accessible_name(el, doc, ids, labels)
+        if el.tag in CONTROLS and el.control_type not in BUTTON_TYPES | {"hidden"}:
+            unlabelled += not _accessible_name(el, doc, labels)
     if unlabelled:
         _finding(
             findings,
@@ -831,6 +1033,7 @@ def audit_web_credibility_mcp(
     timeout_seconds: float = DEFAULT_DEADLINE_S,
 ) -> dict[str, Any]:
     """Validate a batch and score its pages without fetching any URL."""
+    validate_deadline_seconds(timeout_seconds)
     return _run_batch(
         pages,
         default_page_type,
@@ -904,6 +1107,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    validate_deadline_seconds(args.timeout_seconds)
     budget = DeadlineBudget.from_seconds(args.timeout_seconds)
     source = validate_no_linked_ancestors(args.input, role="input")
     crawl_path = (
@@ -914,20 +1118,26 @@ def run(args: argparse.Namespace) -> int:
     if args.out is not None:
         output = validate_no_linked_ancestors(args.out)
         distinct(output, *(p for p in (source, crawl_path) if p is not None))
-    raw = source.read_text(encoding="utf-8")
     if source.suffix.lower() in {".html", ".htm"}:
+        if crawl_path is not None and not _web_url(args.url or ""):
+            raise ValueError(
+                "--url with an absolute HTTP(S) URL is required with --crawl-status-json for HTML input"
+            )
+        raw = read_bytes(source, MAX_HTML_CHARS * 4 + 3).decode("utf-8-sig")
         page = {"url": args.url or source.name, "html": raw}
         if args.page_type is not None:
             page["page_type"] = args.page_type
+        elif args.url is None:
+            page["page_type"] = _infer_page_type(source.stem)
         pages = [page]
     else:
         if args.url is not None:
             raise ValueError("--url is only supported for HTML input")
-        pages = decode_json(raw, "page batch")
+        pages = decode_json(read_text(source), "page batch")
         if isinstance(pages, dict) and set(pages) == {"pages"}:
             pages = pages["pages"]
     crawl_status = (
-        decode_json(crawl_path.read_text(encoding="utf-8"), "crawl status")
+        decode_json(read_text(crawl_path), "crawl status")
         if crawl_path is not None
         else None
     )

@@ -32,11 +32,11 @@ Install the plugin from the project marketplace in Claude Code.
 
 ## Quickstart
 
-Version 1.0.0 includes [Studio](packages/geo-seo-studio/README.md). Install it with `python -m pip install geo-seo-studio==1.0.0`, then run `geo-seo-studio serve`.
+Version 1.1.0 includes [Studio](packages/geo-seo-studio/README.md). Install it with `python -m pip install geo-seo-studio==1.1.0`, then run `geo-seo-studio serve`.
 
 The toolkit includes robots and noindex checks, internal link findings, query-aware Next.js metadata, optional brand context, fact-level freshness evidence, removal guidance and Search Console comparison warnings. See the [CLI input guide](packages/geo-seo-kit/README.md#optional-checks-in-070) and [site verifier](packages/geo-seo-site-verify/README.md#indexing-and-removal-review-in-070).
 
-The CLI includes `report`, `ctr-audit`, `cro-audit`, `credibility`, `cohort`, `decay`, `snippet-telemetry` and `pre-commit` for a total of 37 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.0.0`.
+The CLI includes `report`, `ctr-audit`, `cro-audit`, `credibility`, `cohort`, `decay`, `snippet-telemetry` and `pre-commit` for a total of 37 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.1.0`.
 
 Audit contact proof, primary citations, editorial policies, disclosures and accessibility in saved HTML with `geo-seo credibility` or `aeo_audit_web_credibility`. The [Web Credibility and Trust skill](skills/aeo-web-credibility-trust/SKILL.md) ties the report to freshness, claim, conversion, schema and brand evidence.
 

@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from parapro_aeo.common import DeadlineBudget
 from parapro_aeo.credibility_audit import (
     CREDIBILITY_AUDIT_REPORT_SCHEMA,
     CREDIBILITY_AUDIT_SCHEMA,
@@ -19,6 +20,29 @@ URL = "https://example.org/pricing"
 
 
 class CredibilityMCPTests(unittest.TestCase):
+    def test_nonfinite_timeout_is_rejected_before_budget_construction(self):
+        pages = [{"url": URL, "html": "<main>Content</main>"}]
+        with patch.object(DeadlineBudget, "from_seconds") as from_seconds:
+            for value in (float("nan"), float("inf"), float("-inf")):
+                args = {"pages": pages, "timeout_seconds": value}
+                with self.subTest(timeout=value):
+                    with self.assertRaisesRegex(
+                        ValueError, "Non-finite number for arguments.timeout_seconds"
+                    ):
+                        tools.call(TOOL, args)
+                    self.assertTrue(self._wire(args)["isError"])
+                    with self.assertRaisesRegex(
+                        ValueError, "timeout_seconds must be a finite number"
+                    ):
+                        audit_web_credibility_mcp(**args)
+            from_seconds.assert_not_called()
+
+    def test_string_length_is_checked_with_enum_schema(self):
+        schema = {"type": "string", "enum": ["docs", "research"], "maxLength": 4}
+        tools.validate("docs", schema)
+        with self.assertRaisesRegex(ValueError, "Invalid string"):
+            tools.validate("research", schema)
+
     def test_catalogue_and_dispatcher_agree_with_kit(self):
         (entry,) = [entry for entry in tools.catalogue() if entry["name"] == TOOL]
         self.assertIs(entry["inputSchema"], MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA)
