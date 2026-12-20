@@ -300,3 +300,21 @@ def test_identifier_limit(fixtures):
     spec["canonical_entity"]["identifiers"] = {str(i): str(i) for i in range(65)}
     with pytest.raises(ValueError, match="maximum of 64"):
         fixtures.mcp_tools.call("aeo_audit_entity_profiles", spec)
+
+
+def test_site_verify_golden_clock_is_frozen(fixtures):
+    from datetime import timezone
+
+    assert fixtures._SITE_VERIFY_FREEZE_UTC.date().isoformat() == "2026-12-19"
+    assert fixtures._SECURITY_TXT_EXPIRES_UTC == "2027-01-01T00:00:00Z"
+    assert (
+        fixtures._FrozenDateTime.now(timezone.utc).date().isoformat() == "2026-12-19"
+    )
+    captured = fixtures._capture_site_verify_goldens()
+    assert captured["verify_setup_offline"]["raised"] is None
+    assert (
+        captured["verify_setup_offline"]["result"]["freshness_integrity"][
+            "reference_date_utc"
+        ]
+        == "2026-12-19"
+    )
