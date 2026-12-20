@@ -42,13 +42,34 @@ class Distribution(unittest.TestCase):
         self.assertTrue((ROOT / "LICENSE").is_file())
         self.assertTrue((ROOT / "NOTICE").is_file())
         self.assertTrue((ROOT / "SECURITY.md").is_file())
+        desc_lower = project["description"].lower()
+        for word in ("analytics", "parity", "schema"):
+            self.assertIn(word, desc_lower)
+
+    def test_server_json_pinned_offline_contract(self):
+        fixture = json.loads(
+            (ROOT / "tests/fixtures/server_schema_contract.json").read_text(encoding="utf-8")
+        )
+        manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        for key in fixture["required_top_level"]:
+            self.assertIn(key, manifest)
+        self.assertTrue(manifest["$schema"].startswith(fixture["$schema_prefix"]))
+        self.assertRegex(manifest["name"], fixture["name_regex"])
+        self.assertLessEqual(len(manifest["description"]), fixture["max_description_length"])
+        self.assertIsInstance(manifest["packages"], list)
+        self.assertGreaterEqual(len(manifest["packages"]), 1)
+        for pkg in manifest["packages"]:
+            for key in fixture["required_package_fields"]:
+                self.assertIn(key, pkg)
+            self.assertIn(pkg["registryType"], fixture["allowed_registry_types"])
+            self.assertIn(pkg["transport"]["type"], fixture["allowed_transports"])
 
     def test_client_snippets(self):
         configs = re.findall(
             r"```(json|toml)\n(.*?)\n```", README.split("## Tool arguments")[0], re.S
         )
-        self.assertEqual(len(configs), 5)
-        for client in ("Antigravity", "Claude Code", "Codex", "Cursor", "Grok CLI"):
+        self.assertEqual(len(configs), 6)
+        for client in ("Antigravity", "Claude Code", "Codex", "Cursor", "Grok CLI", "Kimi Code"):
             self.assertIn(f"### {client}", README)
         for fmt, data in configs:
             servers = (
