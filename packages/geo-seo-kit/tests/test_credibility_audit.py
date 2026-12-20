@@ -161,6 +161,45 @@ class CredibilityTests(unittest.TestCase):
                 self.assertEqual(page["signals"]["identity_fields"], [])
                 self.assertIn("missing_contact", findings(page))
 
+    def test_jsonld_id_references_and_value_objects_count_as_populated(self):
+        graph = [
+            {
+                "@type": "Organization",
+                "contactPoint": {"@id": "https://example.org/#contact"},
+                "address": {"@id": "https://example.org/#hq"},
+                "publishingPrinciples": {"@id": "https://example.org/#editorial"},
+                "correctionsPolicy": {"@list": ["https://example.org/corrections"]},
+            },
+            {
+                "@type": "Article",
+                "reviewedBy": {"@id": "#reviewer"},
+                "lastReviewed": {"@value": "2026-01-10"},
+                "citation": [
+                    {"@type": "URL", "@value": "https://www.nist.gov/publication"},
+                    {"url": {"@value": "https://doi.org/10.1234/ref"}},
+                ],
+            },
+        ]
+        page = self.audit_page(document(graph=graph))
+        self.assertEqual(
+            page["signals"]["identity_fields"], ["address", "contactPoint"]
+        )
+        self.assertEqual(
+            page["signals"]["editorial_fields"],
+            ["correctionsPolicy", "publishingPrinciples"],
+        )
+        self.assertEqual(
+            page["signals"]["review_fields"], ["lastReviewed", "reviewedBy"]
+        )
+        self.assertEqual(page["signals"]["jsonld_primary_citation_count"], 2)
+        self.assertTrue(
+            {
+                "missing_contact",
+                "missing_editorial_metadata",
+                "missing_review_metadata",
+            }.isdisjoint(findings(page))
+        )
+
     def test_related_jsonld_entities_do_not_supply_publisher_or_review_proof(self):
         related = {
             "@type": "ScholarlyArticle",

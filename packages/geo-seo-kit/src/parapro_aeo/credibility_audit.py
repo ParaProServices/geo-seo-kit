@@ -536,6 +536,9 @@ def _infer_page_type(url: str) -> str:
     return next((kind for kind in route.split() if kind in PAGE_TYPES), "landing")
 
 
+_JSONLD_VALUE_KEYS = frozenset({"@id", "@value", "@list", "@set"})
+
+
 def _has_value(value: Any) -> bool:
     pending = [value]
     while pending:
@@ -543,7 +546,11 @@ def _has_value(value: Any) -> bool:
         if isinstance(item, str) and item.strip():
             return True
         if isinstance(item, dict):
-            pending.extend(v for key, v in item.items() if not key.startswith("@"))
+            pending.extend(
+                v
+                for key, v in item.items()
+                if not key.startswith("@") or key in _JSONLD_VALUE_KEYS
+            )
         elif isinstance(item, list):
             pending.extend(item)
     return False
@@ -585,10 +592,14 @@ def _jsonld_signals(
                     if isinstance(citation, dict):
                         values = [
                             v
-                            for key in ("url", "@id", "sameAs")
+                            for key in ("url", "@id", "sameAs", "@value")
                             for v in _as_list(citation.get(key))
                         ]
                     for value in values:
+                        if isinstance(value, dict) and isinstance(
+                            value.get("@value"), str
+                        ):
+                            value = value["@value"]
                         url = _web_url(value, base) if isinstance(value, str) else ""
                         if url and _primary_url(url, host):
                             citations.add(url)
