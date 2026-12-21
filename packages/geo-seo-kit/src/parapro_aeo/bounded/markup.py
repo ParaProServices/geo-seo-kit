@@ -1,12 +1,17 @@
 """Check supplied Markdown and JSON-LD, resolving IDs against the canonical URL."""
 
-import json
 import re
 from collections import defaultdict
-from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from parapro_aeo.bounded.content import _SCHEMA_TYPE_PREFIX_RE
+from parapro_aeo.bounded.html_extract import (
+    HTML_VOID_TAGS,
+    JsonLdHtmlParser,
+    decode_jsonld_strict,
+    is_explicitly_hidden,
+    is_schema_org_context,
+)
 from parapro_aeo.md_parity import (
     _ATX_HEADING_RE,
     _FENCE_RE,
@@ -22,9 +27,9 @@ from parapro_aeo.schema_audit import _LEAKAGE_FIELDS, TYPE_FIELD_RULES
 from parapro_aeo.vocabulary import DOMAINS as SCHEMA_PROPERTY_DOMAINS
 from parapro_aeo.vocabulary import SCHEMA_TYPES as KNOWN_SCHEMA_TYPES
 
-_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n(?:---|\.\.\.)(?:\r?\n|\Z)", re.S)
+_FRONTMATTER_RE = re.compile(r"\A---" r"\r?\n.*?" r"\r?\n(?:---|\.\.\.)(?:" r"\r?\n|\Z)", re.S)
 _WORD_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
-_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_VOID = HTML_VOID_TAGS
 _SKIP = frozenset("head script style template noscript svg canvas iframe".split())
 _CHROME = frozenset("nav footer aside form".split())
 _HEADINGS = frozenset(f"h{i}" for i in range(1, 7))
@@ -47,10 +52,9 @@ def _words(text):
     return len(_WORD_RE.findall(str(text)))
 
 
-class _HtmlExtractor(HTMLParser):
+class _HtmlExtractor(JsonLdHtmlParser):
     def __init__(self, html):
         super().__init__()
-        self.stack = []
         self.has_main = False
         self.main_headings = []
         self.non_chrome_headings = []
@@ -65,12 +69,14 @@ class _HtmlExtractor(HTMLParser):
         self.alt_md_links = []
         self.robots_meta = []
         self.jsonld_raw = []
-        self._jsonld_buf = None
         try:
             self.feed(html)
             self.close()
         except (AssertionError, RecursionError, ValueError) as exc:
             raise ValueError("Malformed or excessively nested markup") from exc
+        raw = self._flush_jsonld_buffer()
+        if raw is not None:
+            self.jsonld_raw.append(raw)
 
     def _is_hidden(self):
         return any(entry[1] for entry in self.stack)
@@ -85,12 +91,9 @@ class _HtmlExtractor(HTMLParser):
         return any(entry[3] for entry in self.stack)
 
     def handle_starttag(self, tag, attrs):
+        self._apply_implied_closes(tag)
         a = {k: (v or "").strip() for k, v in attrs}
-        explicit_hidden = (
-            "hidden" in a
-            or a.get("aria-hidden", "").lower() == "true"
-            or bool(re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I))
-        )
+        explicit_hidden = is_explicitly_hidden(a)
         if not self._is_meta_hidden():
             if tag == "link":
                 rels = set(a.get("rel", "").lower().split())
@@ -105,8 +108,7 @@ class _HtmlExtractor(HTMLParser):
                     if content:
                         self.robots_meta.append((name, content))
 
-        if tag == "script" and a.get("type", "").split(";", 1)[0].strip().lower() == "application/ld+json":
-            self._jsonld_buf = []
+        self._begin_jsonld_if_applicable(tag, a)
 
         hidden = self._is_hidden() or tag in _SKIP or explicit_hidden
         meta_hidden = self._is_meta_hidden() or (tag in _SKIP and tag != "head")
@@ -127,9 +129,10 @@ class _HtmlExtractor(HTMLParser):
             self.stack.append((tag, hidden, is_main, is_chrome, meta_hidden))
 
     def handle_endtag(self, tag):
-        if tag == "script" and self._jsonld_buf is not None:
-            self.jsonld_raw.append("".join(self._jsonld_buf))
-            self._jsonld_buf = None
+        if tag == "script":
+            raw = self._flush_jsonld_buffer()
+            if raw is not None:
+                self.jsonld_raw.append(raw)
         if tag in _HEADINGS and self._heading_buf is not None and int(tag[1]) == self._heading_level:
             text = _clean("".join(self._heading_buf))
             if text:
@@ -147,8 +150,7 @@ class _HtmlExtractor(HTMLParser):
                 break
 
     def handle_data(self, data):
-        if self._jsonld_buf is not None:
-            self._jsonld_buf.append(data)
+        if self._append_jsonld_chunk(data):
             return
         if self._is_hidden():
             return
@@ -403,13 +405,14 @@ def _headings_match(h_norm, candidates):
     return False
 
 
-def _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct):
+def _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct, header_mode="complete"):
     reported_tokens_raw = _first_hdr(m_hdrs, "x-markdown-tokens") if m_hdrs else ""
     reported_tokens = None
     tokens_ok = None
     if m_hdrs:
         if not reported_tokens_raw:
-            add("md_missing_tokens_header", "low", f"Missing `x-markdown-tokens` header (estimated ~{est_tokens}).", "Emit `x-markdown-tokens` header.")
+            if header_mode == "complete":
+                add("md_missing_tokens_header", "low", f"Missing `x-markdown-tokens` header (estimated ~{est_tokens}).", "Emit `x-markdown-tokens` header.")
         elif not re.fullmatch(r"\d+", reported_tokens_raw):
             add("md_invalid_tokens_header", "medium", f"Invalid `x-markdown-tokens`: {reported_tokens_raw!r}.", "Emit a positive integer token count.")
         else:
@@ -421,7 +424,7 @@ def _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct):
     return reported_tokens, tokens_ok
 
 
-def _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm):
+def _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm, header_mode="complete"):
     html_http_links = _parse_links(h_hdrs.get("link", []), base_url=valid_base)
     md_http_links = _parse_links(m_hdrs.get("link", []), base_url=valid_base)
     http_alt_md = [lk["href"] for lk in html_http_links if "alternate" in lk["rel"].split() and lk["type"] == "text/markdown"]
@@ -433,16 +436,18 @@ def _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm):
         raw_lk = lk.get("raw_href", lk["href"])
         if _try_norm_url(raw_lk, base_url=valid_base) is None:
             add("md_invalid_link_url", "medium", f"Malformed HTTP Link header URL `{raw_lk}`.", "Fix malformed URL syntax in Link header.")
-    has_alt = bool(http_alt_md or html_alt_md) if (h_hdrs or html_alt_md) else None
-    if h_hdrs and not http_alt_md and not html_alt_md:
+    check_html_links = bool(h_hdrs) if header_mode == "complete" else ("link" in h_hdrs)
+    has_alt = bool(http_alt_md or html_alt_md) if (check_html_links or html_alt_md) else None
+    if check_html_links and not http_alt_md and not html_alt_md:
         add("md_missing_alternate_link", "medium", "Missing RFC 8288 Link or HTML <link> rel=\"alternate\" type=\"text/markdown\".", "Advertise Markdown alternate via Link header.")
-    elif h_hdrs and not http_alt_md and html_alt_md:
+    elif check_html_links and not http_alt_md and html_alt_md:
         add("md_missing_http_alternate_link", "low", "HTML <link rel=\"alternate\" type=\"text/markdown\"> present, but HTTP Link header missing.", "Add HTTP RFC 8288 Link header.")
 
     md_canon_links = [lk for lk in md_http_links if "canonical" in lk["rel"].split()]
     md_canonicals = [lk["href"] for lk in md_canon_links]
+    check_md_links = bool(m_hdrs) if header_mode == "complete" else ("link" in m_hdrs)
     has_canonical = None
-    if m_hdrs:
+    if check_md_links:
         has_canonical = bool(md_canonicals)
         if not md_canonicals:
             add("md_missing_canonical_link", "medium", "Markdown response missing RFC 8288 Link rel=\"canonical\".", "Emit `Link: <canonical-url>; rel=\"canonical\"`.")
@@ -454,6 +459,78 @@ def _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm):
     return has_alt, has_canonical
 
 
+def _check_vary_and_robots_headers(h_hdrs, m_hdrs, served_markdown, header_mode, add):
+    vary_accept = None
+    if m_hdrs and (header_mode == "complete" or "vary" in m_hdrs):
+        vary_accept = any(
+            any(tok.strip().lower() in ("accept", "*") for tok in v.split(","))
+            for v in m_hdrs.get("vary", [])
+        )
+        if not vary_accept:
+            add("md_missing_vary_accept", "high", "Markdown response missing `Vary: Accept`.", "Emit `Vary: Accept` to prevent CDN cache poisoning.")
+
+    html_vary_accept = None
+    if h_hdrs and (header_mode == "complete" or "vary" in h_hdrs):
+        html_vary_accept = any(
+            any(tok.strip().lower() in ("accept", "*") for tok in v.split(","))
+            for v in h_hdrs.get("vary", [])
+        )
+        if not html_vary_accept and served_markdown:
+            add(
+                "md_html_missing_vary_accept",
+                "medium",
+                "HTML response on a Markdown-negotiated endpoint is missing `Vary: Accept`.",
+                "Emit `Vary: Accept` on the HTML response as well so shared caches separate HTML and Markdown variants.",
+            )
+
+    x_robots_noindex = None
+    if m_hdrs and (header_mode == "complete" or "x-robots-tag" in m_hdrs):
+        x_robots_noindex = any(_has_noindex(v, allow_agent_prefix=True) for v in m_hdrs.get("x-robots-tag", []))
+        if not x_robots_noindex:
+            add("md_missing_x_robots_noindex", "medium", "Markdown response missing `X-Robots-Tag: noindex`.", "Emit `X-Robots-Tag: noindex, follow` on Markdown responses.")
+    return vary_accept, html_vary_accept, x_robots_noindex
+
+
+def _check_signal_and_cookie_headers(h_hdrs, m_hdrs, c_hdrs, header_mode, add):
+    sig = _parse_kv(_first_hdr(m_hdrs, "content-signal") or _first_hdr(h_hdrs, "content-signal"))
+    usage = _parse_kv(_first_hdr(m_hdrs, "content-usage") or _first_hdr(h_hdrs, "content-usage"))
+    has_sig_header = any(
+        k in m_hdrs or k in h_hdrs for k in ("content-signal", "content-usage")
+    )
+    has_sig = None
+    if (m_hdrs or h_hdrs) and (header_mode == "complete" or has_sig_header):
+        has_sig = bool(sig or usage)
+        if not has_sig:
+            add("md_missing_content_signal", "low", "Missing `Content-Signal` / `Content-Usage` header.", "Add `Content-Signal: ai-train=yes, search=yes, ai-input=yes`.")
+        elif (
+            sig.get("search") in ("no", "n")
+            or sig.get("ai-input") in ("no", "n")
+            or usage.get("search") in ("n", "no")
+            or usage.get("ai-input") in ("n", "no")
+            or usage.get("ai-use") in ("n", "no")
+        ):
+            add("md_content_signal_restrictive", "medium", "Content-Signal/Content-Usage restricts search, ai-input, or ai-use.", "Confirm policy on public Markdown mirrors.")
+
+    cookie_checked = bool(c_hdrs)
+    cookie_ok = None
+    cookie_media = _first_hdr(c_hdrs, "content-type").split(";", 1)[0].strip().lower()
+    cookie_cc = ", ".join(c_hdrs.get("cache-control") or [])
+    if cookie_checked:
+        cc_tokens = {t.strip().lower().split("=", 1)[0] for t in cookie_cc.split(",") if t.strip()}
+        md_leaked = cookie_media == "text/markdown"
+        check_cc = header_mode == "complete" or "cache-control" in c_hdrs
+        has_priv = bool(cc_tokens & {"private", "no-store"})
+        if md_leaked:
+            add("md_cookie_bypass_failed", "high", "Cookie probe returned `text/markdown` instead of failing closed to `text/html`.", "Bypass Markdown negotiation when Cookie header is present.")
+        if check_cc and not has_priv:
+            add("md_cookie_bypass_cacheable", "medium", f"Cookie probe Cache-Control ({cookie_cc or 'missing'}) lacks `private`/`no-store`.", "Emit `Cache-Control: private, no-store` on cookie requests.")
+        if check_cc:
+            cookie_ok = (not md_leaked) and has_priv
+        elif "content-type" in c_hdrs:
+            cookie_ok = not md_leaked
+    return has_sig, cookie_checked, cookie_ok, cookie_media, cookie_cc
+
+
 def check_md_parity(
     html,
     markdown,
@@ -463,10 +540,13 @@ def check_md_parity(
     cookie_probe_headers=None,
     max_word_drift_pct=45.0,
     token_tolerance_pct=40.0,
+    header_mode="complete",
 ):
     """Audit HTML <-> Markdown heading/word parity, negotiation headers, RFC 8288 links, tokens, signals, and cookie bypass offline."""
     if max_word_drift_pct <= 0 or token_tolerance_pct <= 0:
         raise ValueError("Drift and token tolerances must be positive")
+    if header_mode not in ("complete", "partial"):
+        raise ValueError("header_mode must be 'complete' or 'partial'")
     url = canonical_url or ""
     target_url = url or "offline://page"
     ext = _HtmlExtractor(html)
@@ -493,7 +573,9 @@ def check_md_parity(
     findings = []
 
     def add(code, severity, message, fix):
-        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+        msg = message if len(message) <= 1000 else message[:997] + "..."
+        fix_text = fix if len(fix) <= 1000 else fix[:997] + "..."
+        findings.append({"code": code, "severity": severity, "url": target_url[:2048], "message": msg, "fix": fix_text})
 
     word_ratio = round(md_words / html_words, 3) if html_words > 0 else None
     word_drift_pct = (
@@ -555,73 +637,26 @@ def check_md_parity(
         if not served_markdown:
             add("md_content_type_not_markdown", "high", f"Markdown Content-Type is '{md_media}', not 'text/markdown'.", "Return text/markdown; charset=utf-8.")
 
-    vary_accept = None
-    if m_hdrs:
-        vary_accept = any(
-            any(tok.strip().lower() in ("accept", "*") for tok in v.split(","))
-            for v in m_hdrs.get("vary", [])
-        )
-        if not vary_accept:
-            add("md_missing_vary_accept", "high", "Markdown response missing `Vary: Accept`.", "Emit `Vary: Accept` to prevent CDN cache poisoning.")
-
-    html_vary_accept = None
-    if h_hdrs:
-        html_vary_accept = any(
-            any(tok.strip().lower() in ("accept", "*") for tok in v.split(","))
-            for v in h_hdrs.get("vary", [])
-        )
-        if not html_vary_accept and served_markdown:
-            add(
-                "md_html_missing_vary_accept",
-                "medium",
-                "HTML response on a Markdown-negotiated endpoint is missing `Vary: Accept`.",
-                "Emit `Vary: Accept` on the HTML response as well so shared caches separate HTML and Markdown variants.",
-            )
+    vary_accept, html_vary_accept, x_robots_noindex = _check_vary_and_robots_headers(
+        h_hdrs, m_hdrs, served_markdown, header_mode, add
+    )
 
     url_norm = _try_norm_url(url) if url else None
     if url and url_norm is None:
         add("md_invalid_canonical_url", "high", f"Supplied canonical_url `{url}` is malformed.", "Provide a valid http(s) canonical_url.")
     valid_base = url if url_norm is not None else ""
 
-    has_alt, has_canonical = _check_markdown_links(h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm)
+    has_alt, has_canonical = _check_markdown_links(
+        h_hdrs, valid_base, m_hdrs, ext, add, url, url_norm, header_mode=header_mode
+    )
 
-    x_robots_noindex = None
-    if m_hdrs:
-        x_robots_noindex = any(_has_noindex(v, allow_agent_prefix=True) for v in m_hdrs.get("x-robots-tag", []))
-        if not x_robots_noindex:
-            add("md_missing_x_robots_noindex", "medium", "Markdown response missing `X-Robots-Tag: noindex`.", "Emit `X-Robots-Tag: noindex, follow` on Markdown responses.")
+    reported_tokens, tokens_ok = _check_token_header(
+        m_hdrs, add, est_tokens, token_tolerance_pct, header_mode=header_mode
+    )
 
-    reported_tokens, tokens_ok = _check_token_header(m_hdrs, add, est_tokens, token_tolerance_pct)
-
-    sig = _parse_kv(_first_hdr(m_hdrs, "content-signal") or _first_hdr(h_hdrs, "content-signal"))
-    usage = _parse_kv(_first_hdr(m_hdrs, "content-usage") or _first_hdr(h_hdrs, "content-usage"))
-    has_sig = None
-    if m_hdrs or h_hdrs:
-        has_sig = bool(sig or usage)
-        if not has_sig:
-            add("md_missing_content_signal", "low", "Missing `Content-Signal` / `Content-Usage` header.", "Add `Content-Signal: ai-train=yes, search=yes, ai-input=yes`.")
-        elif (
-            sig.get("search") in ("no", "n")
-            or sig.get("ai-input") in ("no", "n")
-            or usage.get("search") in ("n", "no")
-            or usage.get("ai-input") in ("n", "no")
-            or usage.get("ai-use") in ("n", "no")
-        ):
-            add("md_content_signal_restrictive", "medium", "Content-Signal/Content-Usage restricts search, ai-input, or ai-use.", "Confirm policy on public Markdown mirrors.")
-
-    cookie_checked = bool(c_hdrs)
-    cookie_ok = None
-    cookie_media = _first_hdr(c_hdrs, "content-type").split(";", 1)[0].strip().lower()
-    cookie_cc = ", ".join(c_hdrs.get("cache-control") or [])
-    if cookie_checked:
-        cc_tokens = {t.strip().lower().split("=", 1)[0] for t in cookie_cc.split(",") if t.strip()}
-        md_leaked = cookie_media == "text/markdown"
-        has_priv = bool(cc_tokens & {"private", "no-store"})
-        cookie_ok = (not md_leaked) and has_priv
-        if md_leaked:
-            add("md_cookie_bypass_failed", "high", "Cookie probe returned `text/markdown` instead of failing closed to `text/html`.", "Bypass Markdown negotiation when Cookie header is present.")
-        if not has_priv:
-            add("md_cookie_bypass_cacheable", "medium", f"Cookie probe Cache-Control ({cookie_cc or 'missing'}) lacks `private`/`no-store`.", "Emit `Cache-Control: private, no-store` on cookie requests.")
+    has_sig, cookie_checked, cookie_ok, cookie_media, cookie_cc = _check_signal_and_cookie_headers(
+        h_hdrs, m_hdrs, c_hdrs, header_mode, add
+    )
 
     counts = {"high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:
@@ -632,6 +667,7 @@ def check_md_parity(
         "summary": {
             **counts,
             "total_findings": len(findings),
+            "header_mode": header_mode,
             "html_words": html_words,
             "md_words": md_words,
             "word_ratio": word_ratio,
@@ -670,16 +706,7 @@ def check_md_parity(
 
 
 def _decode_strict_json(raw):
-    def unique(pairs):
-        obj = dict(pairs)
-        if len(obj) != len(pairs):
-            raise ValueError("Repeated JSON key")
-        return obj
-
-    def bad_const(_):
-        raise ValueError("Invalid JSON number")
-
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=bad_const)
+    return decode_jsonld_strict(raw)
 
 
 def _as_list(val):
@@ -864,11 +891,7 @@ def _walk_schema_documents(
             if not isinstance(root, dict):
                 add("schema_invalid_root", "high", f"JSON-LD block #{bnum} root must be a JSON object.", "Use a JSON object root.")
                 continue
-            ctx_ok = any(
-                (isinstance(c, str) and c.strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
-                or (isinstance(c, dict) and str(c.get("@vocab", "")).strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
-                for c in _as_list(root.get("@context"))
-            )
+            ctx_ok = is_schema_org_context(root.get("@context"))
             if not ctx_ok:
                 add("schema_invalid_context", "medium", f"JSON-LD block #{bnum} missing Schema.org `@context`.", 'Set `"@context": "https://schema.org"`.')
             if "@graph" in root:
@@ -1048,7 +1071,9 @@ def audit_schema(
     findings = []
 
     def add(code, severity, message, fix):
-        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+        msg = message if len(message) <= 1000 else message[:997] + "..."
+        fix_text = fix if len(fix) <= 1000 else fix[:997] + "..."
+        findings.append({"code": code, "severity": severity, "url": target_url[:2048], "message": msg, "fix": fix_text})
 
     parsed_docs, raw_texts, robots_sources, syntax_errors = _parse_schema_blocks(
         html,
