@@ -18,8 +18,8 @@ _ATX_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _SETEXT_H1_RE = re.compile(r"^\s{0,3}=+\s*$")
 _SETEXT_H2_RE = re.compile(r"^\s{0,3}-+\s*$")
 _FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
-_LINK_ENTRY_RE = re.compile(r"<([^>]+)>\s*((?:;\s*[^,]+)*)")
-_LINK_PARAM_RE = re.compile(r';\s*([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^;\s,]+))')
+_LINK_ENTRY_RE = re.compile(r'<([^>]+)>((?:[^,"]|"(?:\\.|[^"\\])*")*)')
+_LINK_PARAM_RE = re.compile(r';\s*([a-zA-Z0-9_-]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\s,]+))')
 
 
 def _norm_heading(text: str) -> str:
@@ -101,14 +101,18 @@ def extract_markdown_structure(markdown: str) -> dict[str, Any]:
         fence_match = _FENCE_RE.match(line)
         if fence_match:
             marker = fence_match.group(1)
+            trailing = line[fence_match.end() :].strip()
             if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
+                if marker[0] != "`" or "`" not in trailing:
+                    in_fence = True
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    idx += 1
+                    continue
+            elif marker[0] == fence_char and len(marker) >= fence_len and not trailing:
                 in_fence = False
-            idx += 1
-            continue
+                idx += 1
+                continue
 
         if in_fence:
             plain_lines.append(line)
@@ -215,8 +219,8 @@ def _parse_rfc8288_links(link_values: list[str], base_url: str = "") -> list[dic
             params: dict[str, str] = {}
             for pm in _LINK_PARAM_RE.finditer(params_raw):
                 pname = pm.group(1).strip().lower()
-                pval = (pm.group(2) if pm.group(2) is not None else pm.group(3) or "").strip()
-                params[pname] = pval
+                raw_val = re.sub(r"\\(.)", r"\1", pm.group(2)) if pm.group(2) is not None else (pm.group(3) or "")
+                params[pname] = raw_val.strip()
             try:
                 resolved = urljoin(base_url, href) if base_url else href
             except ValueError:
@@ -351,7 +355,7 @@ def _check_cookie_probe(c_hdrs, cookie_probe_status, add_finding, target_url):
     cookie_probe_checked = bool(c_hdrs) or cookie_probe_status is not None
     cookie_bypass_ok: bool | None = None
     cookie_media = _media_type(_first_header(c_hdrs, "content-type"))
-    cookie_cc = _first_header(c_hdrs, "cache-control")
+    cookie_cc = ", ".join(c_hdrs.get("cache-control") or [])
     cookie_cc_tokens = {
         tok.strip().lower().split("=", 1)[0]
         for tok in cookie_cc.split(",")

@@ -10,6 +10,8 @@ are installed (never against editable refactored sources):
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.metadata
 import json
@@ -793,6 +795,20 @@ def _capture_kit_goldens() -> dict:
     }
 
 
+_SITE_VERIFY_FREEZE_UTC = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+_SECURITY_TXT_EXPIRES_UTC = (
+    _SITE_VERIFY_FREEZE_UTC + timedelta(days=13)
+).strftime("%Y-%m-%dT00:00:00Z")
+
+
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        if tz is None:
+            return _SITE_VERIFY_FREEZE_UTC.replace(tzinfo=None)
+        return _SITE_VERIFY_FREEZE_UTC.astimezone(tz)
+
+
 def _capture_site_verify_goldens() -> dict:
     def fake_get_once(url, **_kwargs):
         if url.endswith("/robots.txt"):
@@ -818,7 +834,10 @@ def _capture_site_verify_goldens() -> dict:
             return site_verify.Response(
                 url=url,
                 status=200,
-                body=b"Contact: mailto:security@example.com\nExpires: 2027-01-01T00:00:00Z\n",
+                body=(
+                    "Contact: mailto:security@example.com\n"
+                    f"Expires: {_SECURITY_TXT_EXPIRES_UTC}\n"
+                ).encode("ascii"),
                 mime="text/plain",
                 charset="utf-8",
             )
@@ -844,18 +863,16 @@ def _capture_site_verify_goldens() -> dict:
         )
 
     skills_path = Path(site_verify.skills_dir())
-    # The frozen report exposes freshness_integrity.reference_date_utc. Replay its
-    # 2026-12-19 reference date so the date and future-date checks stay stable.
-    today_utc = site_verify._today_utc
-    with (
-        patch.object(site_verify, "get_once", side_effect=fake_get_once),
-        patch.object(site_verify, "dns_report", side_effect=fake_dns_report),
-        patch.object(
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(site_verify, "get_once", side_effect=fake_get_once))
+        stack.enter_context(patch.object(site_verify, "dns_report", side_effect=fake_dns_report))
+        for target in (
             site_verify,
-            "_today_utc",
-            side_effect=lambda reference_date=None: today_utc(reference_date or "2026-12-19"),
-        ),
-    ):
+            getattr(site_verify, "schema_checks", None),
+            getattr(site_verify, "scoring", None),
+        ):
+            if target is not None and hasattr(target, "datetime"):
+                stack.enter_context(patch.object(target, "datetime", _FrozenDateTime))
         try:
             report = site_verify.verify_setup("https://example.com")
             verify_rec = {"raised": None, "result": _normalize(report)}

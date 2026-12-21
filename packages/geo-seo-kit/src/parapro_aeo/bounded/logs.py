@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
+from parapro_aeo.crawlers import TRAINING_BOTS
 from parapro_aeo.bot_logs import (
     _BOT_NAME_BY_KEY,
     _CONTROL_CHAR_RE,
@@ -599,6 +600,85 @@ def _parse_log_record(s, sig_agent_key_truncated):
     return rec, sig_agent_key_truncated
 
 
+def _summarize_bot_stats(stats):
+    bots_out, alerts, training_alerts, other_alerts = [], [], [], []
+    totals = {
+        "explicit_md": 0,
+        "wildcard_only": 0,
+        "other_with_wildcard": 0,
+        "other_accept": 0,
+        "missing_accept": 0,
+        "s2xx": 0,
+        "s3xx": 0,
+        "s4xx": 0,
+        "s5xx": 0,
+        "blocked": 0,
+    }
+    for bot in sorted(stats, key=lambda b: (-stats[b]["hits"], b)):
+        e = stats[bot]
+        hits = e["hits"]
+        bpct = round(100.0 * e["blocked"] / hits, 1) if hits else 0.0
+        explicit_md = e["explicit_md"]
+        explicit_md_pct = round(100.0 * explicit_md / hits, 1) if hits else 0.0
+        wildcard_accept = e["wildcard_only"] + e["other_with_wildcard"]
+        is_discovery = bot in DISCOVERY_CRITICAL_BOTS
+
+        for key in totals:
+            totals[key] += e[key]
+
+        bots_out.append(
+            {
+                "bot": bot,
+                "role": e["role"],
+                "discovery_critical": is_discovery,
+                "hits": hits,
+                "status_2xx": e["s2xx"],
+                "status_3xx": e["s3xx"],
+                "status_4xx": e["s4xx"],
+                "status_5xx": e["s5xx"],
+                "blocked_hits": e["blocked"],
+                "blocked_rate_pct": bpct,
+                "explicit_markdown_requests": explicit_md,
+                "explicit_markdown_rate_pct": explicit_md_pct,
+                "wildcard_accept_requests": wildcard_accept,
+                "wildcard_only_requests": e["wildcard_only"],
+                "other_accept_requests": e["other_accept"],
+                "missing_accept_requests": e["missing_accept"],
+                "accept_breakdown": {
+                    "explicit_markdown": explicit_md,
+                    "wildcard_only": e["wildcard_only"],
+                    "other_with_wildcard": e["other_with_wildcard"],
+                    "other": e["other_accept"],
+                    "missing": e["missing_accept"],
+                },
+                "unique_ips": len(e["ips"]),
+                "top_asns": [
+                    {"asn": a, "hits": c}
+                    for a, c in sorted(e["asns"].items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+                ],
+                "top_paths": [
+                    {"path": p, "hits": c}
+                    for p, c in sorted(e["paths"].items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+                ],
+            }
+        )
+        if e["blocked"] > 0:
+            block_alert = {
+                "bot": bot,
+                "role": e["role"],
+                "blocked_hits": e["blocked"],
+                "blocked_rate_pct": bpct,
+                "severity": "error" if 4 * e["blocked"] >= hits else "warning",
+            }
+            if is_discovery:
+                alerts.append(block_alert)
+            elif bot in TRAINING_BOTS:
+                training_alerts.append(block_alert)
+            else:
+                other_alerts.append(block_alert)
+    return bots_out, alerts, training_alerts, other_alerts, totals
+
+
 def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None, bundle_sessions_ms=500, *, max_lines=5_000):
     if len(lines) > max_lines:
         raise ValueError("Invalid list size for arguments.lines")
@@ -778,69 +858,17 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         )
         _record_request_details(status, hallucinated_404s, path, e, asn, ip, accept_class)
 
-    bots_out, alerts = [], []
-    total_explicit_md = total_wildcard_only = total_other_with_wildcard = 0
-    total_other_accept = total_missing_accept = 0
-
-    for bot in sorted(stats, key=lambda b: (-stats[b]["hits"], b)):
-        e = stats[bot]
-        hits = e["hits"]
-        bpct = round(100.0 * e["blocked"] / hits, 1) if hits else 0.0
-        explicit_md = e["explicit_md"]
-        explicit_md_pct = round(100.0 * explicit_md / hits, 1) if hits else 0.0
-        wildcard_accept = e["wildcard_only"] + e["other_with_wildcard"]
-
-        total_explicit_md += explicit_md
-        total_wildcard_only += e["wildcard_only"]
-        total_other_with_wildcard += e["other_with_wildcard"]
-        total_other_accept += e["other_accept"]
-        total_missing_accept += e["missing_accept"]
-
-        bots_out.append(
-            {
-                "bot": bot,
-                "role": e["role"],
-                "hits": hits,
-                "status_2xx": e["s2xx"],
-                "status_3xx": e["s3xx"],
-                "status_4xx": e["s4xx"],
-                "status_5xx": e["s5xx"],
-                "blocked_hits": e["blocked"],
-                "blocked_rate_pct": bpct,
-                "explicit_markdown_requests": explicit_md,
-                "explicit_markdown_rate_pct": explicit_md_pct,
-                "wildcard_accept_requests": wildcard_accept,
-                "wildcard_only_requests": e["wildcard_only"],
-                "other_accept_requests": e["other_accept"],
-                "missing_accept_requests": e["missing_accept"],
-                "accept_breakdown": {
-                    "explicit_markdown": explicit_md,
-                    "wildcard_only": e["wildcard_only"],
-                    "other_with_wildcard": e["other_with_wildcard"],
-                    "other": e["other_accept"],
-                    "missing": e["missing_accept"],
-                },
-                "unique_ips": len(e["ips"]),
-                "top_asns": [
-                    {"asn": a, "hits": c}
-                    for a, c in sorted(e["asns"].items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-                ],
-                "top_paths": [
-                    {"path": p, "hits": c}
-                    for p, c in sorted(e["paths"].items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-                ],
-            }
-        )
-        if bot in DISCOVERY_CRITICAL_BOTS and e["blocked"] > 0:
-            alerts.append(
-                {
-                    "bot": bot,
-                    "role": e["role"],
-                    "blocked_hits": e["blocked"],
-                    "blocked_rate_pct": bpct,
-                    "severity": "error" if 4 * e["blocked"] >= hits else "warning",
-                }
-            )
+    bots_out, alerts, training_alerts, other_alerts, totals = _summarize_bot_stats(stats)
+    total_explicit_md = totals["explicit_md"]
+    total_wildcard_only = totals["wildcard_only"]
+    total_other_with_wildcard = totals["other_with_wildcard"]
+    total_other_accept = totals["other_accept"]
+    total_missing_accept = totals["missing_accept"]
+    obs_2xx = totals["s2xx"]
+    obs_3xx = totals["s3xx"]
+    obs_4xx = totals["s4xx"]
+    obs_5xx = totals["s5xx"]
+    obs_blocked = totals["blocked"]
 
     warnings = []
     cf_category_warnings = []
@@ -907,7 +935,29 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
             first_seen_limit=_MAX_COFETCH_PATHS_PER_SESSION,
         ),
         "bots": bots_out,
+        "observed_status_counts": {
+            "total_bot_hits": bot_hits,
+            "status_2xx": obs_2xx,
+            "status_3xx": obs_3xx,
+            "status_4xx": obs_4xx,
+            "status_5xx": obs_5xx,
+            "blocked_hits": obs_blocked,
+        },
         "silent_block_alerts": alerts,
+        "training_bot_block_alerts": training_alerts,
+        "other_bot_block_alerts": other_alerts,
+        "heuristic_classifications": {
+            "discovery_critical_alerts": alerts,
+            "training_bot_block_alerts": training_alerts,
+            "other_bot_block_alerts": other_alerts,
+            "disguised_browser_evidence": {
+                "detected": spoofed_hits > 0,
+                "total_hits": spoofed_hits,
+                "chrome_58_hits": chrome_58_hits,
+                "disguised_browser_hits": disguised_browser_hits,
+                "reasons": dict(sorted(spoofed_reasons.items())),
+            },
+        },
         "warnings": warnings,
         "spoofed_ua_summary": {
             "detected": spoofed_hits > 0,

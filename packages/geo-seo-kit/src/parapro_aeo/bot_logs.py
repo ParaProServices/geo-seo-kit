@@ -16,94 +16,20 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .common import emit, is_linked, md, read_json, read_text, report_options, require
+from .crawlers import (
+    BOT_PATTERNS as _BOT_PATTERNS,
+    DISCOVERY_CRITICAL_BOTS as _DISCOVERY_CRITICAL_BOTS,
+    LIVE_FETCHER_BOTS as _LIVE_FETCHER_BOTS,
+)
+
+BOT_PATTERNS = _BOT_PATTERNS
+DISCOVERY_CRITICAL_BOTS = _DISCOVERY_CRITICAL_BOTS
+LIVE_FETCHER_BOTS = _LIVE_FETCHER_BOTS
 
 MAX_IP_RANGE_PREFIXES = 50_000
 MAX_IP_RANGE_FILES = 200
 MAX_BUNDLE_SESSIONS_MS = 60_000
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-# Order matters: more specific tokens precede generic ones.
-BOT_PATTERNS = (
-    ("OAI-SearchBot", "openai_search", re.compile(r"OAI-SearchBot", re.I)),
-    ("OAI-AdsBot", "openai_ads", re.compile(r"OAI-AdsBot", re.I)),
-    ("ChatGPT-User", "openai_live_fetch", re.compile(r"ChatGPT-User", re.I)),
-    ("GPTBot", "openai_training", re.compile(r"GPTBot", re.I)),
-    ("Perplexity-User", "perplexity_live_fetch", re.compile(r"Perplexity-User", re.I)),
-    ("PerplexityBot", "perplexity_search", re.compile(r"PerplexityBot", re.I)),
-    ("Claude-SearchBot", "anthropic_search", re.compile(r"Claude-SearchBot", re.I)),
-    ("Claude-User", "anthropic_live_fetch", re.compile(r"Claude-User", re.I)),
-    ("Claude-Code", "anthropic_coding_agent", re.compile(r"Claude-Code|ClaudeCode", re.I)),
-    ("Claude-Agent", "anthropic_agent", re.compile(r"Claude-Agent", re.I)),
-    ("ClaudeBot", "anthropic_crawler", re.compile(r"ClaudeBot|anthropic-ai", re.I)),
-    # Google renamed the NotebookLM fetcher. Its user-triggered fetchers list (checked
-    # 2026-12-16) names Google-GeminiNotebook and shows Google-NotebookLM as the "Former
-    # agent (supported until August 2026)"; the old token stays so historical logs match.
-    # https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
-    ("Google-GeminiNotebook", "google_gemini_notebook", re.compile(r"Google-GeminiNotebook", re.I)),
-    ("Google-NotebookLM", "google_notebooklm", re.compile(r"Google-NotebookLM", re.I)),
-    ("Google-CloudVertexBot", "google_vertex_ai", re.compile(r"Google-CloudVertexBot", re.I)),
-    ("Google-Extended", "google_ai", re.compile(r"Google-Extended", re.I)),
-    ("GoogleOther", "google_other", re.compile(r"GoogleOther", re.I)),
-    ("Googlebot", "google_search", re.compile(r"Googlebot", re.I)),
-    ("Bingbot", "bing_search", re.compile(r"bingbot", re.I)),
-    ("MSNBot", "bing_legacy_search", re.compile(r"msnbot", re.I)),
-    ("Applebot-Extended", "apple_ai", re.compile(r"Applebot-Extended", re.I)),
-    ("Applebot", "apple_search", re.compile(r"Applebot(?!-Extended)", re.I)),
-    ("GrokAgent", "xai_live_fetch", re.compile(r"GrokAgent|xAI-Bot", re.I)),
-    ("GrokBot", "xai_search", re.compile(r"GrokBot", re.I)),
-    ("Meta-ExternalFetcher", "meta_live_fetch", re.compile(r"Meta-ExternalFetcher", re.I)),
-    ("Meta-ExternalAgent", "meta_ai", re.compile(r"Meta-ExternalAgent", re.I)),
-    ("YouBot", "you_search", re.compile(r"YouBot", re.I)),
-    ("DuckAssistBot", "duckduckgo_ai", re.compile(r"DuckAssistBot", re.I)),
-    ("Amzn-SearchBot", "amazon_search", re.compile(r"Amzn-SearchBot", re.I)),
-    ("Amzn-User", "amazon_live_fetch", re.compile(r"Amzn-User", re.I)),
-    ("Amazonbot", "amazon_ai", re.compile(r"Amazonbot", re.I)),
-    ("DeepSeek", "deepseek_ai", re.compile(r"DeepSeek", re.I)),
-    ("ExaSearchBot", "exa_search", re.compile(r"ExaSearchBot", re.I)),
-    ("ShapBot", "shap_ai", re.compile(r"ShapBot", re.I)),
-    ("Bytespider", "bytedance", re.compile(r"Bytespider", re.I)),
-    ("CCBot", "common_crawl", re.compile(r"CCBot", re.I)),
-)
-
-# Bots whose accidental 403/429 blocks harm AI/search discovery.
-DISCOVERY_CRITICAL_BOTS = {
-    "OAI-SearchBot",
-    "ChatGPT-User",
-    "PerplexityBot",
-    "Perplexity-User",
-    "Claude-SearchBot",
-    "Claude-User",
-    "Claude-Code",
-    "Claude-Agent",
-    "ClaudeBot",
-    "Google-GeminiNotebook",
-    "Google-NotebookLM",
-    "Googlebot",
-    "Bingbot",
-    "Applebot",
-    "GrokAgent",
-    "GrokBot",
-    "Meta-ExternalFetcher",
-    "YouBot",
-    "DuckAssistBot",
-    "Amzn-SearchBot",
-    "Amzn-User",
-    "ExaSearchBot",
-}
-
-LIVE_FETCHER_BOTS = {
-    "ChatGPT-User",
-    "Perplexity-User",
-    "Claude-User",
-    "Claude-Code",
-    "Claude-Agent",
-    "GrokAgent",
-    "Meta-ExternalFetcher",
-    "Google-GeminiNotebook",
-    "Google-NotebookLM",
-    "Amzn-User",
-    "DuckAssistBot",
-}
 
 _VENDOR_BOT_GROUPS: dict[str, tuple[str, ...]] = {
     "openai": ("OAI-SearchBot", "OAI-AdsBot", "ChatGPT-User", "GPTBot"),

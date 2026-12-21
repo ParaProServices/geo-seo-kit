@@ -15,36 +15,11 @@ from dataclasses import dataclass
 from urllib.parse import quote, urljoin, urlsplit
 
 from parapro_aeo import __version__
+from parapro_aeo.crawlers import ROBOTS_AI_CRAWLERS as _ROBOTS_AI_CRAWLERS
+
+AI_CRAWLERS = _ROBOTS_AI_CRAWLERS
 
 AGENT = "ParaproAEO"
-AI_CRAWLERS = (
-    "Googlebot",
-    "GPTBot",
-    "OAI-SearchBot",
-    "OAI-AdsBot",
-    "ChatGPT-User",
-    "PerplexityBot",
-    "Perplexity-User",
-    "ClaudeBot",
-    "Claude-SearchBot",
-    "Claude-User",
-    "Claude-Code",
-    "Claude-Agent",
-    "Google-Extended",
-    "Google-GeminiNotebook",
-    "Bingbot",
-    "Applebot-Extended",
-    "Meta-ExternalFetcher",
-    "DuckAssistBot",
-    "Amzn-SearchBot",
-    "Amzn-User",
-    "Amazonbot",
-    "ExaSearchBot",
-    "CCBot",
-    "xAI-Bot",
-    "GrokAgent",
-    "Twitterbot",
-)
 
 _ROBOTS_KNOWN_DIRECTIVES = frozenset(
     {"user-agent", "allow", "disallow", "sitemap", "crawl-delay", "content-signal", "host"}

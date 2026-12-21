@@ -175,6 +175,33 @@ class Protocol(unittest.TestCase):
             self.assertEqual(json.loads(body)["error"]["code"], -32700)
         self.assertEqual(json.loads(exchange(b"x" * (MAX_MESSAGE + 1)))["error"]["code"], -32700)
 
+    def test_max_message_exact_boundaries(self):
+        base = json.dumps(request("ping", 1)).encode()
+        pad = b" " * (MAX_MESSAGE - len(base))
+        exact_payload = base + pad
+        self.assertEqual(len(exact_payload), MAX_MESSAGE)
+
+        # NDJSON: exact MAX_MESSAGE payload bytes + LF or CRLF delimiter must succeed.
+        for delim in (b"\n", b"\r\n"):
+            with self.subTest(mode="ndjson_exact", delim=delim):
+                resp = json.loads(exchange(exact_payload + delim))
+                self.assertEqual(resp, {"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        # NDJSON: MAX_MESSAGE + 1 payload bytes + LF must fail with parse error (-32700).
+        over_payload = exact_payload + b" "
+        self.assertEqual(len(over_payload), MAX_MESSAGE + 1)
+        self.assertEqual(json.loads(exchange(over_payload + b"\n"))["error"]["code"], -32700)
+
+        # Content-Length: exact MAX_MESSAGE bytes must succeed; MAX_MESSAGE + 1 must fail.
+        cl_exact = f"Content-Length: {len(exact_payload)}\r\n\r\n".encode() + exact_payload
+        head, body = exchange(cl_exact).split(b"\r\n\r\n")
+        self.assertEqual(head, f"Content-Length: {len(body)}".encode())
+        self.assertEqual(json.loads(body), {"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        cl_over = f"Content-Length: {len(over_payload)}\r\n\r\n".encode() + over_payload
+        _, over_body = exchange(cl_over).split(b"\r\n\r\n")
+        self.assertEqual(json.loads(over_body)["error"]["code"], -32700)
+
     def test_lifecycle_and_errors(self):
         session = Session()
         handle = session.handle

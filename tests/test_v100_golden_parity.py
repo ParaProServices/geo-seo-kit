@@ -13,21 +13,31 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests/golden"
 RELEASE_SHA = "7a45d4091b1713272ab200bb1d2f7addc54c252747611c251528d12991c72a89"
+V110_SHA = "3c392203bb2265bd996c3f788241107360e7cf1493023ec85101ae23037b057a"
 SITE = ROOT / "packages/geo-seo-site-verify"
 
 
-def frozen():
-    manifest = GOLDEN / "v070_as_is_manifest.json"
+def _load_frozen(manifest_name: str, sha_name: str, expected_sha: str):
+    manifest = GOLDEN / manifest_name
     raw = manifest.read_bytes().replace(b"\r\n", b"\n")
     digest = hashlib.sha256(raw).hexdigest()
-    assert digest == RELEASE_SHA
+    assert digest == expected_sha
     assert (
-        GOLDEN / "v070_as_is.sha256"
+        GOLDEN / sha_name
     ).read_text(encoding="utf-8") == f"{digest}  {manifest.name}\n"
     return json.loads(raw)
 
 
+def frozen():
+    return _load_frozen("v070_as_is_manifest.json", "v070_as_is.sha256", RELEASE_SHA)
+
+
+def frozen_v110():
+    return _load_frozen("v110_contract_manifest.json", "v110_contract.sha256", V110_SHA)
+
+
 BASE = frozen()
+V110 = frozen_v110()
 
 
 @pytest.fixture(scope="module")
@@ -64,24 +74,58 @@ def assert_same(expected, actual):
     assert canonical(expected) == canonical(actual), "golden mismatch"
 
 
+def assert_v070_additive_compat(baseline, current, path="mcp"):
+    """Verify every v0.7.0 key/value remains intact in v1.1.0 (strictly additive)."""
+    assert type(baseline) is type(current), (
+        f"type changed at {path}: {type(baseline).__name__} -> {type(current).__name__}"
+    )
+    if isinstance(baseline, dict):
+        for key, old_val in baseline.items():
+            assert key in current, f"v0.7.0 key removed at {path}.{key}"
+            assert_v070_additive_compat(old_val, current[key], f"{path}.{key}")
+    elif isinstance(baseline, list):
+        assert len(baseline) == len(current), (
+            f"list length changed at {path}: {len(baseline)} -> {len(current)}"
+        )
+        for idx, (old_item, new_item) in enumerate(zip(baseline, current)):
+            assert_v070_additive_compat(old_item, new_item, f"{path}[{idx}]")
+    else:
+        if path.endswith(".maxItems") and ".inputSchema." in path and isinstance(baseline, int) and current >= baseline:
+            return
+        assert baseline == current, f"v0.7.0 value changed at {path}: {baseline!r} -> {current!r}"
+
+
 def test_release_replay(fixtures):
     assert len(BASE["kit"]["engines"]) == 24
     assert len(BASE["mcp"]["tools"]) == 29
     assert len(BASE["mcp"]["over_limit_cases"]) == 4
+    assert V110["schema_version"] == "v1.1.0"
+    assert V110["baseline_v070_sha256"] == RELEASE_SHA
     assert not (GOLDEN / "v100_reconciled_goldens.json").exists(), (
-        "Stage A has no approved output changes"
+        "v1.0.0 baseline directory must not be rewritten; use versioned v1.1.0 contract"
     )
-    kit = fixtures._capture_kit_goldens()
-    kit["subcommands"].remove("credibility")
-    kit["subcommand_count"] -= 1
-    assert_same(BASE["kit"], kit)
-    current = fixtures._capture_mcp_goldens()
+    live_kit = fixtures._capture_kit_goldens()
+    live_mcp = fixtures._capture_mcp_goldens()
+    live_site = fixtures._capture_site_verify_goldens()
+    assert_same(V110["kit"], live_kit)
+    kit_v070 = {
+        **live_kit,
+        "subcommands": [s for s in live_kit["subcommands"] if s != "credibility"],
+        "subcommand_count": live_kit["subcommand_count"] - 1,
+    }
+    assert_same(BASE["kit"], kit_v070)
+    assert_same(V110["mcp"], live_mcp)
     added = "aeo_audit_web_credibility"
-    assert current["tools"].pop(added)["success"]["raised"] is None
-    current["tool_names"].remove(added)
-    current["tool_count"] -= 1
-    assert_same(BASE["mcp"], current)
-    assert_same(BASE["site_verify"], fixtures._capture_site_verify_goldens())
+    assert live_mcp["tools"][added]["success"]["raised"] is None
+    mcp_v070 = {
+        **live_mcp,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k != added},
+        "tool_names": [n for n in live_mcp["tool_names"] if n != added],
+        "tool_count": live_mcp["tool_count"] - 1,
+    }
+    assert_v070_additive_compat(BASE["mcp"], mcp_v070)
+    assert_same(BASE["site_verify"], live_site)
+    assert_same(V110["site_verify"], live_site)
 
 
 def _wire(name, arguments):
@@ -106,7 +150,7 @@ def test_wire_results(fixtures):
     with patch.object(
         fixtures.mcp_network, "fetch", side_effect=fixtures._mock_network_fetch
     ):
-        for name, entry in BASE["mcp"]["tools"].items():
+        for name, entry in V110["mcp"]["tools"].items():
             failed, data = _wire(name, entry["success_args"])
             assert failed is False
             assert_same(entry["success"]["result"], fixtures._normalize(data))
@@ -122,7 +166,7 @@ def test_wire_results(fixtures):
             assert failed is True
             assert (
                 "ValueError: " + error["error"]
-                == BASE["mcp"]["over_limit_cases"][case]["raised"]
+                == V110["mcp"]["over_limit_cases"][case]["raised"]
             )
 
 
@@ -156,6 +200,7 @@ MCP = {
     "analyze_cohort_retention": KIT["cohort_retention"],
     "audit_serp_ctr": KIT["ctr_audit"],
     "audit_conversion_readiness": KIT["cro_audit"],
+    "audit_web_credibility": "credibility_audit.audit_web_credibility_mcp",
     "audit_entity_profiles": KIT["profiles_audit"],
     "audit_freshness_integrity": KIT["freshness_integrity"],
     "analyze_fanout": KIT["fanout"],
@@ -192,7 +237,7 @@ MCP = {
 
 def mutations():
     assert set(KIT) == set(BASE["kit"]["engines"])
-    assert {"aeo_" + n for n in MCP} == set(BASE["mcp"]["tools"])
+    assert {"aeo_" + n for n in MCP} == set(V110["mcp"]["tools"])
     for adapter, engines in (
         ("kit", KIT),
         ("mcp", MCP),
@@ -200,11 +245,11 @@ def mutations():
     ):
         for key, target in engines.items():
             if adapter == "kit":
-                expected = BASE["kit"]["engines"][key]["result"]
+                expected = V110["kit"]["engines"][key]["result"]
             elif adapter == "mcp":
-                expected = BASE["mcp"]["tools"]["aeo_" + key]["success"]["result"]
+                expected = V110["mcp"]["tools"]["aeo_" + key]["success"]["result"]
             else:
-                expected = BASE["site_verify"]["verify_setup_offline"]["result"]
+                expected = V110["site_verify"]["verify_setup_offline"]["result"]
             modes = (
                 ["dropped_field"] if isinstance(expected, dict) else ["dropped_result"]
             )
@@ -253,7 +298,7 @@ def test_live_mutation(fixtures, monkeypatch, adapter, key, target, expected, mo
     monkeypatch.setattr(owner, name, corrupted)
     if adapter == "mcp":
         tool = "aeo_" + key
-        args = BASE["mcp"]["tools"][tool]["success_args"]
+        args = V110["mcp"]["tools"][tool]["success_args"]
         with patch.object(
             fixtures.mcp_network, "fetch", side_effect=fixtures._mock_network_fetch
         ):
@@ -308,3 +353,21 @@ def test_identifier_limit(fixtures):
     spec["canonical_entity"]["identifiers"] = {str(i): str(i) for i in range(65)}
     with pytest.raises(ValueError, match="maximum of 64"):
         fixtures.mcp_tools.call("aeo_audit_entity_profiles", spec)
+
+
+def test_site_verify_golden_clock_is_frozen(fixtures):
+    from datetime import timezone
+
+    assert fixtures._SITE_VERIFY_FREEZE_UTC.date().isoformat() == "2026-12-19"
+    assert fixtures._SECURITY_TXT_EXPIRES_UTC == "2027-01-01T00:00:00Z"
+    assert (
+        fixtures._FrozenDateTime.now(timezone.utc).date().isoformat() == "2026-12-19"
+    )
+    captured = fixtures._capture_site_verify_goldens()
+    assert captured["verify_setup_offline"]["raised"] is None
+    assert (
+        captured["verify_setup_offline"]["result"]["freshness_integrity"][
+            "reference_date_utc"
+        ]
+        == "2026-12-19"
+    )

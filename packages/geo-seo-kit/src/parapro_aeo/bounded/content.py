@@ -1,12 +1,17 @@
 """Extract page text and check HTML, answer claims and source snapshots."""
 
 import hashlib
-import json
 import re
 import unicodedata
-from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
+from parapro_aeo.bounded.html_extract import (
+    HTML_VOID_TAGS,
+    JsonLdHtmlParser,
+    decode_jsonld_strict,
+    is_explicitly_hidden,
+    is_schema_org_context,
+)
 from parapro_aeo.lint import (
     _LLMS_INSTRUCTION_HEADER_RE,
     _NON_STEERING_OBJECT,
@@ -80,20 +85,15 @@ def strings(data):
         yield data
 
 
-class Page(HTMLParser):
-    VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+class Page(JsonLdHtmlParser):
+    VOID = HTML_VOID_TAGS
     BLOCK = set(
         "article aside div footer header section nav main h1 h2 h3 h4 h5 h6 li p blockquote td tr ul ol br".split()
     )
     CLAIM_BLOCK = BLOCK | set("dt dd th dl table caption figcaption summary address pre".split())
-    P_CLOSERS = frozenset(
-        "address article aside blockquote details div dl dt dd fieldset figcaption figure footer form "
-        "h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section table ul".split()
-    )
 
     def __init__(self, html):
         super().__init__()
-        self.stack = []
         self.blocks = []
         self.buffer = []
         self.claim_blocks = []
@@ -112,8 +112,24 @@ class Page(HTMLParser):
             self.close()
         except (AssertionError, RecursionError, ValueError) as exc:
             raise ValueError("Malformed or excessively nested markup") from exc
+        self._commit_jsonld()
         self.flush()
         self.visible = normalize(" ".join(s for _, s in self.blocks))
+
+    def _commit_jsonld(self):
+        raw = self._flush_jsonld_buffer()
+        if raw is None:
+            return
+        try:
+            self.jsonld.append(
+                decode_jsonld_strict(
+                    raw,
+                    object_pairs_hook=_unique_json_pairs,
+                    parse_constant=reject_constant,
+                )
+            )
+        except (ValueError, RecursionError):
+            self.invalid += 1
 
     def flush_claims(self):
         raw = "".join(self._claim_buf)
@@ -132,35 +148,18 @@ class Page(HTMLParser):
         self._flush_blocks_only()
         self.flush_claims()
 
-    def _close_open(self, targets, boundaries):
-        for i in range(len(self.stack) - 1, -1, -1):
-            open_tag, was_hidden, _ = self.stack[i]
-            if open_tag in targets:
-                if not was_hidden:
-                    if open_tag in self.BLOCK:
-                        self.flush()
-                        self.tag = ""
-                    elif open_tag in self.CLAIM_BLOCK:
-                        self.flush_claims()
-                del self.stack[i:]
-                return
-            if open_tag in boundaries:
-                return
+    def _on_implied_close(self, entry):
+        open_tag, was_hidden, _ = entry
+        if not was_hidden:
+            if open_tag in self.BLOCK:
+                self.flush()
+                self.tag = ""
+            elif open_tag in self.CLAIM_BLOCK:
+                self.flush_claims()
 
     def handle_starttag(self, tag, attrs):
         self.has_markup = True
-        if tag == "li":
-            self._close_open({"li"}, {"ul", "ol", "menu"})
-        elif tag in {"dt", "dd"}:
-            self._close_open({"dt", "dd"}, {"dl"})
-        elif tag in {"td", "th"}:
-            self._close_open({"td", "th"}, {"tr", "table"})
-        elif tag == "tr":
-            self._close_open({"tr", "td", "th"}, {"table"})
-        elif tag == "option":
-            self._close_open({"option"}, {"select", "optgroup"})
-        if tag in self.P_CLOSERS:
-            self._close_open({"p"}, {"table", "td", "th", "caption", "template", "svg"})
+        self._apply_implied_closes(tag, on_close=self._on_implied_close)
         a = {k: (v or "").strip() for k, v in attrs}
         hidden = bool(self.stack and self.stack[-1][1])
         if not hidden:
@@ -180,14 +179,11 @@ class Page(HTMLParser):
                     self.metadata.append(a.get("content", ""))
             if "data-nosnippet" in a:
                 self.nosnippet = True
+        self._begin_jsonld_if_applicable(tag, a)
         hidden = (
             hidden
             or tag in {"script", "style", "template", "noscript", "svg"}
-            or "hidden" in a
-            or a.get("aria-hidden", "").lower() == "true"
-            or bool(
-                re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I)
-            )
+            or is_explicitly_hidden(a)
         )
         if not hidden:
             if tag == "br":
@@ -209,6 +205,8 @@ class Page(HTMLParser):
 
     def handle_endtag(self, tag):
         self.has_markup = True
+        if tag == "script":
+            self._commit_jsonld()
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
                 if not self.stack[i][1]:
@@ -221,15 +219,10 @@ class Page(HTMLParser):
                 break
 
     def handle_data(self, data):
+        if self._append_jsonld_chunk(data):
+            return
         if self.stack:
-            tag, hidden, kind = self.stack[-1]
-            if tag == "script" and kind == "application/ld+json":
-                try:
-                    self.jsonld.append(
-                        json.loads(data, object_pairs_hook=_unique_json_pairs, parse_constant=reject_constant)
-                    )
-                except (ValueError, RecursionError):
-                    self.invalid += 1
+            tag, hidden, _ = self.stack[-1]
             if tag == "title":
                 self.metadata.append(data)
                 return
@@ -265,14 +258,7 @@ def schema_issues(page):
             if not isinstance(root, dict):
                 issues.add("invalid_json_ld_root")
                 continue
-            if not any(
-                (isinstance(c, str) and c.strip().rstrip("/") in ("https://schema.org", "http://schema.org"))
-                or (
-                    isinstance(c, dict)
-                    and str(c.get("@vocab", "")).strip().rstrip("/") in ("https://schema.org", "http://schema.org")
-                )
-                for c in many(root.get("@context"))
-            ):
+            if not is_schema_org_context(root.get("@context")):
                 issues.add("schema_context")
             nodes = root.get("@graph", [root])
             if not isinstance(nodes, list) or not nodes:
@@ -985,11 +971,33 @@ def check_source_freshness(url, prior=None, *, fetch):
         for key, value in (prior or {}).items()
         if value != snapshot[key]
     }
+    compare_fields = ("final_url", "normalization", "sha256", "etag", "last_modified")
+    if prior is None:
+        compared_fields = []
+        unavailable_comparisons = list(compare_fields)
+        changed = None
+        content_changed = None
+        headers_changed = None
+        redirect_changed = None
+    else:
+        compared_fields = [k for k in compare_fields if k in prior]
+        unavailable_comparisons = [k for k in compare_fields if k not in prior]
+        changed = bool(diff)
+        content_changed = ("sha256" in diff) if "sha256" in prior else None
+        headers_changed = (
+            bool(set(diff) & {"etag", "last_modified"})
+            if (set(prior) & {"etag", "last_modified"})
+            else None
+        )
+        redirect_changed = ("final_url" in diff) if "final_url" in prior else None
     return {
         "snapshot": snapshot,
-        "changed": bool(diff) if prior else None,
-        "content_changed": ("sha256" in diff) if prior else None,
-        "headers_changed": bool(set(diff) & {"etag", "last_modified"}) if prior else None,
+        "changed": changed,
+        "content_changed": content_changed,
+        "headers_changed": headers_changed,
+        "redirect_changed": redirect_changed,
+        "compared_fields": compared_fields,
+        "unavailable_comparisons": unavailable_comparisons,
         "diff": diff,
         "robots_txt": robots,
     }
