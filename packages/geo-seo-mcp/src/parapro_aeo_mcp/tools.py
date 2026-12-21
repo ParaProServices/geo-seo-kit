@@ -317,8 +317,19 @@ def handle_analyze_cohort_retention(
     )
 
 
-def handle_audit_web_credibility(**kwargs: Any) -> dict[str, Any]:
-    return credibility_audit.audit_web_credibility_mcp(**kwargs)
+def handle_audit_web_credibility(
+    *,
+    pages: list[dict[str, Any]],
+    default_page_type: str | None = None,
+    crawl_status: dict[str, Any] | None = None,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return credibility_audit.audit_web_credibility_mcp(
+        pages=pages,
+        default_page_type=default_page_type,
+        crawl_status=crawl_status,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 TOOLS = {
