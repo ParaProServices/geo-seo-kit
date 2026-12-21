@@ -477,6 +477,76 @@ class Issue15Slice2Tests(unittest.TestCase):
         )
         self.assertTrue(diff["ok"])
 
+    def test_implied_close_preserves_template_and_hidden_boundaries_and_base_robots_set(self):
+        from parapro_aeo.bounded import content as bounded_content
+        from parapro_aeo.bounded import https as bounded_https
+
+        cases = [
+            (
+                "<ul><li>a<template><li>TEMPLATE TEXT<h2>Tpl Heading</h2></template></ul>",
+                "# x\n\na\n",
+            ),
+            (
+                "<ul><li>a<section hidden><li>SECRET<h2>Secret Heading</h2></section></ul>",
+                "# x\n\na\n",
+            ),
+            (
+                "<table><tr><td>a<template><td>TPL CELL</template></table>",
+                "# x\n\na\n",
+            ),
+        ]
+        for html, md in cases:
+            page = bounded_content.Page(html)
+            self.assertEqual(page.visible, "a")
+            parity = call(
+                "aeo_check_md_parity",
+                {"html": html, "markdown": md, "canonical_url": "https://example.invalid/boundary"},
+            )
+            self.assertEqual(parity["summary"]["html_words"], 1)
+            self.assertNotIn("md_heading_drift", {f["code"] for f in parity["findings"]})
+
+        # Unclosed <li> before <template> must also keep template JSON-LD skipped.
+        tpl_jsonld_html = (
+            '<ul><li>a<template><li><script type="application/ld+json">'
+            '{"@context":"https://schema.org","@type":"Article","headline":"Tpl"}'
+            "</script></template></ul>"
+        )
+        schema_res = call("aeo_audit_schema", {"html": tpl_jsonld_html})
+        self.assertEqual(schema_res["summary"]["blocks_found"], 0)
+        self.assertEqual(len(bounded_content.Page(tpl_jsonld_html).jsonld), 0)
+
+        # AI_CRAWLERS preserves the exact 26-member base robots.txt crawler set.
+        expected_base_robots = {
+            "Googlebot",
+            "GPTBot",
+            "OAI-SearchBot",
+            "OAI-AdsBot",
+            "ChatGPT-User",
+            "PerplexityBot",
+            "Perplexity-User",
+            "ClaudeBot",
+            "Claude-SearchBot",
+            "Claude-User",
+            "Claude-Code",
+            "Claude-Agent",
+            "Google-Extended",
+            "Google-GeminiNotebook",
+            "Bingbot",
+            "Applebot-Extended",
+            "Meta-ExternalFetcher",
+            "DuckAssistBot",
+            "Amzn-SearchBot",
+            "Amzn-User",
+            "Amazonbot",
+            "ExaSearchBot",
+            "CCBot",
+            "xAI-Bot",
+            "GrokAgent",
+            "Twitterbot",
+        }
+        self.assertEqual(set(bounded_https.AI_CRAWLERS), expected_base_robots)
+        self.assertEqual(len(bounded_https.AI_CRAWLERS), 26)
+
 
 if __name__ == "__main__":
     unittest.main()

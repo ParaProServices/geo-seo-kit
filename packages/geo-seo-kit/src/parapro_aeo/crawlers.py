@@ -123,7 +123,6 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         aliases=("Google-GeminiNotebook",),
         discovery_critical=True,
         live_fetcher=True,
-        robots_applicable=True,
     ),
     CrawlerSpec(
         name="Google-CloudVertexBot",
@@ -173,7 +172,6 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         role="apple_search",
         pattern=re.compile(r"Applebot(?!-Extended)", re.I),
         discovery_critical=True,
-        robots_applicable=True,
     ),
     CrawlerSpec(
         name="GrokAgent",
@@ -190,7 +188,6 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         role="xai_search",
         pattern=re.compile(r"GrokBot", re.I),
         discovery_critical=True,
-        robots_applicable=True,
     ),
     CrawlerSpec(
         name="Meta-ExternalFetcher",
@@ -205,14 +202,12 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         role="meta_ai",
         pattern=re.compile(r"Meta-ExternalAgent", re.I),
         training_crawler=True,
-        robots_applicable=True,
     ),
     CrawlerSpec(
         name="YouBot",
         role="you_search",
         pattern=re.compile(r"YouBot", re.I),
         discovery_critical=True,
-        robots_applicable=True,
     ),
     CrawlerSpec(
         name="DuckAssistBot",

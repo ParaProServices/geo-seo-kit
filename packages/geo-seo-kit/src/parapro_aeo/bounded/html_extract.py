@@ -14,13 +14,13 @@ HTML_P_CLOSERS = frozenset(
 )
 
 HTML_IMPLIED_CLOSERS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    "li": (frozenset({"li"}), frozenset({"ul", "ol", "menu"})),
-    "dt": (frozenset({"dt", "dd"}), frozenset({"dl"})),
-    "dd": (frozenset({"dt", "dd"}), frozenset({"dl"})),
-    "td": (frozenset({"td", "th"}), frozenset({"tr", "table"})),
-    "th": (frozenset({"td", "th"}), frozenset({"tr", "table"})),
-    "tr": (frozenset({"tr", "td", "th"}), frozenset({"table"})),
-    "option": (frozenset({"option"}), frozenset({"select", "optgroup"})),
+    "li": (frozenset({"li"}), frozenset({"ul", "ol", "menu", "template"})),
+    "dt": (frozenset({"dt", "dd"}), frozenset({"dl", "template"})),
+    "dd": (frozenset({"dt", "dd"}), frozenset({"dl", "template"})),
+    "td": (frozenset({"td", "th"}), frozenset({"tr", "table", "template"})),
+    "th": (frozenset({"td", "th"}), frozenset({"tr", "table", "template"})),
+    "tr": (frozenset({"tr", "td", "th"}), frozenset({"table", "template"})),
+    "option": (frozenset({"option"}), frozenset({"select", "optgroup", "template"})),
 }
 
 HTML_P_BOUNDARIES = frozenset({"table", "td", "th", "caption", "template", "svg"})
@@ -88,10 +88,14 @@ def find_implied_close_index(
 ) -> int | None:
     """Locate the nearest open stack index closed implicitly by an incoming tag."""
     for i in range(len(stack) - 1, -1, -1):
-        open_tag = stack[i][0]
+        entry = stack[i]
+        open_tag = entry[0]
         if open_tag in targets:
             return i
         if open_tag in boundaries:
+            return None
+        # Never pop across an element that introduces hidden state (e.g. <section hidden>).
+        if len(entry) > 1 and bool(entry[1]) and (i == 0 or not bool(stack[i - 1][1])):
             return None
     return None
 
