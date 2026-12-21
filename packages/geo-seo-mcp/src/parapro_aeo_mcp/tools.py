@@ -317,11 +317,15 @@ def handle_analyze_cohort_retention(
     )
 
 
+def handle_audit_web_credibility(**kwargs: Any) -> dict[str, Any]:
+    return credibility_audit.audit_web_credibility_mcp(**kwargs)
+
+
 TOOLS = {
     credibility_audit.MCP_CREDIBILITY_AUDIT_TOOL_NAME: (
         "Score supplied static HTML for contact proof, citations, editorial policies, disclosures and accessibility.",
         schemas.MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA,
-        credibility_audit.audit_web_credibility_mcp,
+        handle_audit_web_credibility,
     ),
     "aeo_audit_serp_ctr": (
         "Estimate missed clicks and check snippet widths from supplied GSC rows and optional pages.",
