@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-kit-mcp"
-version = "1.0.0"
-description = "Read-only MCP tools for answer extractability, brand claims, source freshness, AI analytics, Markdown parity, and Schema.org graph audits"
+version = "1.1.0"
+description = "Read-only MCP tools for answer extractability, brand claims, source freshness, AI analytics, Markdown parity, web credibility, and Schema.org graph audits"
 readme = "README.md"
 license = "MIT AND CC-BY-SA-3.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "ParaProServices, LLC" }]
 requires-python = ">=3.11"
-dependencies = ["geo-seo-kit==1.0.0"]
+dependencies = ["geo-seo-kit==1.1.0"]
 
 [project.urls]
 Homepage = "https://github.com/ParaProServices/geo-seo-kit"

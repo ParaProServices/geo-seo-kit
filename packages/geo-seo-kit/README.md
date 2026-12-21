@@ -71,7 +71,15 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-Version 1.0.0 provides 36 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 37 CLI commands. Run `geo-seo --help` for the complete list.
+
+`geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
+
+Single-file HTML audits require an absolute HTTP(S) `--url` to use crawl status. The report records whether the page URL resolved and how many unique links matched crawl observations. JSON inputs are capped at 8 MiB each. The audit checks privacy and terms links on all page types. Research, article, legal, and methodology pages also require editorial standards, disclaimers, and editorial metadata.
+
+Use an up-to-date CPython patch release for captured HTML. The test matrix uses Python 3.11.14+ and 3.12.12+ within their respective series for parser fixes. The audit deadline is cooperative and is checked around parser work and in callbacks.
+
+`geo-seo schema-audit --html-file page.html --trust-advisories` adds optional Trust Project and YMYL recommendations in `trust_advisories`. Existing findings, counts and pass criteria retain their established contract.
 
 | Command | What to supply | What it checks |
 | --- | --- | --- |
@@ -88,6 +96,7 @@ Version 1.0.0 provides 36 CLI commands. Run `geo-seo --help` for the complete li
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
+| `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
 | `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |
 | `snippet-telemetry` | Optional `--out` JavaScript file | Generates a consent-aware landing page helper |
@@ -106,7 +115,7 @@ Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-se
 
 For online checks, replace synthetic URLs with public sources you have reviewed. Omit `--offline-dir` to fetch registry entries. Local fixtures use the ID plus `.html`, `.pdf` or `.zip`. Keep online and offline ledgers separate (`--ledger`).
 
-## Optional checks in 1.0.0
+## Optional checks in 1.1.0
 
 - Give `lint` a repeatable `--sitemap-url` for each known page URL. For an offline audit, supply `--url`, `--html-file` and optionally `--robots-file`. Membership checks ignore trailing path slashes and preserve queries. Malformed entries produce warnings on the first page. Valid entries still apply.
 - In `link-graph`, use strings or objects such as `{"href":"/guide","text":"Setup guide"}` in `links` or `outbound_links`. A page can supply `canonical`, `noindex`, `noindex_meta` or `noindex_header`. The last three are booleans. Inspect `findings` for `duplicate_anchor_different_targets` and `internal_link_to_noindex`. Anchor comparisons ignore case, repeated whitespace and common navigation labels.

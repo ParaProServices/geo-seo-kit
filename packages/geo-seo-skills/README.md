@@ -4,12 +4,13 @@ Review how answer engines and generative search systems read, describe and cite 
 
 | Skill | What it returns |
 | --- | --- |
-| [Audit suite](skills/aeo-audit-suite/SKILL.md) | Five ordered checks, release holds and a P0–P2 fix ledger |
+| [Audit suite](skills/aeo-audit-suite/SKILL.md) | Six ordered checks, release holds and a P0–P2 fix ledger |
 | [Extractability](skills/aeo-extractability-audit/SKILL.md) | Server-rendered answers, localized `language_pair` parity, structured data and crawler policy |
 | [Claim consistency](skills/aeo-claim-consistency/SKILL.md) | A fact matrix across pages, machine-readable files and directories |
 | [LLM accuracy](skills/aeo-llm-hallucination-audit/SKILL.md) | A replayable scorecard with claim-level citation review |
 | [Source freshness](skills/aeo-source-freshness-watch/SKILL.md) | A primary-source evidence ledger and coordinated update plan |
 | [Citation outreach](skills/aeo-citation-outreach-ops/SKILL.md) | Unsent editorial drafts and weekly Share-of-Voice by engine |
+| [Web credibility and trust](skills/aeo-web-credibility-trust/SKILL.md) | Contact proof, citations, policies, disclosures and accessibility |
 
 ## Install in one command
 
@@ -24,29 +25,29 @@ Use Python 3.9+ (replace `python` with `python3` on macOS/Linux if needed). From
 | Antigravity | `python install.py antigravity /path/to/your/project` | `.agents/skills/` |
 | Kimi Code | `python install.py kimi /path/to/your/project` | `.kimi-code/skills/` |
 
-Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans as a compatibility directory). The [installer](install.py) checks the shipped files first, refuses directories that do not look like a project root unless `--force` is passed, accepts identical files, and stops before overwriting differing local edits unless `--upgrade` is passed (which writes a `SKILL.md.bak` backup first). Keep all six sibling folders together so the suite can follow its links.
+Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans as a compatibility directory). The [installer](install.py) checks the shipped files first, refuses directories that do not look like a project root unless `--force` is passed, accepts identical files, and stops before overwriting differing local edits unless `--upgrade` is passed (which writes a `SKILL.md.bak` backup first). Keep all seven sibling folders together so the suite can follow its links.
 
-**Manual install fallback (no Python required):** copy all six folders under `skills/` directly into `<project>/<Project directory>/` from the table above.
+**Manual install fallback (no Python required):** copy all seven folders under `skills/` directly into `<project>/<Project directory>/` from the table above.
 
-**Verify loading:** open a fresh session in your project and list skills (for example, check that `aeo-audit-suite`, `aeo-extractability-audit`, `aeo-claim-consistency`, `aeo-llm-hallucination-audit`, `aeo-source-freshness-watch` and `aeo-citation-outreach-ops` appear in the client's skill list or slash-command menu).
+**Verify loading:** open a fresh session in your project and list skills (for example, check that `aeo-audit-suite`, `aeo-extractability-audit`, `aeo-claim-consistency`, `aeo-llm-hallucination-audit`, `aeo-source-freshness-watch`, `aeo-citation-outreach-ops` and `aeo-web-credibility-trust` appear in the client's skill list or slash-command menu).
 
 ## Install the companions
 
-The skills install independently of the companion tools and target the local 1.0.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
+The skills install independently of the companion tools and target the local 1.1.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==1.0.0`)
-pip install geo-seo-kit==1.0.0
+# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==1.1.0`)
+pip install geo-seo-kit==1.1.0
 geo-seo --version
-# Expected: geo-seo 1.0.0
+# Expected: geo-seo 1.1.0
 
 # MCP companion (optional, Python 3.11+; PyPI distribution `geo-seo-kit-mcp`, installs `geo-seo-mcp`)
-pip install geo-seo-kit-mcp==1.0.0
+pip install geo-seo-kit-mcp==1.1.0
 ```
 
 ### Register `geo-seo-mcp` per client
 
-Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 29 `aeo_*` tools:
+Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 30 `aeo_*` tools:
 
 | Client | Config file | Snippet |
 | --- | --- | --- |
@@ -84,7 +85,7 @@ python -B validate_skills.py
 python -B -m unittest discover -s . -v
 ```
 
-The four GEO commands look for an optional, read-only Brand Context Hub at `.geo-seo/context.json`. Keep only public brand names, aliases, domains and locale there. Never include credentials. The offline routing cases in [plugin_eval.json](fixtures/plugin_eval.json) check unique phrases against the installed descriptions of all 11 skills and four commands. They exercise deterministic prompt routing without calling a model.
+The four GEO commands look for an optional, read-only Brand Context Hub at `.geo-seo/context.json`. Keep only public brand names, aliases, domains and locale there. Never include credentials. The offline routing cases in [plugin_eval.json](fixtures/plugin_eval.json) check unique phrases against the installed descriptions of all 12 skills and four commands. They exercise deterministic prompt routing without calling a model.
 
 The [validator](validate_skills.py) accepts a narrow YAML profile with a plain lowercase `name` and one double-quoted `description` line, in that order, without escapes. Keep the nine section headings in the supplied order and use relative inline Markdown links to shipped files. The validator checks exact path case, simple heading fragments, suite order, expected tool references, `LIVE:` warnings on live freshness commands and required safeguards.
 

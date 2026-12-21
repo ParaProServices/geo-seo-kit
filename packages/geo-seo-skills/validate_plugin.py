@@ -4,13 +4,13 @@
 Validates:
 1. NO repo-root `.mcp.json` (prevents contributor trust prompts and setup doctor conflicts).
 2. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`:
-   - Exact version `"1.0.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
-   - Accurate v1.0.0 descriptions: `"29-tool read-only stdio MCP server (27 offline + 2 opt-in network)"`
+   - Exact version `"1.1.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
+   - Accurate v1.1.0 descriptions: `"30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"`
      and `"Zero third-party runtime dependencies (Python stdlib)"`; REJECTS stale `"26-tool"`,
      `"24-tool"`, or `"Zero-runtime-dependency"`.
    - Two-root `skills`, inline `mcpServers.geo_seo` (Claude), `.codex-plugin/mcp.json` (Codex).
    - Strict `mcpServers.geo_seo` command, args & env contract:
-     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.0.0"]` OR direct
+     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.1.0"]` OR direct
        `geo-seo-kit-mcp` with `args: []` -> REJECTS `"geo-seo-mcp"` (404 typosquattable name on PyPI)
        and tampered commands like `bash -c ...` or `evil-mcp`!
      - REJECTS any non-empty `env` dict (`UV_INDEX_URL`, `PIP_INDEX_URL`, `PYTHONPATH`, `LD_PRELOAD`, etc.):
@@ -18,15 +18,15 @@ Validates:
 3. Exact 4 commands (`geo-audit.md`, `geo-plan.md`, `geo-ship.md`, `geo-compound.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any extra or nested `commands/<subdir>/*.md` files.
    - Read-only commands (`geo-audit`, `geo-plan`, `geo-compound`) MUST ONLY declare approved
-     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 29-tool
+     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 30-tool
      `mcp__geo_seo__aeo_*` catalog -> REJECTS `Write`, `Edit`, `Bash`, or unapproved MCP tools!
    - `geo-ship.md` must be consumer-portable (no repo-relative `scripts/pre-commit-geo-seo.py`)
-     and all MCP tools must be in the approved 29-tool catalog.
+     and all MCP tools must be in the approved 30-tool catalog.
 4. Exact 4 read-only specialist agents (`technical-seo-auditor.md`, `semantic-fanout-analyst.md`,
    `citation-accuracy-verifier.md`, `ctr-cro-reviewer.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any nested `agents/<subdir>/*.md` (e.g. `agents/x/evil.md` with `tools: Bash, Write`).
    - `tools` (and `allowed-tools` if present) MUST ONLY contain approved read-only built-ins
-     (`Read`, `Grep`, `Glob`) and exact names from the approved 29-tool `mcp__geo_seo__aeo_*`
+     (`Read`, `Grep`, `Glob`) and exact names from the approved 30-tool `mcp__geo_seo__aeo_*`
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
@@ -49,9 +49,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_VERSION = "1.0.0"
+EXPECTED_VERSION = "1.1.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
-REQUIRED_TOOL_PHRASE = "29-tool read-only stdio MCP server (27 offline + 2 opt-in network)"
+REQUIRED_TOOL_PHRASE = "30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
 FORBIDDEN_STALE_PHRASES = ("26-tool", "24-tool", "Zero-runtime-dependency")
 
@@ -81,8 +81,8 @@ MCP_SERVER_KEY = "geo_seo"
 APPROVED_READONLY_BUILTINS = frozenset({"Read", "Grep", "Glob"})
 FORBIDDEN_MUTATING_BUILTINS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"})
 
-# Exact 29-tool catalog (26 existing v0.5.0 tools + 3 new v0.6.0 tools)
-APPROVED_MCP_TOOLS_29 = frozenset(
+# Read-only MCP tool catalog
+APPROVED_MCP_TOOLS = frozenset(
     {
         # 26 existing v0.5.0 tools (24 offline + 2 opt-in network: aeo_lint_url, aeo_audit_dead_cited_urls)
         "aeo_lint_html",
@@ -115,12 +115,14 @@ APPROVED_MCP_TOOLS_29 = frozenset(
         "aeo_audit_serp_ctr",
         "aeo_audit_conversion_readiness",
         "aeo_analyze_cohort_retention",
+        # Web credibility and trust audit (v1.1.0, offline)
+        "aeo_audit_web_credibility",
     }
 )
-assert len(APPROVED_MCP_TOOLS_29) == 29
+assert len(APPROVED_MCP_TOOLS) == 30
 
-APPROVED_QUALIFIED_MCP_TOOLS_29 = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS_29)
-APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS_29
+APPROVED_QUALIFIED_MCP_TOOLS = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS)
+APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS
 
 V060_NEW_QUALIFIED_TOOLS = frozenset(
     {
@@ -351,7 +353,7 @@ def _check_agents(root, errors, checks):
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
                             f"agents/{fname}: tool {t!r} in {field_name!r} is NOT in approved read-only "
-                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 29-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
+                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 30-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
                         )
             if fname == "ctr-cro-reviewer.md":
                 missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
@@ -384,7 +386,7 @@ def _check_commands(root, errors, checks):
                         errors.append(f"commands/{fname}: read-only command must NOT declare mutating/shell tool {t!r}")
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
-                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 29-tool MCP catalog"
+                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 30-tool MCP catalog"
                         )
                 if fname in READONLY_COMMANDS:
                     missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
@@ -392,7 +394,7 @@ def _check_commands(root, errors, checks):
                         errors.append(f"commands/{fname}: missing new v0.6.0 MCP tools: {missing_v060}")
             else:
                 for t in tool_list:
-                    if t.startswith("mcp__") and t not in APPROVED_QUALIFIED_MCP_TOOLS_29:
+                    if t.startswith("mcp__") and t not in APPROVED_QUALIFIED_MCP_TOOLS:
                         errors.append(f"commands/{fname}: unapproved MCP tool {t!r}")
                 body_text = cmd_path.read_text(encoding="utf-8")
                 if "scripts/pre-commit-geo-seo.py" in body_text or "geo-seo pre-commit --staged" not in body_text:
@@ -463,7 +465,7 @@ def _check_plugin_manifests(root, errors, checks):
         if codex_plugin.get("mcpServers") != "./.codex-plugin/mcp.json":
             errors.append(".codex-plugin/plugin.json mcpServers must be './.codex-plugin/mcp.json'")
         if "hooks" in codex_plugin:
-            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks in v1.0.0")
+            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks in v1.1.0")
         _check_manifest_copy(".codex-plugin/plugin.json description", str(codex_plugin.get("description", "")), errors)
         iface = codex_plugin.get("interface", {})
         if isinstance(iface, dict) and "longDescription" in iface:
@@ -608,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.0.0, 29-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.1.0, 30-tool allowlist, 4 commands, 4 read-only agents)")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")

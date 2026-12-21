@@ -152,6 +152,9 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
                 },
             ]
         },
+        "aeo_audit_web_credibility": {
+            "pages": [{"url": "https://example.com/guide", "html": SAMPLE_HTML}],
+        },
         "aeo_audit_conversion_readiness": {
             "pages": [
                 {"url": "https://example.com/guide", "html": SAMPLE_HTML, "page_type": "landing"},

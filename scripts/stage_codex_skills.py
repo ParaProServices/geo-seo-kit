@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and CI-verify all 11 geo-seo-kit Agent Skills in `./skills/` for Codex CLI.
+"""Stage and CI-verify all 12 geo-seo-kit Agent Skills in `./skills/` for Codex CLI.
 
 Codex CLI 0.177.4 `.codex-plugin/plugin.json` uses a single relative directory
 string (`"skills": "./skills/"`) rather than Claude Code's multi-root array

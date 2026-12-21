@@ -20,7 +20,7 @@ To install the console command in your environment, choose one package variant.
 
 | Variant | Install command | Execution |
 | --- | --- | --- |
-| Base | `python -m pip install .` | No required runtime packages. Uses the sequential runner when LangGraph is absent. |
+| Base | `python -m pip install .` | Installs the matching geo-seo-kit release. Uses the sequential runner when LangGraph is absent. |
 | Optional graph | `python -m pip install ".[langgraph]"` | Uses a compiled LangGraph state graph with checkpointed interrupts. |
 
 ```text

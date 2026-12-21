@@ -490,7 +490,7 @@ def build_landing_telemetry_js(
     allowed_ai_json = json.dumps(list(ALLOWED_AI_ENGINES))
     nd_zeros_json = json.dumps(_decimal_zeroes())
 
-    return f"""/* geo-seo-kit Landing & Passage Telemetry Helper (v1.0.0)
+    return f"""/* geo-seo-kit Landing & Passage Telemetry Helper (v1.1.0)
  * PRIVACY, TRANSPORT & COMPATIBILITY NOTICE (WICG scroll-to-text-fragment #223):
  * 1. Text fragments (`#:~:text=`) reflect the exact passage clicked in a search/AI UI.
  *    Per W3C/WICG spec, browsers strip `:~:text=` from location.href/location.hash for privacy.

@@ -1,7 +1,7 @@
 {
   "name": "geo-seo-kit",
-  "version": "1.0.0",
-  "description": "Zero third-party runtime dependencies (Python stdlib) SEO, AEO, GEO & LLM visibility toolkit: geo-seo-kit CLI, 29-tool read-only stdio MCP server (27 offline + 2 opt-in network) (io.github.ParaProServices/geo-seo-mcp via uvx geo-seo-kit-mcp), and 11 portable Agent Skills mirrored in committed CI-checked ./skills/.",
+  "version": "1.1.0",
+  "description": "Zero third-party runtime dependencies (Python stdlib) SEO, AEO, GEO & LLM visibility toolkit: geo-seo-kit CLI, 30-tool read-only stdio MCP server (28 offline + 2 opt-in network) (io.github.ParaProServices/geo-seo-mcp via uvx geo-seo-kit-mcp), and 12 portable Agent Skills mirrored in committed CI-checked ./skills/.",
   "author": {
     "name": "ParaProServices, LLC",
     "url": "https://github.com/ParaProServices"
@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "ParaProServices GEO/SEO/AEO Kit",
     "shortDescription": "Offline-first SEO, AEO, GEO & Schema.org audit toolkit.",
-    "longDescription": "Zero third-party runtime dependencies (Python stdlib) SEO/AEO/GEO CLI, 29-tool read-only stdio MCP server (27 offline + 2 opt-in network) (via .codex-plugin/mcp.json, zero conflict with repo-root .mcp.json), and 11 committed CI-checked Agent Skills in ./skills/ for technical SEO, Schema.org JSON-LD graphs, AI bot logs, and semantic audits. Lifecycle PostToolUse hooks are Claude Code-only in v1.0.0; host-agnostic commit checks use geo-seo-pre-commit / scripts/pre-commit-geo-seo.py.",
+    "longDescription": "Zero third-party runtime dependencies (Python stdlib) SEO/AEO/GEO CLI, 30-tool read-only stdio MCP server (28 offline + 2 opt-in network) (via .codex-plugin/mcp.json, zero conflict with repo-root .mcp.json), and 12 committed CI-checked Agent Skills in ./skills/ for technical SEO, Schema.org JSON-LD graphs, AI bot logs, and semantic audits. Lifecycle PostToolUse hooks are Claude Code-only in v1.1.0; host-agnostic commit checks use geo-seo-pre-commit / scripts/pre-commit-geo-seo.py.",
     "developerName": "ParaProServices, LLC",
     "category": "Developer Tools",
     "capabilities": [

@@ -13,16 +13,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests/golden"
 RELEASE_SHA = "7a45d4091b1713272ab200bb1d2f7addc54c252747611c251528d12991c72a89"
-V110_SHA = "f4b83ff278ce94021ebed88ad697a99ed9c5aedbb985447a7fa307cd99c83f9d"
+V110_SHA = "3c392203bb2265bd996c3f788241107360e7cf1493023ec85101ae23037b057a"
 SITE = ROOT / "packages/geo-seo-site-verify"
 
 
 def _load_frozen(manifest_name: str, sha_name: str, expected_sha: str):
     manifest = GOLDEN / manifest_name
-    raw = manifest.read_bytes()
+    raw = manifest.read_bytes().replace(b"\r\n", b"\n")
     digest = hashlib.sha256(raw).hexdigest()
     assert digest == expected_sha
-    assert (GOLDEN / sha_name).read_bytes() == f"{digest}  {manifest.name}\n".encode()
+    assert (
+        GOLDEN / sha_name
+    ).read_text(encoding="utf-8") == f"{digest}  {manifest.name}\n"
     return json.loads(raw)
 
 
@@ -105,10 +107,23 @@ def test_release_replay(fixtures):
     live_kit = fixtures._capture_kit_goldens()
     live_mcp = fixtures._capture_mcp_goldens()
     live_site = fixtures._capture_site_verify_goldens()
-    assert_same(BASE["kit"], live_kit)
     assert_same(V110["kit"], live_kit)
+    kit_v070 = {
+        **live_kit,
+        "subcommands": [s for s in live_kit["subcommands"] if s != "credibility"],
+        "subcommand_count": live_kit["subcommand_count"] - 1,
+    }
+    assert_same(BASE["kit"], kit_v070)
     assert_same(V110["mcp"], live_mcp)
-    assert_v070_additive_compat(BASE["mcp"], live_mcp)
+    added = "aeo_audit_web_credibility"
+    assert live_mcp["tools"][added]["success"]["raised"] is None
+    mcp_v070 = {
+        **live_mcp,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k != added},
+        "tool_names": [n for n in live_mcp["tool_names"] if n != added],
+        "tool_count": live_mcp["tool_count"] - 1,
+    }
+    assert_v070_additive_compat(BASE["mcp"], mcp_v070)
     assert_same(BASE["site_verify"], live_site)
     assert_same(V110["site_verify"], live_site)
 
@@ -185,6 +200,7 @@ MCP = {
     "analyze_cohort_retention": KIT["cohort_retention"],
     "audit_serp_ctr": KIT["ctr_audit"],
     "audit_conversion_readiness": KIT["cro_audit"],
+    "audit_web_credibility": "credibility_audit.audit_web_credibility_mcp",
     "audit_entity_profiles": KIT["profiles_audit"],
     "audit_freshness_integrity": KIT["freshness_integrity"],
     "analyze_fanout": KIT["fanout"],

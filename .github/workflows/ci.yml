@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        python: ["~3.11.14", "~3.12.12"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,11 +50,11 @@ jobs:
         working-directory: packages/geo-seo-skills
         run: python -B -m unittest discover -s . -v
       - name: Run geo-seo-setup tests
-        if: matrix.python == '3.12'
+        if: matrix.python == '~3.12.12'
         working-directory: packages/geo-seo-setup
         run: python -B -m unittest discover -s . -v
       - name: Run geo-seo-site-verify tests
-        if: matrix.python == '3.12'
+        if: matrix.python == '~3.12.12'
         working-directory: packages/geo-seo-site-verify
         run: python -B -m unittest discover -s . -v
       - name: Run geo-seo-cron tests
@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        python: ["~3.11.14", "~3.12.12"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,7 +93,7 @@ jobs:
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-cron
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-studio
       - name: Build Python 3.12 distributions
-        if: matrix.python == '3.12'
+        if: matrix.python == '~3.12.12'
         run: |
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-setup
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-site-verify
@@ -101,8 +101,8 @@ jobs:
         env:
           UV_OFFLINE: "1"
           UV_NO_CACHE: "1"
-          UV_PYTHON: ${{ matrix.python }}
+          UV_PYTHON: ${{ matrix.python == '~3.12.12' && '3.12' || '3.11' }}
         run: |
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==1.0.0 geo-seo-mcp --self-test | grep -Fx "OK 29 tools"
-          uvx --no-index --find-links wheelhouse --from geo-seo-kit==1.0.0 geo-seo --version | grep -Fx "geo-seo 1.0.0"
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit-mcp==1.1.0 geo-seo-mcp --self-test | grep -Fx "OK 30 tools"
+          uvx --no-index --find-links wheelhouse --from geo-seo-kit==1.1.0 geo-seo --version | grep -Fx "geo-seo 1.1.0"
           python scripts/smoke_wheels.py --wheelhouse wheelhouse

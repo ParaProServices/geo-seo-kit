@@ -1,4 +1,4 @@
-"""Comprehensive tests for geo-seo-mcp v0.6.0 upgrades (29-tool parity + adversarial regressions)."""
+"""Comprehensive tests for geo-seo-mcp v0.6.0 upgrades (30-tool parity + adversarial regressions)."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _ready_session() -> Session:
 
 class SemanticAuditMcpTests(unittest.TestCase):
     def test_29_tools_catalogue_annotations_and_self_test(self) -> None:
-        self.assertEqual(len(TOOLS), 29)
+        self.assertEqual(len(TOOLS), 30)
         cat = {t["name"]: t for t in catalogue()}
         for tool_name in ("aeo_audit_semantic_clusters", "aeo_summarize_visibility_history"):
             self.assertIn(tool_name, cat)
@@ -46,7 +46,7 @@ class SemanticAuditMcpTests(unittest.TestCase):
 
         ok, msg = self_test()
         self.assertTrue(ok, msg)
-        self.assertEqual(msg, "OK 29 tools")
+        self.assertEqual(msg, "OK 30 tools")
 
     def test_tfidf_bm25_cannibalization_link_gaps_outliers_and_pca(self) -> None:
         pages = [

@@ -198,8 +198,8 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
         self.assertTrue(PLAYBOOKS_DIR.is_dir(), f"Missing {PLAYBOOKS_DIR}")
         self.assertGreaterEqual(len(self.playbook_files), 5)
         readme = (PLAYBOOKS_DIR / "README.md").read_text(encoding="utf-8")
-        self.assertIn("OK 29 tools", readme)
-        self.assertIn("29-tool read-only MCP server", readme)
+        self.assertIn("OK 30 tools", readme)
+        self.assertIn("30-tool read-only MCP server", readme)
 
     def test_all_geo_seo_playbook_commands_parse_cleanly(self) -> None:
         parsed_count = 0
@@ -236,6 +236,20 @@ class PlaybooksCliSyntaxTests(unittest.TestCase):
             15,
             f"Expected at least 15 geo-seo playbook commands, found {parsed_count}",
         )
+
+    def test_web_credibility_skill_commands_parse_cleanly(self) -> None:
+        skill = (
+            REPO_ROOT / "packages" / "geo-seo-skills" / "skills"
+            / "aeo-web-credibility-trust" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        commands = _extract_shell_commands(skill)
+        self.assertEqual(len(commands), 7)
+        self.assertNotIn("brand_audit.py", skill)
+        for _, command, tokens in commands:
+            with self.subTest(command=command):
+                self.assertEqual(tokens[0], "geo-seo")
+                args = self.geo_seo_parser.parse_args(tokens[1:])
+                self.assertTrue(callable(args.handler))
 
     def test_all_site_verify_playbook_commands_parse_cleanly(self) -> None:
         parsed_count = 0

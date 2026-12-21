@@ -2185,7 +2185,7 @@
         }
       }
     },
-    "subcommand_count": 36,
+    "subcommand_count": 37,
     "subcommands": [
       "accuracy",
       "attribution",
@@ -2195,6 +2195,7 @@
       "claim-trace",
       "claims",
       "cohort",
+      "credibility",
       "cro-audit",
       "ctr-audit",
       "cwv",
@@ -2248,7 +2249,7 @@
         "tool": "aeo_lint_html"
       }
     },
-    "tool_count": 29,
+    "tool_count": 30,
     "tool_names": [
       "aeo_analyze_bot_logs",
       "aeo_analyze_cohort_retention",
@@ -2263,6 +2264,7 @@
       "aeo_audit_schema",
       "aeo_audit_semantic_clusters",
       "aeo_audit_serp_ctr",
+      "aeo_audit_web_credibility",
       "aeo_check_brand_claims",
       "aeo_check_md_parity",
       "aeo_check_source_freshness",
@@ -5453,6 +5455,227 @@
               "position": 1.1,
               "query": "acme pricing",
               "url": "https://example.com/pricing"
+            }
+          ]
+        }
+      },
+      "aeo_audit_web_credibility": {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description_sha256": "24f83820a47a62bde6c30047f2dcb7c6cf81b3dc4be307fa1ce8b32ee0bad6e9",
+        "error": {
+          "raised": "ValueError: Missing arguments.pages",
+          "result": null
+        },
+        "error_args": {
+          "__unexpected_invalid_key__": 123
+        },
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "crawl_status": {
+              "additionalProperties": false,
+              "properties": {
+                "schema": {
+                  "enum": [
+                    "geo-seo-kit.crawl-status.v1"
+                  ],
+                  "type": "string"
+                },
+                "urls": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "final_url": {
+                        "maxLength": 2048,
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "status_code": {
+                        "maximum": 599,
+                        "minimum": 100,
+                        "type": "integer"
+                      },
+                      "url": {
+                        "maxLength": 2048,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "status_code"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 10000,
+                  "minItems": 0,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "schema",
+                "urls"
+              ],
+              "type": "object"
+            },
+            "default_page_type": {
+              "enum": [
+                "landing",
+                "pricing",
+                "research",
+                "article",
+                "legal",
+                "methodology",
+                "docs",
+                "about",
+                "contact",
+                "coming-soon"
+              ],
+              "type": "string"
+            },
+            "pages": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "html": {
+                    "maxLength": 512000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "page_type": {
+                    "enum": [
+                      "landing",
+                      "pricing",
+                      "research",
+                      "article",
+                      "legal",
+                      "methodology",
+                      "docs",
+                      "about",
+                      "contact",
+                      "coming-soon"
+                    ],
+                    "type": "string"
+                  },
+                  "url": {
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "url",
+                  "html"
+                ],
+                "type": "object"
+              },
+              "maxItems": 200,
+              "minItems": 1,
+              "type": "array"
+            },
+            "timeout_seconds": {
+              "maximum": 30.0,
+              "minimum": 0.05,
+              "type": "number"
+            }
+          },
+          "required": [
+            "pages"
+          ],
+          "type": "object"
+        },
+        "success": {
+          "raised": null,
+          "result": {
+            "crawl_status_applied": false,
+            "ok": true,
+            "pages": [
+              {
+                "findings": [
+                  {
+                    "framework_ref": "Stanford #2 and #4",
+                    "id": "missing_about",
+                    "message": "No visible About link or section was detected.",
+                    "pillar": "organization_contact",
+                    "remediation": "Identify the publisher and relevant expertise on an About page or section.",
+                    "severity": "medium"
+                  },
+                  {
+                    "framework_ref": "Trust Project #1 and #8, Google YMYL",
+                    "id": "missing_policy_links",
+                    "message": "Policy links were absent for privacy, terms.",
+                    "pillar": "editorial_policy",
+                    "remediation": "Link applicable policies visibly using descriptive labels.",
+                    "severity": "medium"
+                  },
+                  {
+                    "framework_ref": "WCAG 2.2 SC 1.3.1 and 2.4.1",
+                    "id": "missing_landmarks",
+                    "message": "Missing landmarks for nav, footer.",
+                    "pillar": "error_accessibility",
+                    "remediation": "Use semantic main, nav and page footer landmarks or their equivalent roles.",
+                    "severity": "medium"
+                  }
+                ],
+                "page_type": "landing",
+                "passed": false,
+                "pillar_scores": {
+                  "disclosure": 100,
+                  "editorial_policy": 85,
+                  "error_accessibility": 85,
+                  "organization_contact": 85,
+                  "verification_citations": 100
+                },
+                "score": 91,
+                "signals": {
+                  "about_present": false,
+                  "base_url_resolved": true,
+                  "broken_link_count": 0,
+                  "contact_pathways": [
+                    "webform"
+                  ],
+                  "contact_section_present": false,
+                  "crawl_matched_count": 0,
+                  "editorial_fields": [],
+                  "identity_fields": [],
+                  "jsonld_primary_citation_count": 0,
+                  "overlay_count": 0,
+                  "policy_links": [],
+                  "primary_citation_count": 0,
+                  "review_fields": [
+                    "dateModified"
+                  ],
+                  "visible_review_date": false
+                },
+                "url": "https://example.com/guide"
+              }
+            ],
+            "schema": "geo-seo-kit.credibility-audit.v1",
+            "summary": {
+              "average_score": 91.0,
+              "failed_pages": 1,
+              "findings_by_severity": {
+                "high": 0,
+                "low": 0,
+                "medium": 3
+              },
+              "passed_pages": 0,
+              "total_pages": 1
+            }
+          }
+        },
+        "success_args": {
+          "pages": [
+            {
+              "html": "<!doctype html><html lang=\"en\"><head><title>Acme Legal Guide — How It Works</title><meta name=\"description\" content=\"Complete step-by-step guide to filing an appeal cleanly.\"><link rel=\"canonical\" href=\"https://example.com/guide\"><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Article\",\"@id\":\"https://example.com/guide#article\",\"headline\":\"Acme Legal Guide\",\"datePublished\":\"2026-01-15\",\"dateModified\":\"2026-06-01\",\"author\":{\"@id\":\"https://example.com/#org\"},\"publisher\":{\"@id\":\"#missing\"}}</script></head><body><main><h1>How Does the Acme Appeal Guide Work?</h1><p>The Acme Appeal Guide walks practitioners through every statutory deadline in 45 days. Each step cites primary authority, fee waivers, and record certification requirements.</p><h2>What Deadlines Apply?</h2><p>Notice of intent is due within 10 days and the petition in error within 90 days.</p><a href=\"/pricing\">View pricing</a><form><label for=\"email\">Email</label><input id=\"email\" name=\"email\" type=\"email\"><button>Start</button></form></main></body></html>",
+              "url": "https://example.com/guide"
             }
           ]
         }

@@ -35,7 +35,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 29)
+        self.assertEqual(len(tools), 30)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -46,11 +46,12 @@ class Offline(unittest.TestCase):
                     call(tool["name"], args)
 
     def test_thin_adapters(self):
-        from parapro_aeo import cohort_retention, cro_audit, ctr_audit
+        from parapro_aeo import cohort_retention, credibility_audit, cro_audit, ctr_audit
 
-        self.assertEqual(27, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
+        self.assertEqual(28, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
         for module, name in ((ctr_audit, "audit_serp_ctr"),
                              (cro_audit, "audit_conversion_readiness"),
+                             (credibility_audit, "audit_web_credibility"),
                              (cohort_retention, "analyze_cohort_retention")):
             with self.subTest(name=name):
                 _, schema, handler = tools.TOOLS["aeo_" + name]

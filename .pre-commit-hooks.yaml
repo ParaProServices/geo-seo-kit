@@ -1,7 +1,7 @@
-# Standard consumer pre-commit hook catalog for geo-seo-kit (v1.0.0)
+# Standard consumer pre-commit hook catalog for geo-seo-kit (v1.1.0)
 # Consumers add to their own `.pre-commit-config.yaml`:
 #   - repo: https://github.com/ParaProServices/geo-seo-kit
-#     rev: v1.0.0
+#     rev: v1.1.0
 #     hooks:
 #       - id: geo-seo-pre-commit
 - id: geo-seo-pre-commit

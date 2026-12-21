@@ -444,7 +444,7 @@ class SeoScoreboardMcpTests(unittest.TestCase):
         self.assertEqual(res_leak["tracks_ai"]["error_code"], "position_leak")
 
     def test_jsonrpc_session_roundtrip_and_annotations(self):
-        self.assertEqual(len(TOOLS), 29)
+        self.assertEqual(len(TOOLS), 30)
         cat = {t["name"]: t for t in catalogue()}
         for name in ("aeo_evaluate_publish_watch", "aeo_compute_seo_scoreboard"):
             self.assertIn(name, cat)

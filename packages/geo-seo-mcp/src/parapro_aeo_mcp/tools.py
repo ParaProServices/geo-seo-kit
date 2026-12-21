@@ -6,6 +6,7 @@ from typing import Any
 
 from parapro_aeo import (
     cohort_retention,
+    credibility_audit,
     cro_audit,
     ctr_audit,
     fanout,
@@ -316,7 +317,27 @@ def handle_analyze_cohort_retention(
     )
 
 
+def handle_audit_web_credibility(
+    *,
+    pages: list[dict[str, Any]],
+    default_page_type: str | None = None,
+    crawl_status: dict[str, Any] | None = None,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return credibility_audit.audit_web_credibility_mcp(
+        pages=pages,
+        default_page_type=default_page_type,
+        crawl_status=crawl_status,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 TOOLS = {
+    credibility_audit.MCP_CREDIBILITY_AUDIT_TOOL_NAME: (
+        "Score supplied static HTML for contact proof, citations, editorial policies, disclosures and accessibility.",
+        schemas.MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA,
+        handle_audit_web_credibility,
+    ),
     "aeo_audit_serp_ctr": (
         "Estimate missed clicks and check snippet widths from supplied GSC rows and optional pages.",
         schemas.MCP_AUDIT_SERP_CTR_INPUT_SCHEMA,
@@ -1347,18 +1368,22 @@ def validate(value, schema, path="arguments"):
         _validate_number(value, schema, names, path)
     elif isinstance(value, (dict, list)):
         _validate_container(value, schema, path)
-    if isinstance(value, str):
-        pattern = schema.get("pattern")
-        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
+    elif isinstance(value, str):
+        _validate_string(value, schema, path)
+
+
+def _validate_string(value, schema, path):
+    if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
+        raise ValueError(f"Invalid string for {path}")
+    pattern = schema.get("pattern")
+    if pattern is not None:
+        matched = (
+            re.fullmatch(pattern[1:-1], value)
+            if pattern.startswith("^") and pattern.endswith("$")
+            else re.search(pattern, value)
+        )
+        if not matched:
             raise ValueError(f"Invalid string for {path}")
-        if pattern is not None:
-            matched = (
-                re.fullmatch(pattern[1:-1], value)
-                if pattern.startswith("^") and pattern.endswith("$")
-                else re.search(pattern, value)
-            )
-            if not matched:
-                raise ValueError(f"Invalid string for {path}")
 
 
 def _validate_number(value, schema, names, path):

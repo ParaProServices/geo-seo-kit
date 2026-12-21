@@ -6,4 +6,5 @@ from parapro_aeo.bounded.logs import _resolve_bot_targets as _resolve_bot_target
 from parapro_aeo.bounded.logs import analyze_bot_logs as analyze_bot_logs
 from parapro_aeo.bounded.priorities import prioritize_findings as prioritize_findings
 from parapro_aeo.bounded.traffic import _norm_engine as _norm_engine
+from parapro_aeo.credibility_audit import audit_web_credibility_mcp as audit_web_credibility_mcp
 from parapro_aeo.gsc import _compile_safe_custom_regex as _compile_safe_custom_regex
