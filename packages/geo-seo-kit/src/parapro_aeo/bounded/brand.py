@@ -349,7 +349,7 @@ def score_brand_audit(
         fp_hits = sum(r["first_pick"] for r in items)
         l_hits = sum(r["linked"] for r in items)
         positions = [r["position"] for r in items if r["position"] is not None]
-        prompt_cited_urls = sorted({u for r in items for u in r["cited_urls"]})
+        prompt_cited_urls = sorted({u for r in items for u in r["cited_urls"]})[:500]
         prompt_consensus.append(
             {
                 "engine": engine,

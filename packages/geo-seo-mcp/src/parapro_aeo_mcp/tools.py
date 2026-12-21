@@ -538,7 +538,7 @@ TOOLS = {
                         },
                         "engine",
                     ),
-                    max_items=50,
+                    max_items=250,
                 ),
                 "self_reported": array(
                     {

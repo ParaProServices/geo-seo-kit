@@ -15,7 +15,9 @@ class CrawlerSpec:
     robots_tokens: tuple[str, ...] = ()
     discovery_critical: bool = False
     live_fetcher: bool = False
+    training_crawler: bool = False
     robots_applicable: bool = False
+    log_track: bool = True
 
 
 # Order matters for regex matching: more specific tokens precede generic ones.
@@ -45,6 +47,7 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="GPTBot",
         role="openai_training",
         pattern=re.compile(r"GPTBot", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -131,6 +134,7 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="Google-Extended",
         role="google_ai",
         pattern=re.compile(r"Google-Extended", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -161,6 +165,7 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="Applebot-Extended",
         role="apple_ai",
         pattern=re.compile(r"Applebot-Extended", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -199,6 +204,7 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="Meta-ExternalAgent",
         role="meta_ai",
         pattern=re.compile(r"Meta-ExternalAgent", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -235,6 +241,7 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="Amazonbot",
         role="amazon_ai",
         pattern=re.compile(r"Amazonbot", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -258,11 +265,13 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         name="Bytespider",
         role="bytedance",
         pattern=re.compile(r"Bytespider", re.I),
+        training_crawler=True,
     ),
     CrawlerSpec(
         name="CCBot",
         role="common_crawl",
         pattern=re.compile(r"CCBot", re.I),
+        training_crawler=True,
         robots_applicable=True,
     ),
     CrawlerSpec(
@@ -270,11 +279,12 @@ CRAWLER_REGISTRY: tuple[CrawlerSpec, ...] = (
         role="social_search",
         pattern=re.compile(r"Twitterbot", re.I),
         robots_applicable=True,
+        log_track=False,
     ),
 )
 
 BOT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
-    (spec.name, spec.role, spec.pattern) for spec in CRAWLER_REGISTRY
+    (spec.name, spec.role, spec.pattern) for spec in CRAWLER_REGISTRY if spec.log_track
 )
 
 DISCOVERY_CRITICAL_BOTS: set[str] = {
@@ -283,6 +293,10 @@ DISCOVERY_CRITICAL_BOTS: set[str] = {
 
 LIVE_FETCHER_BOTS: set[str] = {
     spec.name for spec in CRAWLER_REGISTRY if spec.live_fetcher
+}
+
+TRAINING_BOTS: set[str] = {
+    spec.name for spec in CRAWLER_REGISTRY if spec.training_crawler
 }
 
 ROBOTS_AI_CRAWLERS: tuple[str, ...] = tuple(

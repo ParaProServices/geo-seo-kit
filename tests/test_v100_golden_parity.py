@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests/golden"
 RELEASE_SHA = "7a45d4091b1713272ab200bb1d2f7addc54c252747611c251528d12991c72a89"
-V110_SHA = "dac323bef42065bb59d27a021a34fec2d3f5680101decd9fd0c537578842b2e0"
+V110_SHA = "f4b83ff278ce94021ebed88ad697a99ed9c5aedbb985447a7fa307cd99c83f9d"
 SITE = ROOT / "packages/geo-seo-site-verify"
 
 
@@ -88,6 +88,8 @@ def assert_v070_additive_compat(baseline, current, path="mcp"):
         for idx, (old_item, new_item) in enumerate(zip(baseline, current)):
             assert_v070_additive_compat(old_item, new_item, f"{path}[{idx}]")
     else:
+        if path.endswith(".maxItems") and ".inputSchema." in path and isinstance(baseline, int) and current >= baseline:
+            return
         assert baseline == current, f"v0.7.0 value changed at {path}: {baseline!r} -> {current!r}"
 
 

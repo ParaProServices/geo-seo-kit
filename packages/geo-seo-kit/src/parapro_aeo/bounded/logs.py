@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
+from parapro_aeo.crawlers import TRAINING_BOTS
 from parapro_aeo.bot_logs import (
     _BOT_NAME_BY_KEY,
     _CONTROL_CHAR_RE,
@@ -600,7 +601,7 @@ def _parse_log_record(s, sig_agent_key_truncated):
 
 
 def _summarize_bot_stats(stats):
-    bots_out, alerts, training_alerts = [], [], []
+    bots_out, alerts, training_alerts, other_alerts = [], [], [], []
     totals = {
         "explicit_md": 0,
         "wildcard_only": 0,
@@ -669,8 +670,13 @@ def _summarize_bot_stats(stats):
                 "blocked_rate_pct": bpct,
                 "severity": "error" if 4 * e["blocked"] >= hits else "warning",
             }
-            (alerts if is_discovery else training_alerts).append(block_alert)
-    return bots_out, alerts, training_alerts, totals
+            if is_discovery:
+                alerts.append(block_alert)
+            elif bot in TRAINING_BOTS:
+                training_alerts.append(block_alert)
+            else:
+                other_alerts.append(block_alert)
+    return bots_out, alerts, training_alerts, other_alerts, totals
 
 
 def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None, bundle_sessions_ms=500, *, max_lines=5_000):
@@ -852,7 +858,7 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         )
         _record_request_details(status, hallucinated_404s, path, e, asn, ip, accept_class)
 
-    bots_out, alerts, training_alerts, totals = _summarize_bot_stats(stats)
+    bots_out, alerts, training_alerts, other_alerts, totals = _summarize_bot_stats(stats)
     total_explicit_md = totals["explicit_md"]
     total_wildcard_only = totals["wildcard_only"]
     total_other_with_wildcard = totals["other_with_wildcard"]
@@ -939,9 +945,11 @@ def analyze_bot_logs(lines, sitemap_urls=None, sitemap_xml=None, ip_ranges=None,
         },
         "silent_block_alerts": alerts,
         "training_bot_block_alerts": training_alerts,
+        "other_bot_block_alerts": other_alerts,
         "heuristic_classifications": {
             "discovery_critical_alerts": alerts,
             "training_bot_block_alerts": training_alerts,
+            "other_bot_block_alerts": other_alerts,
             "disguised_browser_evidence": {
                 "detected": spoofed_hits > 0,
                 "total_hits": spoofed_hits,

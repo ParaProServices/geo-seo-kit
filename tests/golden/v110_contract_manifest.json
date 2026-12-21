@@ -2451,6 +2451,7 @@
                 "reasons": {},
                 "total_hits": 0
               },
+              "other_bot_block_alerts": [],
               "training_bot_block_alerts": []
             },
             "observed_status_counts": {
@@ -2462,6 +2463,7 @@
               "total_bot_hits": 2
             },
             "ok": false,
+            "other_bot_block_alerts": [],
             "parsed_lines": 2,
             "signature_agents": {},
             "signature_agents_truncated": false,
@@ -3365,7 +3367,7 @@
                 ],
                 "type": "object"
               },
-              "maxItems": 50,
+              "maxItems": 250,
               "type": "array"
             },
             "referrals": {

@@ -383,6 +383,100 @@ class Issue15Slice2Tests(unittest.TestCase):
         self.assertIn("header_mode", readme)
         self.assertIn("redirect_changed", readme)
 
+    def test_bugbot_edge_cases_crawlers_and_composition_caps(self):
+        from parapro_aeo import bot_logs
+        from parapro_aeo.bounded import https as bounded_https
+
+        # 1. Twitterbot is robots-only and must not be counted as an AI log bot.
+        self.assertIn("Twitterbot", bounded_https.AI_CRAWLERS)
+        self.assertNotIn("Twitterbot", {name for name, _, _ in bot_logs.BOT_PATTERNS})
+        # 2. Non-training, non-discovery bot (OAI-AdsBot) blocks stay out of training_bot_block_alerts.
+        logs_report = call(
+            "aeo_analyze_bot_logs",
+            {
+                "lines": [
+                    '192.0.2.1 - - [14/Dec/2026:10:00:00 +0000] "GET /guide HTTP/1.1" 200 1234 "-" "Twitterbot/1.0"',
+                    '192.0.2.2 - - [14/Dec/2026:10:00:05 +0000] "GET /guide HTTP/1.1" 403 100 "-" "OAI-AdsBot/1.0"',
+                    '192.0.2.3 - - [14/Dec/2026:10:00:06 +0000] "GET /guide HTTP/1.1" 403 100 "-" "GPTBot/1.0"',
+                ]
+            },
+        )
+        self.assertEqual(logs_report["ai_search_bot_hits"], 2)
+        self.assertEqual([a["bot"] for a in logs_report["training_bot_block_alerts"]], ["GPTBot"])
+        self.assertEqual([a["bot"] for a in logs_report["other_bot_block_alerts"]], ["OAI-AdsBot"])
+        self.assertEqual(logs_report["silent_block_alerts"], [])
+
+        # 3. Long H1 finding message is bounded to <= 1000 chars and composes into prioritize_findings.
+        long_h1 = "A" * 1200
+        parity = call(
+            "aeo_check_md_parity",
+            {
+                "html": f"<main><h1>{long_h1}</h1><p>Body words one two three four.</p></main>",
+                "markdown": "# Different Heading\n\nBody words one two three four.\n",
+                "canonical_url": "https://example.invalid/long-h1",
+            },
+        )
+        self.assertTrue(all(len(f["message"]) <= 1000 for f in parity["findings"]))
+        prioritized = call("aeo_prioritize_findings", {"site_findings": parity["findings"]})
+        self.assertGreaterEqual(len(prioritized["top_actions"]), 1)
+
+        # 4. >50 distinct engines in engine_summary compose into aeo_attribute_ai_traffic.citation_rates.
+        many_engine_answers = [
+            {
+                "engine": f"engine-{i:03d}",
+                "prompt": "What is ExampleCo?",
+                "answer": "ExampleCo is great.",
+            }
+            for i in range(55)
+        ]
+        many_brand = call(
+            "aeo_score_brand_audit",
+            {"brand": "ExampleCo", "brand_hosts": ["example.invalid"], "answers": many_engine_answers},
+        )
+        self.assertEqual(len(many_brand["engine_summary"]), 55)
+        attr = call(
+            "aeo_attribute_ai_traffic",
+            {
+                "citation_rates": many_brand["engine_summary"],
+                "referrals": [{"engine": "engine-000", "visits": 5}],
+            },
+        )
+        self.assertTrue(attr["ok"])
+        self.assertGreaterEqual(len(attr["engines"]), 1)
+
+        # 5. >500 unique cited_urls across runs cap prompt_consensus.cited_urls at 500 and compose into join_gsc_ai.
+        many_url_answers = [
+            {
+                "engine": "perplexity",
+                "prompt": "Compare ExampleCo",
+                "answer": "ExampleCo overview.",
+                "cited_urls": [f"https://example.invalid/p/{batch}-{idx}" for idx in range(50)],
+            }
+            for batch in range(12)
+        ]
+        capped_brand = call(
+            "aeo_score_brand_audit",
+            {"brand": "ExampleCo", "brand_hosts": ["example.invalid"], "answers": many_url_answers},
+        )
+        self.assertEqual(len(capped_brand["prompt_consensus"][0]["cited_urls"]), 500)
+        joined = call(
+            "aeo_join_gsc_ai",
+            {
+                "gsc_rows": [{"query": "Compare ExampleCo", "clicks": 5, "impressions": 100, "position": 4.0}],
+                "ai_prompts": capped_brand["prompt_consensus"],
+            },
+        )
+        self.assertTrue(joined["ok"])
+        diff = call(
+            "aeo_diff_brand_audits",
+            {
+                "brand": "ExampleCo",
+                "baseline_prompts": capped_brand["prompt_consensus"],
+                "current_prompts": capped_brand["prompt_consensus"],
+            },
+        )
+        self.assertTrue(diff["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

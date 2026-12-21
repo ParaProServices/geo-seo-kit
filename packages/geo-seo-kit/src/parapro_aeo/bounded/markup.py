@@ -573,7 +573,9 @@ def check_md_parity(
     findings = []
 
     def add(code, severity, message, fix):
-        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+        msg = message if len(message) <= 1000 else message[:997] + "..."
+        fix_text = fix if len(fix) <= 1000 else fix[:997] + "..."
+        findings.append({"code": code, "severity": severity, "url": target_url[:2048], "message": msg, "fix": fix_text})
 
     word_ratio = round(md_words / html_words, 3) if html_words > 0 else None
     word_drift_pct = (
@@ -1069,7 +1071,9 @@ def audit_schema(
     findings = []
 
     def add(code, severity, message, fix):
-        findings.append({"code": code, "severity": severity, "url": target_url, "message": message, "fix": fix})
+        msg = message if len(message) <= 1000 else message[:997] + "..."
+        fix_text = fix if len(fix) <= 1000 else fix[:997] + "..."
+        findings.append({"code": code, "severity": severity, "url": target_url[:2048], "message": msg, "fix": fix_text})
 
     parsed_docs, raw_texts, robots_sources, syntax_errors = _parse_schema_blocks(
         html,
