@@ -1,0 +1,151 @@
+name: Publish to PyPI (Trusted Publishing)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: geo-seo-kit-pypi-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    if: github.repository == 'ParaProServices/geo-seo-kit' && github.ref_type == 'tag' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install build and validation tools
+        run: python -m pip install --no-cache-dir build==1.4.2 twine==6.2.0
+
+      - name: Verify release tag matches all six package versions
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, re, sys, tomllib
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+((a|b|rc)\d+)?", tag):
+              sys.exit(f"Invalid release tag format: {tag!r}")
+          expected_version = tag[1:]
+          expected = {
+              "geo-seo-kit": "geo-seo-kit",
+              "geo-seo-mcp": "geo-seo-kit-mcp",
+              "geo-seo-site-verify": "geo-seo-site-verify",
+              "geo-seo-setup": "geo-seo-setup",
+              "geo-seo-cron": "geo-seo-cron",
+              "geo-seo-studio": "geo-seo-studio",
+          }
+          for pkg_dir, pypi_name in expected.items():
+              pp = pathlib.Path("packages") / pkg_dir / "pyproject.toml"
+              proj = tomllib.loads(pp.read_text(encoding="utf-8"))["project"]
+              if proj["name"] != pypi_name:
+                  sys.exit(f"{pp}: expected name {pypi_name!r}, got {proj['name']!r}")
+              if proj["version"] != expected_version:
+                  sys.exit(
+                      f"{pp}: version {proj['version']!r} != tag version {expected_version!r}"
+                  )
+          print(f"OK: all 6 packages match tag {tag} (version {expected_version})")
+          PY
+
+      - name: Build all six packages
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          declare -A PKG_MAP=(
+            ["geo-seo-kit"]="packages/geo-seo-kit"
+            ["geo-seo-kit-mcp"]="packages/geo-seo-mcp"
+            ["geo-seo-site-verify"]="packages/geo-seo-site-verify"
+            ["geo-seo-setup"]="packages/geo-seo-setup"
+            ["geo-seo-cron"]="packages/geo-seo-cron"
+            ["geo-seo-studio"]="packages/geo-seo-studio"
+          )
+          for project in geo-seo-kit geo-seo-kit-mcp geo-seo-site-verify geo-seo-setup geo-seo-cron geo-seo-studio; do
+            mkdir -p "dist/${project}"
+            python -m build --wheel --sdist --outdir "dist/${project}" "${PKG_MAP[$project]}"
+            whl_count=$(find "dist/${project}" -maxdepth 1 -name '*.whl' | wc -l)
+            tgz_count=$(find "dist/${project}" -maxdepth 1 -name '*.tar.gz' | wc -l)
+            if [ "$whl_count" -ne 1 ] || [ "$tgz_count" -ne 1 ]; then
+              echo "Expected 1 wheel and 1 sdist for ${project}, got whl=${whl_count} tar.gz=${tgz_count}" >&2
+              exit 1
+            fi
+          done
+          python -m twine check --strict dist/*/*.whl dist/*/*.tar.gz
+          (cd dist && find . -mindepth 2 -maxdepth 2 \( -name '*.whl' -o -name '*.tar.gz' \) -print | sort | xargs sha256sum > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-dists
+          path: dist/
+          if-no-files-found: error
+
+  publish-pypi:
+    needs: build
+    if: github.repository == 'ParaProServices/geo-seo-kit' && github.ref_type == 'tag' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Refuse re-run of publish job
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-dists
+          path: dist
+
+      - name: Verify artifact checksums before upload
+        run: |
+          cd dist
+          test "$(wc -l < SHA256SUMS)" -eq 12
+          sha256sum -c SHA256SUMS
+
+      - name: Publish geo-seo-kit to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-kit/
+
+      - name: Publish geo-seo-kit-mcp to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-kit-mcp/
+
+      - name: Publish geo-seo-site-verify to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-site-verify/
+
+      - name: Publish geo-seo-setup to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-setup/
+
+      - name: Publish geo-seo-cron to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-cron/
+
+      - name: Publish geo-seo-studio to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/geo-seo-studio/
