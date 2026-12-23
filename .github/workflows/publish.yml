@@ -1,0 +1,220 @@
+name: Publish to PyPI (Trusted Publishing)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: geo-seo-kit-pypi-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    if: github.repository == 'ParaProServices/geo-seo-kit' && github.ref_type == 'tag' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify tagged commit is on main and passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          git merge-base --is-ancestor "$SHA" origin/main || {
+            echo "Refusing to publish: tagged commit $SHA is not an ancestor of origin/main" >&2
+            exit 1
+          }
+          ci_run_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&status=completed" \
+            --jq '[.workflow_runs[] | select(.head_sha == "'"$SHA"'" and .conclusion == "success")] | .[0].id // empty')
+          if [[ ! "$ci_run_id" =~ ^[0-9]+$ ]]; then
+            echo "Refusing to publish: no passing CI run (ci.yml) on main for commit $SHA" >&2
+            exit 1
+          fi
+          echo "OK: commit $SHA is on origin/main and passed ci.yml (run $ci_run_id)"
+
+      - name: Install build and validation tools
+        run: python -m pip install --no-cache-dir build==1.4.2 twine==6.2.0
+
+      - name: Verify release tag matches all package versions, sibling pins, __version__, and server.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import ast, json, os, pathlib, re, sys, tomllib
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+((a|b|rc)\d+)?", tag):
+              sys.exit(f"Invalid release tag format: {tag!r}")
+          expected_version = tag[1:]
+          expected = {
+              "geo-seo-kit": "geo-seo-kit",
+              "geo-seo-mcp": "geo-seo-kit-mcp",
+              "geo-seo-site-verify": "geo-seo-site-verify",
+              "geo-seo-setup": "geo-seo-setup",
+              "geo-seo-cron": "geo-seo-cron",
+              "geo-seo-studio": "geo-seo-studio",
+          }
+          sibling_names = set(expected.values())
+          for pkg_dir, pypi_name in expected.items():
+              pp = pathlib.Path("packages") / pkg_dir / "pyproject.toml"
+              proj = tomllib.loads(pp.read_text(encoding="utf-8"))["project"]
+              if proj["name"] != pypi_name:
+                  sys.exit(f"{pp}: expected name {pypi_name!r}, got {proj['name']!r}")
+              if proj["version"] != expected_version:
+                  sys.exit(
+                      f"{pp}: version {proj['version']!r} != tag version {expected_version!r}"
+                  )
+              for dep in proj.get("dependencies", []):
+                  dep_name = re.split(r"[<>=!~;\[\s]", dep, maxsplit=1)[0]
+                  if dep_name in sibling_names and dep != f"{dep_name}=={expected_version}":
+                      sys.exit(
+                          f"{pp}: sibling pin {dep!r} != {dep_name}=={expected_version}"
+                      )
+
+          server_json = json.loads(
+              pathlib.Path("packages/geo-seo-mcp/server.json").read_text(encoding="utf-8")
+          )
+          if server_json.get("version") != expected_version:
+              sys.exit(
+                  f"server.json version {server_json.get('version')!r} != {expected_version!r}"
+              )
+          for pkg_entry in server_json.get("packages", []):
+              if pkg_entry.get("version") != expected_version:
+                  sys.exit(
+                      f"server.json package {pkg_entry.get('identifier')!r} version "
+                      f"{pkg_entry.get('version')!r} != {expected_version!r}"
+                  )
+
+          version_modules = (
+              "packages/geo-seo-kit/src/parapro_aeo/__init__.py",
+              "packages/geo-seo-mcp/src/parapro_aeo_mcp/__init__.py",
+              "packages/geo-seo-cron/src/parapro_aeo_langgraph/__init__.py",
+              "packages/geo-seo-studio/src/parapro_aeo_studio/__init__.py",
+          )
+          for rel in version_modules:
+              tree = ast.parse(pathlib.Path(rel).read_text(encoding="utf-8"))
+              found = None
+              for node in tree.body:
+                  if isinstance(node, ast.Assign) and any(
+                      isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets
+                  ):
+                      found = ast.literal_eval(node.value)
+              if found != expected_version:
+                  sys.exit(f"{rel}: __version__={found!r} != {expected_version!r}")
+
+          print(
+              f"OK: all 6 pyproject.toml files, sibling pins, server.json, and 4 __version__ "
+              f"modules match tag {tag} (version {expected_version})"
+          )
+          PY
+
+      - name: Build and offline-smoke all six packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          VERSION="${TAG#v}"
+          declare -A PKG_MAP=(
+            ["geo-seo-kit"]="packages/geo-seo-kit"
+            ["geo-seo-kit-mcp"]="packages/geo-seo-mcp"
+            ["geo-seo-site-verify"]="packages/geo-seo-site-verify"
+            ["geo-seo-setup"]="packages/geo-seo-setup"
+            ["geo-seo-cron"]="packages/geo-seo-cron"
+            ["geo-seo-studio"]="packages/geo-seo-studio"
+          )
+          mkdir -p "$RUNNER_TEMP/wheelhouse"
+          for project in geo-seo-kit geo-seo-kit-mcp geo-seo-site-verify geo-seo-setup geo-seo-cron geo-seo-studio; do
+            mkdir -p "dist/${project}"
+            python -m build --wheel --sdist --outdir "dist/${project}" "${PKG_MAP[$project]}"
+            whl_count=$(find "dist/${project}" -maxdepth 1 -name '*.whl' | wc -l)
+            tgz_count=$(find "dist/${project}" -maxdepth 1 -name '*.tar.gz' | wc -l)
+            if [ "$whl_count" -ne 1 ] || [ "$tgz_count" -ne 1 ]; then
+              echo "Expected 1 wheel and 1 sdist for ${project}, got whl=${whl_count} tar.gz=${tgz_count}" >&2
+              exit 1
+            fi
+            cp "dist/${project}"/*.whl "$RUNNER_TEMP/wheelhouse/"
+          done
+          python -m twine check --strict dist/*/*.whl dist/*/*.tar.gz
+
+          python -m venv "$RUNNER_TEMP/smoke-venv"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+            install --no-index --no-cache-dir --only-binary=:all: --find-links "$RUNNER_TEMP/wheelhouse" \
+            "geo-seo-kit==$VERSION" "geo-seo-kit-mcp==$VERSION" "geo-seo-site-verify==$VERSION" \
+            "geo-seo-setup==$VERSION" "geo-seo-cron==$VERSION" "geo-seo-studio==$VERSION"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -I -m pip check
+          test "$("$RUNNER_TEMP/smoke-venv/bin/geo-seo" --version)" = "geo-seo $VERSION"
+          test "$("$RUNNER_TEMP/smoke-venv/bin/geo-seo-studio" --version)" = "geo-seo-studio $VERSION"
+
+          (cd dist && find . -mindepth 2 -maxdepth 2 \( -name '*.whl' -o -name '*.tar.gz' \) -print | sort | xargs sha256sum > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-dists
+          path: dist/
+          if-no-files-found: error
+
+  # One publishing job per package: pypa/gh-action-pypi-publish explicitly does not support
+  # running the action more than once in the same job. The matrix runs serially in dependency
+  # order (max-parallel: 1, fail-fast: true) so core packages publish before dependents.
+  #
+  # Recovery if a release fails partway through: GITHUB_RUN_ATTEMPT == 1 refuses re-runs of
+  # write jobs and PyPI filenames are immutable. Do NOT re-run the failed workflow — bump all
+  # six packages to a new version on main, wait for CI, tag the new version, and publish all
+  # six packages together at the new version.
+  publish-pypi:
+    needs: build
+    if: github.repository == 'ParaProServices/geo-seo-kit' && github.ref_type == 'tag' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        project:
+          - geo-seo-kit
+          - geo-seo-kit-mcp
+          - geo-seo-site-verify
+          - geo-seo-setup
+          - geo-seo-cron
+          - geo-seo-studio
+    steps:
+      - name: Refuse re-run of publish job
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+
+      - name: Download built distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-dists
+          path: dist
+
+      - name: Verify artifact checksums before upload
+        run: |
+          cd dist
+          test "$(wc -l < SHA256SUMS)" -eq 12
+          sha256sum -c SHA256SUMS
+
+      - name: Publish ${{ matrix.project }} to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist/${{ matrix.project }}/
