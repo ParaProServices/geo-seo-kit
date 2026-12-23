@@ -1012,7 +1012,33 @@ def score_brand_audit(
     }
     if gt_report is not None:
         report["ground_truth_check"] = gt_report
+    _attach_source_kind_metadata(report, answers)
     return report
+
+
+def _attach_source_kind_metadata(report: dict[str, Any], answers: list[dict[str, Any]]) -> None:
+    """Propagate explicit source_kind (e.g. 'search') so search hits are never shown as AI citations."""
+    kinds_by_index: dict[int, str] = {}
+    for idx, row in enumerate(answers):
+        if isinstance(row, dict):
+            kind = str(row.get("source_kind") or "").strip().lower()
+            if kind:
+                kinds_by_index[idx] = kind
+    if not kinds_by_index:
+        return
+    for run in report["scored_runs"]:
+        kind = kinds_by_index.get(run["index"])
+        if kind:
+            run["source_kind"] = kind
+    unique_kinds = sorted(set(kinds_by_index.values()))
+    report["source_kinds"] = unique_kinds
+    search_count = sum(1 for k in kinds_by_index.values() if k == "search")
+    if search_count:
+        report["search_result_rows"] = search_count
+        report["search_result_notice"] = (
+            f"Includes {search_count} web search result row(s) (source_kind='search', "
+            "not AI-generated answers). Do not present search rows as AI citations."
+        )
 
 
 def _build_unbranded_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1722,13 +1748,19 @@ def _render_score_md(report):
     lines = [
         f"# Brand Audit Consensus Report: {md(report['brand'])}",
         "",
-        f"Total observed runs: {report['total_runs']}",
-        "",
-        "## By Engine",
-        "",
-        "| Engine | Runs | Mention % | Recommended % | First-Pick % | Link % | Drift Runs | Avg Boilerplate % |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    if report.get("search_result_notice"):
+        lines.extend([f"> **Note:** {report['search_result_notice']}", ""])
+    lines.extend(
+        [
+            f"Total observed runs: {report['total_runs']}",
+            "",
+            "## By Engine",
+            "",
+            "| Engine | Runs | Mention % | Recommended % | First-Pick % | Link % | Drift Runs | Avg Boilerplate % |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
     for row in report["engine_summary"]:
         bp = "n/a" if row["avg_boilerplate_overlap_pct"] is None else f"{row['avg_boilerplate_overlap_pct']}%"
         lines.append(

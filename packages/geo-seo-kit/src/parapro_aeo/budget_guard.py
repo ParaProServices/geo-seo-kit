@@ -99,6 +99,23 @@ class SpendGuard:
                 }
             )
 
+    def reconcile(self, *, action: str, additional_cost_usd: float) -> None:
+        """Record an already-incurred post-reply cost overage without double-counting requests."""
+        _usd(additional_cost_usd, "additional_cost_usd")
+        add_micros = _micros(additional_cost_usd, ROUND_CEILING)
+        if add_micros == 0:
+            return
+        with self._lock:
+            self.cost_micros_used += add_micros
+            self.ledger.append(
+                {
+                    "action": action,
+                    "cost_micros": add_micros,
+                    "requests": 0,
+                    "is_write": False,
+                }
+            )
+
     def summary(self) -> dict[str, Any]:
         return {
             "max_budget_usd": self.max_budget_usd,

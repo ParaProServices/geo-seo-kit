@@ -36,7 +36,7 @@ Version 1.2.0 includes [Studio](packages/geo-seo-studio/README.md). Install it w
 
 The toolkit includes robots and noindex checks, internal link findings, query-aware Next.js metadata, optional brand context, fact-level freshness evidence, removal guidance and Search Console comparison warnings. See the [CLI input guide](packages/geo-seo-kit/README.md#optional-checks-in-070) and [site verifier](packages/geo-seo-site-verify/README.md#indexing-and-removal-review-in-070).
 
-The CLI includes `report`, `ctr-audit`, `cro-audit`, `buyer-panel`, `credibility`, `cohort`, `decay`, `snippet-telemetry` and `pre-commit` for a total of 38 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.2.0`.
+The CLI includes `report`, `ctr-audit`, `cro-audit`, `buyer-panel`, `credibility`, `cohort`, `decay`, `snippet-telemetry`, `pre-commit` and optional `exa-search` for a total of 39 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.2.0`.
 
 Audit contact proof, primary citations, editorial policies, disclosures and accessibility in saved HTML with `geo-seo credibility` or `aeo_audit_buyer_panel`, `aeo_audit_web_credibility`. The [Web Credibility and Trust skill](skills/aeo-web-credibility-trust/SKILL.md) ties the report to freshness, claim, conversion, schema and brand evidence.
 
@@ -79,7 +79,8 @@ geo-seo-setup generate --platform cursor --project-dir . --command geo-seo-mcp -
 
 - **Read-only by construction:** No tool sends outreach emails, submits web forms, mutates DNS, or writes to external services.
 - **SSRF hardened:** Online tools resolve DNS once per hop, reject private/loopback/link-local/CGNAT/reserved IPv4 & IPv6 ranges (including IPv4-mapped and NAT64), pin TLS connections to the verified IP with SNI verification, cap redirects and response sizes, and enforce wall-clock deadlines.
-- **No hidden tracking:** Zero telemetry, zero external API keys required.
+- **No hidden tracking:** Zero telemetry. All offline commands and all 31 MCP tools require no API keys.
+- **Optional Exa web search (`geo-seo exa-search`):** Off by default and never called unless you explicitly run `geo-seo exa-search` with `EXA_API_KEY` set in your environment and a `--max-budget-usd` spending limit (or `--dry-run` for a zero-network cost preview). Exa returns web search results (`source_kind: "search"`), **not** AI-generated answers — do not present `exa-search` or downstream `brand-audit` rows from it as AI citations. Submitting questions sends their text to Exa (`https://api.exa.ai/search`); Exa's Terms of Service permit Exa to retain and use submitted queries to provide and improve its services, so do not enter private, confidential, or client information.
 
 ## License
 

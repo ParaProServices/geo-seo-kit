@@ -1,6 +1,6 @@
 # GEO / SEO / AEO Operational Playbooks
 
-Concise, offline-first playbooks grounded strictly in `geo-seo-kit` CLI commands, `geo-seo-site-verify`, and the 31 read-only `geo-seo-mcp` tools (`uvx geo-seo-kit-mcp`, registry ID `io.github.ParaProServices/geo-seo-mcp`). No external API keys or paid SaaS platforms are required.
+Concise, offline-first playbooks grounded strictly in `geo-seo-kit` CLI commands, `geo-seo-site-verify`, and the 31 read-only `geo-seo-mcp` tools (`uvx geo-seo-kit-mcp`, registry ID `io.github.ParaProServices/geo-seo-mcp`). No external API keys or paid SaaS platforms are required for any playbook or offline command (the optional `geo-seo exa-search` CLI command is off unless invoked with `EXA_API_KEY` and `--max-budget-usd`).
 
 ## Playbook Index
 

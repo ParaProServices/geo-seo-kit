@@ -27,6 +27,7 @@ from . import (
     claim_trace,
     claims,
     cwv,
+    exa_search,
     fanout,
     freshness,
     freshness_integrity,
@@ -47,6 +48,7 @@ from . import (
     tracker,
     watch,
 )
+from .budget_guard import BudgetExceededError
 from .common import (
     ConcurrentModificationError,
     DeadlineExceededError,
@@ -201,6 +203,10 @@ COMMANDS = {
     "decay": (content_decay, "Measure content decay across archived GSC windows"),
     "snippet-telemetry": (snippet_telemetry, "Generate the consent-aware passage telemetry script"),
     "pre-commit": (pre_commit, "Check staged HTML and TSX files"),
+    "exa-search": (
+        exa_search,
+        "Optional Exa web search (EXA_API_KEY + budget cap; search results, not AI answers)",
+    ),
     "examples": (_ExamplesCommand, "Copy bundled offline examples into a directory"),
 }
 
@@ -222,6 +228,7 @@ def main(argv=None):
     try:
         return args.handler(args)
     except (
+        BudgetExceededError,
         ConcurrentModificationError,
         DeadlineExceededError,
         LockAcquisitionError,
