@@ -1,4 +1,4 @@
-"""Bounded HTTP GETs, with a fresh public address check for each hop."""
+"""Bounded HTTP GETs and guarded HTTPS JSON POSTs, with fresh public address checks."""
 
 import codecs
 import gzip
@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import io
 import ipaddress
+import json
 import re
 import socket
 import threading
@@ -263,8 +264,34 @@ def connection(url, timeout, *, deadline=None, sockets=None):
     return conn
 
 
+def _merge_headers(base_headers, extra_headers):
+    req_headers = dict(base_headers)
+    if extra_headers is None:
+        return req_headers
+    forbidden = (chr(13), chr(10))
+    for k, v in extra_headers.items():
+        k_str = str(k).strip()
+        v_str = str(v).strip()
+        require(
+            bool(k_str)
+            and not any(ch in k_str or ch in v_str for ch in forbidden),
+            f"Invalid HTTP header: {k!r}",
+        )
+        req_headers[k_str] = v_str
+    return req_headers
+
+
 @contextmanager
-def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None, extra_headers=None):
+def _send_request(
+    method,
+    url,
+    *,
+    timeout=DEFAULT_TIMEOUT,
+    deadline=None,
+    extra_headers=None,
+    body=None,
+    base_headers=None,
+):
     url = normalized(url)
     parsed = urlsplit(url)
     if deadline is None:
@@ -289,24 +316,18 @@ def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None, extra_headers=None):
         conn = connection(url, min(timeout, left), deadline=deadline, sockets=active_sockets)
         path = parsed.path + ("?" + parsed.query if parsed.query else "")
         remaining_time(deadline)
-        req_headers = {
-            "User-Agent": f"parapro-aeo-kit/{__version__}",
-            "Accept-Encoding": "identity",
-        }
-        if extra_headers is not None:
-            for k, v in extra_headers.items():
-                k_str = str(k).strip()
-                v_str = str(v).strip()
-                require(
-                    bool(k_str)
-                    and "\r" not in k_str
-                    and "\n" not in k_str
-                    and "\r" not in v_str
-                    and "\n" not in v_str,
-                    f"Invalid HTTP header: {k!r}",
-                )
-                req_headers[k_str] = v_str
-        conn.request("GET", path, headers=req_headers)
+        req_headers = _merge_headers(
+            base_headers
+            or {
+                "User-Agent": f"parapro-aeo-kit/{__version__}",
+                "Accept-Encoding": "identity",
+            },
+            extra_headers,
+        )
+        if body is None:
+            conn.request(method, path, headers=req_headers)
+        else:
+            conn.request(method, path, body=body, headers=req_headers)
         remaining_time(deadline)
         with conn.getresponse() as response:
             remaining_time(deadline)
@@ -324,6 +345,18 @@ def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None, extra_headers=None):
                 sock.close()
             except OSError:
                 pass
+
+
+@contextmanager
+def get(url, timeout=DEFAULT_TIMEOUT, *, deadline=None, extra_headers=None):
+    with _send_request(
+        "GET",
+        url,
+        timeout=timeout,
+        deadline=deadline,
+        extra_headers=extra_headers,
+    ) as response:
+        yield response
 
 
 def bounded_body(response, limit, *, deadline=None):
@@ -473,3 +506,74 @@ def fetch(
     ) as exc:
         result.error = f"{type(exc).__name__}: {exc}"
         return result
+
+
+@dataclass(frozen=True)
+class JsonPostResult:
+    status: int
+    headers: dict[str, str]
+    body: str
+    url: str
+
+
+def _decode_json_body(raw, headers, max_bytes):
+    encoding = headers.get("Content-Encoding", "identity").strip().lower()
+    if encoding == "gzip":
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+            raw = stream.read(max_bytes + 1)
+        require(len(raw) <= max_bytes, "Expanded response exceeds size limit")
+    elif encoding != "identity":
+        raise ValueError("Unsupported content encoding")
+    try:
+        return raw.decode("utf-8").removeprefix("\ufeff")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Response body is not valid UTF-8") from exc
+
+
+def post_json(
+    url,
+    payload,
+    *,
+    timeout=DEFAULT_TIMEOUT,
+    deadline=None,
+    extra_headers=None,
+    max_bytes=MAX_BYTES,
+    allowed_hosts=None,
+):
+    """Send a bounded HTTPS JSON POST with public-IP pinning and zero redirects."""
+    url = normalized(url)
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https", "HTTPS is required for JSON POST requests")
+    host = (parsed.hostname or "").lower()
+    if allowed_hosts is not None:
+        allowed = frozenset(str(item).strip().lower() for item in allowed_hosts)
+        require(host in allowed, f"Host not allowed for JSON POST: {host}")
+    body_bytes = json.dumps(payload, allow_nan=False).encode("utf-8")
+    if deadline is None:
+        deadline = time.monotonic() + timeout
+    base_headers = {
+        "User-Agent": f"parapro-aeo-kit/{__version__}",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip, identity",
+        "Content-Type": "application/json",
+        "Content-Length": str(len(body_bytes)),
+        "Connection": "close",
+    }
+    with _send_request(
+        "POST",
+        url,
+        timeout=timeout,
+        deadline=deadline,
+        extra_headers=extra_headers,
+        body=body_bytes,
+        base_headers=base_headers,
+    ) as response:
+        status = response.status
+        require(
+            status not in (301, 302, 303, 307, 308),
+            f"Redirect refused for JSON POST (HTTP {status})",
+        )
+        raw = bounded_body(response, max_bytes, deadline=deadline)
+        text = _decode_json_body(raw, response.headers, max_bytes)
+        resp_headers = {k.lower(): v for k, v in response.headers.items()}
+        return JsonPostResult(status=status, headers=resp_headers, body=text, url=url)

@@ -4,7 +4,7 @@ Check what a reader or AI agent can extract from a page, audit HTML <-> Markdown
 
 **Live Docs & Interactive Portal:** [https://geoseokit.ai.studio](https://geoseokit.ai.studio)
 
-The examples use fictional sites under `.invalid`. They run offline and make no claims about a real business. The kit works with answers you supply. It never queries an answer engine or sends outreach.
+The examples use fictional sites under `.invalid`. They run offline and make no claims about a real business. Offline commands work strictly with files and answers you supply and never query an answer engine or send outreach. One optional CLI command (`geo-seo exa-search`) queries the Exa web search API only when you invoke it with `EXA_API_KEY` and `--max-budget-usd` (returning web search results, not AI answers).
 
 ## Quickstart
 
@@ -71,7 +71,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-The toolkit provides 38 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 39 CLI commands. Run `geo-seo --help` for the complete list.
 
 `geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
 
@@ -102,6 +102,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |
 | `snippet-telemetry` | Optional `--out` JavaScript file | Generates a consent-aware landing page helper |
 | `pre-commit` | `--staged` or filenames | Checks HTML and TSX before committing |
+| `exa-search` | `--questions-file` or `--question`, optional `--domain`, `--dry-run` or `--max-budget-usd` + `EXA_API_KEY` env var | Optional Exa web search (`source_kind: "search"`, not AI answers) with spend cap and domain rank check |
 | `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
 
 Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-seo-freshness` and `geo-seo-cwv`, with the aliases `aeo-lint`, `aeo-claims`, `aeo-tracker`, `aeo-freshness` and `aeo-cwv`. Each command accepts `--help`.
@@ -184,7 +185,7 @@ For online checks, replace synthetic URLs with public sources you have reviewed.
                        JSON / Markdown / optional CSV
 ```
 
-Only online lint, claims and freshness share the bounded HTTP transport. Report files use same-directory staging and atomic replacement. See [SECURITY.md](https://github.com/ParaProServices/geo-seo-kit/blob/main/packages/geo-seo-kit/SECURITY.md) for operating limits.
+Only online lint, claims, freshness and the optional `exa-search` command share the bounded HTTP transport. `exa-search` is off unless you explicitly invoke it with `EXA_API_KEY` in the environment and a `--max-budget-usd` limit (`--dry-run` previews estimated cost using Exa prices dated 2026-12-23 with zero network calls; check Exa's current pricing page before live runs). `exa-search` sends your question text to Exa (`https://api.exa.ai/search`) and returns web search results (`source_kind: "search"`), not AI answers — do not present `exa-search` or downstream `brand-audit` rows from it as AI citations. Exa's Terms of Service allow Exa to retain and use submitted queries, so never enter private, confidential, or client information. Report files use same-directory staging and atomic replacement. See [SECURITY.md](https://github.com/ParaProServices/geo-seo-kit/blob/main/packages/geo-seo-kit/SECURITY.md) for operating limits.
 
 ## Continuous integration
 

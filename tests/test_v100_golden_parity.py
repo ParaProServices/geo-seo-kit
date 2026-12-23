@@ -109,13 +109,13 @@ def test_release_replay(fixtures):
     live_site = fixtures._capture_site_verify_goldens()
     assert_same(V110["kit"], {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s != "buyer-panel"],
-        "subcommand_count": live_kit["subcommand_count"] - 1,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in {"buyer-panel", "exa-search"}],
+        "subcommand_count": live_kit["subcommand_count"] - 2,
     })
     kit_v070 = {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel"}],
-        "subcommand_count": live_kit["subcommand_count"] - 2,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel", "exa-search"}],
+        "subcommand_count": live_kit["subcommand_count"] - 3,
     }
     assert_same(BASE["kit"], kit_v070)
     added_v120 = "aeo_audit_buyer_panel"
