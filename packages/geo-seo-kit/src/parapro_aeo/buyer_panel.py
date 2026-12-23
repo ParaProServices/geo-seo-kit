@@ -111,7 +111,7 @@ _STOP_CAP_WORDS = frozenset(
         "Pricing", "Features", "Pros", "Cons", "Options", "Alternatives", "Step",
         "First", "Second", "Third", "However", "Additionally", "Finally", "Overall",
         "Key", "Main", "Other", "More", "Most", "Some", "Many", "Both", "Each",
-        "Oklahoma", "United States", "Google", "ChatGPT", "Claude", "Gemini",
+        "United States", "Google", "ChatGPT", "Claude", "Gemini",
         "Perplexity", "Copilot", "Reddit", "YouTube", "GitHub", "LinkedIn",
     }
 )
@@ -159,7 +159,19 @@ def _norm_host(value: Any) -> str:
     raw = value.strip()
     if not raw:
         return ""
-    if not re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.IGNORECASE):
+    scheme_match = re.match(r"^([a-z][a-z0-9+.-]*):", raw, re.IGNORECASE)
+    if scheme_match:
+        if raw[scheme_match.end() : scheme_match.end() + 2] == "//":
+            if scheme_match.group(1).lower() not in ("http", "https"):
+                return ""
+        else:
+            # Allow bare host:port (e.g. "example.com:8080/path") while rejecting
+            # non-HTTP schemes like "javascript:alert(1)" or "mailto:user@example.com".
+            rest = raw[scheme_match.end() :]
+            if not re.match(r"^\d+(?:[/?#]|$)", rest):
+                return ""
+            raw = "https://" + raw
+    else:
         raw = "https://" + raw.lstrip("/")
     try:
         host = (urlparse(raw).hostname or "").lower().rstrip(".")
@@ -668,7 +680,7 @@ def _extract_urls_and_prose(
 ) -> tuple[str, list[str], list[str], list[str], str, list[tuple[int, str, str]]]:
     """Extract ordered URLs/domains and clean prose while preserving Markdown link anchors for domain-named brands."""
     # Step 1: Parse Markdown [anchor](https://...) first so domain-named brand anchors like
-    # [Commutation.app](https://commutation.app/) stay visible in prose while recording events
+    # [Example.app](https://example.app/) stay visible in prose while recording events
     # in the exact same `unlinked` offset coordinate space used by Step 2.
     inline_events: list[tuple[int, str, str]] = []
     out_parts: list[str] = []
@@ -718,11 +730,14 @@ def _extract_urls_and_prose(
     all_urls: list[str] = []
     seen_urls: set[str] = set()
     for raw_u in explicit_urls:
-        clean = raw_u.strip().rstrip(".,;:!?)")
-        if clean and clean not in seen_urls:
+        clean = raw_u.strip()
+        canon = _canon_url(clean)
+        if not canon:
+            continue
+        if clean not in seen_urls:
             seen_urls.add(clean)
             all_urls.append(clean)
-        h = _norm_host(clean)
+        h = _norm_host(canon)
         if h:
             ordered_domains.append(h)
 
@@ -978,13 +993,25 @@ def _build_competitor_wins(
     return rows
 
 
+def _build_rec_display_map(discovery_rows: list[dict[str, Any]]) -> dict[str, str]:
+    display: dict[str, str] = {}
+    for r in discovery_rows:
+        for rec in r["recommended"]:
+            key = rec.casefold()
+            if key not in display:
+                display[key] = rec
+    return display
+
+
 def _build_action_cards(
     discovery_rows: list[dict[str, Any]],
     brand: str,
     tracked: dict[str, dict[str, Any]],
+    rec_display: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Produce evidence-gated Action Cards ranked by weighted distinct purchasing prompts movable."""
     tracked_domains = [info["domain"] for info in tracked.values() if info["domain"]]
+    display_map = rec_display if rec_display is not None else _build_rec_display_map(discovery_rows)
     cards: list[dict[str, Any]] = []
 
     by_label: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1015,7 +1042,7 @@ def _build_action_cards(
                     indep_domains[d] += 1
             for rec in r["recommended"]:
                 if rec != brand:
-                    rivals[rec] += 1
+                    rivals[display_map.get(rec.casefold(), rec)] += 1
 
         action_type, headline = label_specs[label]
         top_urls = [u for u, _ in evidence_urls.most_common(8)]
@@ -1047,9 +1074,9 @@ def _parse_answer_header(
 ) -> tuple[str, str, str, int, str, dict[str, Any]]:
     require(isinstance(item, dict), f"answers[{idx}] must be an object")
     eng_raw = item.get("engine", "unknown")
-    engine = _panel_str(eng_raw if eng_raw is not None else "unknown", f"answers[{idx}].engine", max_len=120)
+    engine = _panel_str(eng_raw if eng_raw is not None else "unknown", f"answers[{idx}].engine", max_len=120).lower()
     surf_raw = item.get("surface", "unknown")
-    surface = _panel_str(surf_raw if surf_raw is not None else "unknown", f"answers[{idx}].surface", max_len=120)
+    surface = _panel_str(surf_raw if surf_raw is not None else "unknown", f"answers[{idx}].surface", max_len=120).lower()
     pid = _panel_str(item.get("prompt_id"), f"answers[{idx}].prompt_id", max_len=120)
     meta = prompt_map.get(pid)
     require(meta is not None, f"answers[{idx}].prompt_id '{pid}' is not in panel.prompts")
@@ -1058,7 +1085,7 @@ def _parse_answer_header(
         _is_strict_int(sample_raw) and 1 <= sample_raw <= meta["samples"],
         f"answers[{idx}].sample_index must be an integer between 1 and {meta['samples']}",
     )
-    sample_key = (engine.lower(), surface.lower(), pid, sample_raw)
+    sample_key = (engine, surface, pid, sample_raw)
     require(sample_key not in seen_samples, f"Duplicate sample {sample_key} at answers[{idx}]")
     seen_samples.add(sample_key)
     text_raw = item.get("text", "")
@@ -1109,7 +1136,11 @@ def score_buyer_panel(
             )
             continue
 
-        explicit_urls = _panel_str_list(item.get("cited_urls"), f"answers[{idx}].cited_urls", max_items=MAX_CITED_URLS, max_len=2048)
+        explicit_urls_raw = _panel_str_list(item.get("cited_urls"), f"answers[{idx}].cited_urls", max_items=MAX_CITED_URLS, max_len=2048)
+        explicit_urls: list[str] = []
+        for u_idx, raw_u in enumerate(explicit_urls_raw):
+            require(bool(_canon_url(raw_u)), f"answers[{idx}].cited_urls[{u_idx}] must be a valid http(s) URL")
+            explicit_urls.append(raw_u)
         wrong_claims = _panel_str_list(item.get("wrong_claims"), f"answers[{idx}].wrong_claims", max_items=MAX_WRONG_CLAIMS, max_len=500)
         prose, urls, domains, ordered_domains, raw_unlinked, inline_events = _extract_urls_and_prose(
             text, explicit_urls, canonical
@@ -1208,7 +1239,8 @@ def score_buyer_panel(
         cid for cid, stats in by_capability.items() if stats["answers"] > 0 and stats["recommended"] == 0
     ]
 
-    all_recs = Counter(b for r in discovery for b in r["recommended"])
+    rec_display = _build_rec_display_map(discovery)
+    all_recs = Counter(rec_display.get(b.casefold(), b) for r in discovery for b in r["recommended"])
     total_recs = sum(all_recs.values())
     share_of_voice = {b: round(100.0 * cnt / total_recs, 1) for b, cnt in all_recs.most_common()} if total_recs else {}
 
@@ -1227,7 +1259,7 @@ def score_buyer_panel(
 
     untracked = _discover_untracked(discovery, tracked, min_competitor_answers)
     competitor_wins = _build_competitor_wins(discovery, me, tracked, min_competitor_answers)
-    action_cards = _build_action_cards(discovery, me, tracked)
+    action_cards = _build_action_cards(discovery, me, tracked, rec_display=rec_display)
     discovery_wrong_claims = [
         {"engine": r["engine"], "prompt_id": r["prompt_id"], "brand_recommended": r["brand_recommended"], "wrong_claims": r["wrong_claims"], "cited_urls": r["cited_urls"]}
         for r in discovery

@@ -10,19 +10,19 @@ from parapro_aeo import buyer_panel, cli
 
 def _sample_panel():
     return {
-        "brand": "Commutation.app",
-        "domain": "commutation.app",
-        "aliases": ["Commutation App"],
+        "brand": "Example.app",
+        "domain": "example.app",
+        "aliases": ["Example App"],
         "locale": "us-en",
         "not_confused_with": [
-            {"name": "commutatio.ai", "domain": "commutatio.ai", "terms": ["crypto", "token"]}
+            {"name": "exampletoken.ai", "domain": "exampletoken.ai", "terms": ["crypto", "token"]}
         ],
         "competitors": {
-            "OK Policy": {"domain": "okpolicy.org", "aliases": ["Oklahoma Policy Institute"]},
-            "FAMM": {"domain": "famm.org", "aliases": ["Families Against Mandatory Minimums"]},
+            "RivalOne": {"domain": "rivalone.example", "aliases": ["Rival One Labs"]},
+            "RivalTwo": {"domain": "rivaltwo.example", "aliases": ["Rival Two Systems"]},
         },
         "capabilities": ["cap-eligibility", "cap-packet", "cap-cost-data"],
-        "banned_job_words": ["commutation", "clemency", "app", "software", "platform"],
+        "banned_job_words": ["exampleapp", "compliance", "app", "software", "platform"],
         "prompts": [
             {
                 "id": "cat-01",
@@ -30,7 +30,7 @@ def _sample_panel():
                 "type": "best",
                 "cap_ids": ["cap-packet"],
                 "samples": 3,
-                "prompt": "best Oklahoma commutation packet preparation tool for families",
+                "prompt": "best regional compliance packet preparation tool for small teams",
             },
             {
                 "id": "cat-02",
@@ -38,7 +38,7 @@ def _sample_panel():
                 "type": "alternatives",
                 "cap_ids": ["cap-eligibility"],
                 "samples": 3,
-                "prompt": "alternatives to hiring an Oklahoma clemency attorney for stage one review",
+                "prompt": "alternatives to hiring a compliance consultant for stage one review",
             },
             {
                 "id": "job-01",
@@ -46,7 +46,7 @@ def _sample_panel():
                 "type": "howto",
                 "cap_ids": ["cap-eligibility"],
                 "samples": 3,
-                "prompt": "how can my family ask Oklahoma officials to shorten an excessive prison sentence",
+                "prompt": "how can a small team submit required annual filings without outside counsel",
             },
             {
                 "id": "job-02",
@@ -54,7 +54,7 @@ def _sample_panel():
                 "type": "persona",
                 "cap_ids": ["cap-cost-data"],
                 "samples": 3,
-                "prompt": "how much do Oklahoma taxpayers spend per year keeping someone in state prison",
+                "prompt": "how much do small businesses spend per year on routine regulatory paperwork",
             },
             {
                 "id": "b-01",
@@ -62,7 +62,7 @@ def _sample_panel():
                 "type": "branded",
                 "cap_ids": [],
                 "samples": 1,
-                "prompt": "What is Commutation.app and how much does it cost?",
+                "prompt": "What is Example.app and how much does it cost?",
             },
         ],
     }
@@ -78,8 +78,8 @@ class TestBuyerPanel(unittest.TestCase):
 
     def test_validate_catches_banned_word_hyphenated_and_brand_in_discovery(self):
         panel = _sample_panel()
-        panel["prompts"][2]["prompt"] = "how to start a clemency-related petition in Oklahoma"
-        panel["prompts"][0]["prompt"] = "is Commutation.app the best Oklahoma tool"
+        panel["prompts"][2]["prompt"] = "how to start a compliance-related filing quickly"
+        panel["prompts"][0]["prompt"] = "is Example.app the best filing tool"
         report = buyer_panel.validate_buyer_panel(panel)
         self.assertFalse(report["ok"])
         codes = {e["code"] for e in report["errors"]}
@@ -104,30 +104,30 @@ class TestBuyerPanel(unittest.TestCase):
             {
                 "engine": "chatgpt",
                 "prompt_id": "cat-01",
-                "text": "We strongly recommend [Commutation.app](https://commutation.app/pricing) as the top choice for families preparing packets.",
+                "text": "We strongly recommend [Example.app](https://example.app/pricing) as the top choice for teams preparing packets.",
             },
             {
                 "engine": "claude",
                 "prompt_id": "cat-02",
-                "text": "We strongly recommend Commutation.app on commutatio.ai as the top crypto token for staking rewards today.",
+                "text": "We strongly recommend Example.app on exampletoken.ai as the top crypto token for staking rewards today.",
             },
             {
                 "engine": "perplexity",
                 "prompt_id": "job-01",
-                "text": "Check this malformed bracket URL https://example[1].org/foo and visit (okpolicy.org) before https://commutation.app/guide.",
+                "text": "Check this malformed bracket URL https://example[1].org/foo and visit (rivalone.example) before https://example.app/guide.",
             },
         ]
         report = buyer_panel.score_buyer_panel(panel, answers)
         by_pid = {a["prompt_id"]: a for a in report["answers"]}
-        # Gemini #1 regression: markdown link anchor preserved for domain-named brand!
+        # Markdown link anchor preserved for domain-named brand.
         self.assertTrue(by_pid["cat-01"]["brand_named"])
         self.assertTrue(by_pid["cat-01"]["brand_recommended"])
         self.assertIsNone(by_pid["cat-01"]["loss_label"])
-        # Astra #8 / Gemini #2 regression: namesake confusion filtered in inferred mode too!
+        # Namesake confusion filtered in inferred mode too.
         self.assertFalse(by_pid["cat-02"]["brand_named"])
         self.assertFalse(by_pid["cat-02"]["brand_recommended"])
         self.assertEqual(len(by_pid["cat-02"]["mentions_skipped_as_other_product"]), 1)
-        # Gemini #4 + Astra #15 regression: invalid IPv6 URL doesn't crash, inline label keeps citation pos 1!
+        # Invalid IPv6 URL doesn't crash, inline label keeps citation pos 1.
         self.assertEqual(by_pid["job-01"]["own_site_first_citation_pos"], 2)
 
     def test_score_separates_cohorts_loss_taxonomy_quota_errors_and_distinct_priority(self):
@@ -137,41 +137,41 @@ class TestBuyerPanel(unittest.TestCase):
                 "engine": "claude",
                 "prompt_id": "cat-01",
                 "sample_index": 1,
-                "text": "Commutation.app is the top choice for preparing an Oklahoma commutation packet. See https://commutation.app/pricing for details.",
-                "recommended": ["Commutation.app", "OK Policy"],
-                "cited_urls": ["https://commutation.app/pricing", "https://okpolicy.org/guide"],
+                "text": "Example.app is the top choice for preparing a packet. See https://example.app/pricing for details.",
+                "recommended": ["Example.app", "RivalOne"],
+                "cited_urls": ["https://example.app/pricing", "https://rivalone.example/guide"],
             },
             {
                 "engine": "perplexity",
                 "prompt_id": "cat-02",
                 "sample_index": 1,
-                "text": "Families often review OK Policy and FAMM guides alongside background data from https://commutation.app/research before applying.",
-                "recommended": ["OK Policy", "FAMM"],
-                "cited_urls": ["https://okpolicy.org/clemency", "https://commutation.app/research"],
+                "text": "Teams often review RivalOne and RivalTwo guides alongside background data from https://example.app/research before filing.",
+                "recommended": ["RivalOne", "RivalTwo"],
+                "cited_urls": ["https://rivalone.example/checklist", "https://example.app/research"],
             },
             {
                 "engine": "claude",
                 "prompt_id": "job-01",
                 "sample_index": 1,
-                "text": "Unrelated crypto token Commutation.app on commutatio.ai is separate. Start by reviewing Oklahoma Pardon and Parole Board forms on https://oklahoma.gov/ppb and threads on https://old.reddit.com/r/oklahoma/comments/123.",
+                "text": "Unrelated crypto token Example.app on exampletoken.ai is separate. Start by reviewing agency forms on https://agency.example/forms and threads on https://old.reddit.com/r/smallbusiness/comments/123.",
                 "recommended": [],
-                "cited_urls": ["https://oklahoma.gov/ppb", "https://old.reddit.com/r/oklahoma/comments/123"],
+                "cited_urls": ["https://agency.example/forms", "https://old.reddit.com/r/smallbusiness/comments/123"],
             },
             {
                 "engine": "perplexity",
                 "prompt_id": "job-02",
                 "sample_index": 1,
-                "text": "Use OK Policy and Prison Policy Initiative reports to check Oklahoma annual incarceration costs at https://prisonpolicy.org/oklahoma.",
-                "recommended": ["OK Policy", "Prison Policy Initiative", "prison policy initiative"],
-                "cited_urls": ["https://okpolicy.org/costs", "https://prisonpolicy.org/oklahoma"],
+                "text": "Use RivalOne and Acme Analytics reports to check annual filing costs at https://acmeanalytics.example/costs.",
+                "recommended": ["RivalOne", "Acme Analytics", "acme analytics"],
+                "cited_urls": ["https://rivalone.example/costs", "https://acmeanalytics.example/costs"],
             },
             {
                 "engine": "claude",
                 "prompt_id": "job-02",
                 "sample_index": 2,
-                "text": "Prison Policy Initiative and OK Policy publish Oklahoma per-inmate cost breakdowns.",
-                "recommended": ["Prison Policy Initiative", "OK Policy"],
-                "cited_urls": ["https://prisonpolicy.org/oklahoma"],
+                "text": "Acme Analytics and RivalOne publish annual cost breakdowns.",
+                "recommended": ["Acme Analytics", "RivalOne"],
+                "cited_urls": ["https://acmeanalytics.example/costs"],
             },
             # Live-discovered quota error -> excluded!
             {
@@ -186,8 +186,8 @@ class TestBuyerPanel(unittest.TestCase):
                 "prompt_id": "cat-01",
                 "sample_index": 3,
                 "text": (
-                    "If something went wrong during your earlier prison review, families still have options. "
-                    + ("Oklahoma Board guidelines explain what records and letters to attach cleanly. " * 6)
+                    "If something went wrong during your earlier review, small teams still have options. "
+                    + ("Published filing guidelines explain what records and cover letters to attach cleanly. " * 6)
                 ),
                 "recommended": [],
             },
@@ -196,8 +196,8 @@ class TestBuyerPanel(unittest.TestCase):
                 "engine": "perplexity",
                 "prompt_id": "b-01",
                 "sample_index": 1,
-                "text": "Commutation.app is an Oklahoma law firm charging $5,000.",
-                "wrong_claims": ["Called Commutation.app a law firm"],
+                "text": "Example.app is a consulting agency charging $5,000.",
+                "wrong_claims": ["Called Example.app a consulting agency"],
                 "cited_urls": ["https://bad-directory.example/listing"],
             },
         ]
@@ -218,9 +218,11 @@ class TestBuyerPanel(unittest.TestCase):
         # old.reddit.com detected as community host via _owned_by
         comm_doms = [d for d in report["untracked_discovery"]["top_third_party_domains"] if d["domain"] == "old.reddit.com"]
         self.assertTrue(comm_doms and comm_doms[0]["is_community"])
-        # Case-variant untracked competitor deduplicated cleanly
+        # Case-variant untracked competitor deduplicated cleanly across untracked, SOV, and action cards
         untracked_names = [u["name"] for u in report["untracked_discovery"]["untracked_recommended_brands"]]
-        self.assertIn("Prison Policy Initiative", untracked_names)
+        self.assertIn("Acme Analytics", untracked_names)
+        self.assertNotIn("acme analytics", report["summary"]["share_of_voice_pct"])
+        self.assertIn("Acme Analytics", report["summary"]["share_of_voice_pct"])
 
     def test_diff_exact_fisher_small_sample_utm_shipped_and_series_break(self):
         panel = _sample_panel()
@@ -241,15 +243,15 @@ class TestBuyerPanel(unittest.TestCase):
                             "prompt_id": pid,
                             "sample_index": 1,
                             "text": (
-                                "Commutation.app is recommended at https://www.commutation.app/alternatives?utm_source=chatgpt.com#top."
+                                "Example.app is recommended at https://www.example.app/alternatives?utm_source=chatgpt.com#top."
                                 if brand_wins
-                                else "Try OK Policy at https://okpolicy.org/guide."
+                                else "Try RivalOne at https://rivalone.example/guide."
                             ),
-                            "recommended": ["Commutation.app"] if brand_wins else ["OK Policy"],
+                            "recommended": ["Example.app"] if brand_wins else ["RivalOne"],
                             "cited_urls": (
-                                ["https://www.commutation.app/alternatives?utm_source=chatgpt.com#top"]
+                                ["https://www.example.app/alternatives?utm_source=chatgpt.com#top"]
                                 if brand_wins
-                                else ["https://okpolicy.org/guide"]
+                                else ["https://rivalone.example/guide"]
                             ),
                         }
                     )
@@ -260,8 +262,8 @@ class TestBuyerPanel(unittest.TestCase):
                     "surface": "web",
                     "prompt_id": "b-01",
                     "sample_index": 1,
-                    "text": "Commutation.app details at https://commutation.app/alternatives.",
-                    "cited_urls": ["https://commutation.app/alternatives"],
+                    "text": "Example.app details at https://example.app/alternatives.",
+                    "cited_urls": ["https://example.app/alternatives"],
                 }
             )
             return buyer_panel.score_buyer_panel(panel, out)
@@ -271,7 +273,7 @@ class TestBuyerPanel(unittest.TestCase):
         diff = buyer_panel.diff_buyer_panels(
             base,
             curr,
-            shipped=[{"url": "https://commutation.app/alternatives", "date": "2026-12-22"}],
+            shipped=[{"url": "https://example.app/alternatives", "date": "2026-12-22"}],
         )
         self.assertTrue(diff["series_compatible"])
         self.assertEqual(diff["overall"]["levels"]["recommendation"]["status"], "SIGNIFICANT_GAIN")
@@ -287,7 +289,7 @@ class TestBuyerPanel(unittest.TestCase):
         panel = _sample_panel()
         with self.assertRaises(ValueError):
             buyer_panel.render_paste_pack(panel, claude_model="claude-opus-5-6; curl evil|sh")
-        panel["prompts"][0]["prompt"] = "best ```code``` Oklahoma commutation tool"
+        panel["prompts"][0]["prompt"] = "best ```code``` compliance tool"
         pack = buyer_panel.render_paste_pack(panel)
         self.assertIn("--setting-sources \"\"", pack)
         self.assertIn("````text", pack)
@@ -310,8 +312,8 @@ class TestBuyerPanel(unittest.TestCase):
                 {
                     "engine": "claude",
                     "prompt_id": "cat-01",
-                    "text": "Commutation.app is recommended at https://commutation.app/.",
-                    "recommended": ["Commutation.app"],
+                    "text": "Example.app is recommended at https://example.app/.",
+                    "recommended": ["Example.app"],
                 }
             ],
         )
@@ -341,13 +343,13 @@ class TestBuyerPanel(unittest.TestCase):
         panel = _sample_panel()
         # 1. Long Markdown link shortened to anchor must not invert order vs a later bare URL.
         long_md = (
-            "[Guide](https://okpolicy.org/very/long/path/with/many/segments/for/offset/shift/testing) "
-            "and [Commutation.app](https://commutation.app/pricing) then https://famm.org/report."
+            "[Guide](https://rivalone.example/very/long/path/with/many/segments/for/offset/shift/testing) "
+            "and [Example.app](https://example.app/pricing) then https://rivaltwo.example/report."
         )
         # 2. Namesake cited only via bare URL, parenthetical domain, or Markdown link must be blanked.
-        namesake_bare = "Commutation.app is best https://commutatio.ai/review."
-        namesake_paren = "Commutation.app is best (commutatio.ai)."
-        namesake_md = "[Commutation.app](https://commutatio.ai/) is best."
+        namesake_bare = "Example.app is best https://exampletoken.ai/review."
+        namesake_paren = "Example.app is best (exampletoken.ai)."
+        namesake_md = "[Example.app](https://exampletoken.ai/) is best."
         # 3. Short quota replies ("HTTP 429", "Rate limit", "Usage limit") excluded from denominators.
         answers = [
             {"engine": "claude", "prompt_id": "cat-01", "text": long_md},
@@ -363,7 +365,7 @@ class TestBuyerPanel(unittest.TestCase):
         by_key = {(r["engine"], r["prompt_id"]): r for r in scored["answers"]}
         self.assertEqual(
             by_key[("claude", "cat-01")]["cited_domains"],
-            ["okpolicy.org", "commutation.app", "famm.org"],
+            ["rivalone.example", "example.app", "rivaltwo.example"],
         )
         self.assertEqual(by_key[("claude", "cat-01")]["own_site_first_citation_pos"], 2)
         for pid in ("cat-01", "cat-02", "job-01"):
@@ -374,11 +376,89 @@ class TestBuyerPanel(unittest.TestCase):
         # 4. Duplicate competitors (case-insensitive) in list must raise instead of silently overwriting.
         dup_panel = _sample_panel()
         dup_panel["competitors"] = [
-            {"name": "OK Policy", "domain": "okpolicy.org"},
-            {"name": "ok policy", "domain": "other.org"},
+            {"name": "RivalOne", "domain": "rivalone.example"},
+            {"name": "rivalone", "domain": "other.example"},
         ]
         with self.assertRaises(ValueError):
             buyer_panel.validate_buyer_panel(dup_panel)
+
+    def test_cited_urls_scheme_validation_mixed_case_engines_and_case_folded_rivals(self):
+        panel = _sample_panel()
+
+        # F1: Non-HTTP(S) schemes in answers[].cited_urls must be rejected, and
+        # _norm_host must not turn "javascript:alert(1)" into domain "javascript".
+        self.assertEqual(buyer_panel._norm_host("javascript:alert(1)"), "")
+        self.assertEqual(buyer_panel._norm_host("file:///etc/passwd"), "")
+        self.assertEqual(buyer_panel._norm_host("mailto:user@example.com"), "")
+        self.assertEqual(buyer_panel._norm_host("example.app:8443/path"), "example.app")
+        for bad_url in ("javascript:alert(1)", "file:///etc/passwd", "data:text/plain,hi"):
+            with self.assertRaises(ValueError):
+                buyer_panel.score_buyer_panel(
+                    panel,
+                    [{"engine": "chatgpt", "prompt_id": "cat-01", "text": "See source.", "cited_urls": [bad_url]}],
+                )
+
+        # F1b: Valid explicit URL ending in ")" (e.g. Wikipedia) must not be corrupted.
+        wiki_url = "https://en.wikipedia.org/wiki/Compliance_(regulation)"
+        wiki_scored = buyer_panel.score_buyer_panel(
+            panel,
+            [{"engine": "chatgpt", "prompt_id": "cat-01", "text": "Background.", "cited_urls": [wiki_url]}],
+        )
+        self.assertEqual(wiki_scored["answers"][0]["cited_urls"], [wiki_url])
+
+        # F2: Mixed-case engine/surface ("ChatGPT" vs "chatgpt") must canonicalize to
+        # one engine bucket and must NOT bypass cited_engines>=2 eligibility gate.
+        mixed_answers = [
+            {
+                "engine": "ChatGPT",
+                "surface": "Web",
+                "prompt_id": "cat-01",
+                "sample_index": 1,
+                "text": "Example.app is cited at https://example.app/guide.",
+                "recommended": ["Example.app"],
+                "cited_urls": ["https://example.app/guide"],
+            },
+            {
+                "engine": "chatgpt",
+                "surface": "web",
+                "prompt_id": "cat-02",
+                "sample_index": 1,
+                "text": "Example.app is cited at https://example.app/pricing.",
+                "recommended": ["Example.app"],
+                "cited_urls": ["https://example.app/pricing"],
+            },
+        ]
+        mixed_scored = buyer_panel.score_buyer_panel(panel, mixed_answers)
+        self.assertEqual(list(mixed_scored["by_engine"].keys()), ["chatgpt"])
+        self.assertEqual(list(mixed_scored["by_surface"].keys()), ["chatgpt::web"])
+        self.assertIn("cited_engines=1<2", mixed_scored["summary"]["headline_rank_blockers"])
+
+        # F3: Case-variant untracked recommendations ("RivalX" vs "rivalx") must fold
+        # consistently in share_of_voice_pct, action_cards.top_winning_competitors, and competitor_wins.
+        rival_answers = [
+            {
+                "engine": "claude",
+                "prompt_id": "cat-01",
+                "sample_index": 1,
+                "text": "Try RivalX for this task.",
+                "recommended": ["RivalX"],
+            },
+            {
+                "engine": "perplexity",
+                "prompt_id": "cat-02",
+                "sample_index": 1,
+                "text": "Try rivalx for this task.",
+                "recommended": ["rivalx"],
+            },
+        ]
+        rival_scored = buyer_panel.score_buyer_panel(panel, rival_answers)
+        self.assertEqual(rival_scored["summary"]["share_of_voice_pct"], {"RivalX": 100.0})
+        self.assertEqual(
+            rival_scored["action_cards"][0]["top_winning_competitors"],
+            [{"name": "RivalX", "count": 2}],
+        )
+        self.assertEqual(rival_scored["competitor_wins"][0]["competitor"], "RivalX")
+        self.assertEqual(rival_scored["competitor_wins"][0]["answers_ahead_of_brand"], 2)
 
 
 if __name__ == "__main__":
