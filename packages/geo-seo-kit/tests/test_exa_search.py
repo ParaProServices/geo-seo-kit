@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import http.client
 import io
 import json
 import os
 import socket
 import tempfile
 import unittest
+import zlib
 from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
@@ -461,11 +463,12 @@ class ExaSearchTests(unittest.TestCase):
             post_fn=fake_post,
         )
 
-        # 1. dead-cited-urls extracts answers[].cited_urls cleanly with engine='exa'.
+        # 1. dead-cited-urls extracts answers[].cited_urls cleanly with engine='exa' (no double count).
         extracted = cited_urls.extract_domain_cited_urls(exa_report, "example.org")
         self.assertEqual(len(extracted), 1)
         self.assertEqual(extracted[0]["url"], "https://example.org/guide")
         self.assertEqual(extracted[0]["engines"], ["exa"])
+        self.assertEqual(extracted[0]["citation_count"], 1)
 
         # 2. brand-audit score accepts answers[] and flags source_kind='search' explicitly.
         scored = brand_audit.score_brand_audit(
@@ -480,6 +483,186 @@ class ExaSearchTests(unittest.TestCase):
         scored_md = brand_audit._render_score_md(scored)
         self.assertIn("not AI-generated answers", scored_md)
         self.assertIn("Do not present search rows as AI citations", scored_md)
+
+    def test_broken_http_and_gzip_replies_do_not_crash_and_keep_paid_results(self):
+        secret = "exa-secret-broken-reply"
+        for exc in (
+            http.client.IncompleteRead(b"partial"),
+            http.client.BadStatusLine(f"bad status {secret}"),
+            EOFError("Compressed file ended before the end-of-stream marker"),
+            zlib.error("Error -3 while decompressing data"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                calls = []
+
+                def fake_post(url, payload, **_kwargs):
+                    calls.append(payload["query"])
+                    if payload["query"] == "q2":
+                        raise exc
+                    return JsonPostResult(
+                        status=200,
+                        headers={},
+                        body=_ok_payload(
+                            [{"url": f"https://example.org/{payload['query']}", "title": payload["query"]}]
+                        ),
+                        url=url,
+                    )
+
+                report = exa_search.run_exa_search(
+                    [{"prompt": "q1"}, {"prompt": "q2"}, {"prompt": "q3"}],
+                    max_budget_usd=0.05,
+                    api_key=secret,
+                    post_fn=fake_post,
+                )
+                self.assertEqual(calls, ["q1", "q2", "q3"])
+                self.assertEqual(report["summary"]["succeeded"], 2)
+                self.assertEqual(report["summary"]["failed"], 1)
+                self.assertEqual(report["answers"][0]["cited_urls"], ["https://example.org/q1"])
+                self.assertEqual(report["answers"][1]["error"]["code"], "transport_error")
+                self.assertEqual(report["answers"][2]["cited_urls"], ["https://example.org/q3"])
+                self.assertEqual(report["budget"]["requests_used"], 3)
+                self.assertAlmostEqual(report["budget"]["cost_usd_used"], 0.021, places=6)
+                self.assertNotIn(secret, json.dumps(report))
+
+    def test_output_paths_validated_before_live_calls_and_stdout_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            qfile = root / "questions.txt"
+            qfile.write_text("q1\nq2\n", encoding="utf-8")
+            existing_dir = root / "adir"
+            existing_dir.mkdir()
+            missing_parent_out = root / "no-such-dir" / "out.json"
+
+            bad_cases = [
+                ["--questions-file", str(qfile), "--json-out", str(qfile)],
+                ["--questions-file", str(qfile), "--json-out", str(root / "same.out"), "--md-out", str(root / "same.out")],
+                ["--questions-file", str(qfile), "--json-out", str(missing_parent_out)],
+                ["--questions-file", str(qfile), "--json-out", str(existing_dir)],
+            ]
+            for extra_args in bad_cases:
+                with self.subTest(args=extra_args):
+                    with (
+                        patch.dict(os.environ, {"EXA_API_KEY": "test-key"}, clear=True),
+                        patch.object(exa_search, "post_json") as post_mock,
+                    ):
+                        out, err = io.StringIO(), io.StringIO()
+                        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                            rc = cli.main(["exa-search", "--max-budget-usd", "0.05", *extra_args])
+                    self.assertEqual(rc, 2)
+                    post_mock.assert_not_called()
+
+            # If writing still fails after paid calls, JSON report is printed to stdout.
+            out_path = root / "report.json"
+
+            def fake_post(url, _payload, **_kwargs):
+                return JsonPostResult(
+                    status=200,
+                    headers={},
+                    body=_ok_payload([{"url": "https://example.org/saved", "title": "Saved"}]),
+                    url=url,
+                )
+
+            with (
+                patch.dict(os.environ, {"EXA_API_KEY": "test-key"}, clear=True),
+                patch.object(exa_search, "post_json", side_effect=fake_post),
+                patch.object(exa_search, "emit", side_effect=OSError("disk full")),
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = cli.main(
+                        [
+                            "exa-search",
+                            "--question",
+                            "q1",
+                            "--max-budget-usd",
+                            "0.05",
+                            "--json-out",
+                            str(out_path),
+                        ]
+                    )
+            self.assertEqual(rc, 2)
+            fallback = json.loads(out.getvalue())
+            self.assertEqual(fallback["answers"][0]["cited_urls"], ["https://example.org/saved"])
+            self.assertIn("disk full", err.getvalue())
+
+    def test_max_requests_requires_positive_integer(self):
+        with patch.object(exa_search, "post_json") as post_mock:
+            for bad_max in (0, -1, False):
+                for dry in (True, False):
+                    with self.subTest(max_requests=bad_max, dry_run=dry):
+                        with self.assertRaisesRegex(ValueError, "max_requests must be an integer >= 1"):
+                            exa_search.run_exa_search(
+                                [{"prompt": "q1"}],
+                                max_budget_usd=0.05,
+                                max_requests=bad_max,
+                                dry_run=dry,
+                                api_key="test-key",
+                                post_fn=post_mock,
+                            )
+            post_mock.assert_not_called()
+
+    def test_per_type_default_timeouts_and_explicit_override(self):
+        seen_timeouts: dict[str, float] = {}
+
+        def fake_post(url, payload, **kwargs):
+            seen_timeouts[payload["type"]] = kwargs["timeout"]
+            return JsonPostResult(status=200, headers={}, body=_ok_payload([]), url=url)
+
+        expected = {
+            "auto": 15.0,
+            "lite": 15.0,
+            "fast": 15.0,
+            "instant": 15.0,
+            "deep": 30.0,
+            "deep-lite": 30.0,
+            "deep-reasoning": 60.0,
+        }
+        for stype, want in expected.items():
+            exa_search.run_exa_search(
+                [{"prompt": f"q-{stype}"}],
+                search_type=stype,
+                max_budget_usd=0.05,
+                api_key="test-key",
+                post_fn=fake_post,
+            )
+            self.assertEqual(seen_timeouts[stype], want)
+
+        # Explicit timeout overrides per-type default.
+        exa_search.run_exa_search(
+            [{"prompt": "q-override"}],
+            search_type="deep-reasoning",
+            timeout=45.0,
+            max_budget_usd=0.05,
+            api_key="test-key",
+            post_fn=fake_post,
+        )
+        self.assertEqual(seen_timeouts["deep-reasoning"], 45.0)
+
+    def test_malformed_result_urls_skipped_without_aborting_paid_run(self):
+        def fake_post(url, _payload, **_kwargs):
+            return JsonPostResult(
+                status=200,
+                headers={},
+                body=_ok_payload(
+                    [
+                        {"url": "https://[invalid-ipv6/path", "title": "Bad IPv6"},
+                        {"url": "https://example.org:99999/bad-port", "title": "Bad Port"},
+                        {"url": "https://example.org/good", "title": "Good Page"},
+                    ]
+                ),
+                url=url,
+            )
+
+        report = exa_search.run_exa_search(
+            [{"prompt": "q1"}],
+            domain="example.org",
+            max_budget_usd=0.05,
+            api_key="test-key",
+            post_fn=fake_post,
+        )
+        self.assertEqual(report["summary"]["succeeded"], 1)
+        self.assertEqual(report["answers"][0]["cited_urls"], ["https://example.org/good"])
+        self.assertTrue(report["answers"][0]["own_domain_found"])
 
 
 if __name__ == "__main__":

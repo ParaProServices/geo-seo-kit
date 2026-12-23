@@ -8,10 +8,13 @@ search hits as AI citations.
 
 from __future__ import annotations
 
+import http.client
+import json
 import math
 import os
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +24,7 @@ from urllib.parse import urlsplit
 from .budget_guard import BudgetExceededError, SpendGuard
 from .common import (
     decode_json,
+    distinct,
     emit,
     md,
     read_json,
@@ -65,10 +69,38 @@ BASE_COST_PER_REQUEST_USD: dict[str, float] = {
     "deep": 0.012,
     "deep-reasoning": 0.015,
 }
+# Per-type default timeouts (Exa documents 3-12s for deep and 12-40s for deep-reasoning).
+DEFAULT_TIMEOUT_BY_TYPE: dict[str, float] = {
+    "lite": DEFAULT_TIMEOUT,
+    "instant": DEFAULT_TIMEOUT,
+    "auto": DEFAULT_TIMEOUT,
+    "fast": DEFAULT_TIMEOUT,
+    "deep-lite": 30.0,
+    "deep": 30.0,
+    "deep-reasoning": 60.0,
+}
 EXTRA_RESULT_COST_USD = 0.001
 BASE_INCLUDED_RESULTS = 10
 MAX_NUM_RESULTS = 100
 _FATAL_HTTP_STATUSES = frozenset({401, 402, 429})
+_TRANSPORT_ERRORS = (
+    OSError,
+    zlib.error,
+    http.client.HTTPException,
+    ValueError,
+    LookupError,
+    EOFError,
+    OverflowError,
+)
+
+
+def default_timeout_for_type(search_type: str) -> float:
+    """Return the default per-request timeout in seconds for an Exa search type."""
+    require(
+        search_type in DEFAULT_TIMEOUT_BY_TYPE,
+        f"Unsupported Exa search type: {search_type!r}",
+    )
+    return DEFAULT_TIMEOUT_BY_TYPE[search_type]
 
 
 def _utc_now() -> str:
@@ -108,10 +140,14 @@ def normalize_domain(domain: str | None) -> str | None:
 
 def host_matches_domain(url: str, target_domain: str) -> bool:
     """Return True when an http(s) URL belongs to target_domain or a subdomain."""
-    parsed = urlsplit(str(url or "").strip())
-    if parsed.scheme.lower() not in ("http", "https"):
+    try:
+        parsed = urlsplit(str(url or "").strip())
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        _ = parsed.port
+    except ValueError:
         return False
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if host.startswith("www."):
         host = host[4:]
     return bool(host) and (host == target_domain or host.endswith("." + target_domain))
@@ -220,7 +256,13 @@ def _normalize_results(
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or "").strip()
-        scheme = urlsplit(url).scheme.lower()
+        try:
+            parsed = urlsplit(url)
+            scheme = parsed.scheme.lower()
+            _ = parsed.hostname
+            _ = parsed.port
+        except ValueError:
+            continue
         if scheme not in ("http", "https"):
             continue
         entry: dict[str, Any] = {
@@ -308,7 +350,7 @@ def _call_exa_once(
         "own_domain_position": None,
         "own_domain_urls": [],
         "cited_urls": [],
-        "results": [],
+        "search_results": [],
         "answer": "",
         "error": None,
     }
@@ -332,7 +374,7 @@ def _call_exa_once(
             "message": _redact_secret(str(exc) or "Request timed out", api_key),
         }
         return base, None, False
-    except (OSError, ValueError) as exc:
+    except _TRANSPORT_ERRORS as exc:
         base["elapsed_ms"] = round((time.monotonic() - started) * 1000.0, 2)
         base["error"] = {
             "code": "transport_error",
@@ -380,7 +422,7 @@ def _call_exa_once(
             "own_domain_position": own_pos,
             "own_domain_urls": own_urls,
             "cited_urls": cited_urls,
-            "results": results,
+            "search_results": results,
             "answer": _format_search_summary(results),
         }
     )
@@ -395,7 +437,7 @@ def _build_summary(
 ) -> dict[str, Any]:
     succeeded = [row for row in answers if row["error"] is None]
     failed = [row for row in answers if row["error"] is not None]
-    total_results = sum(len(row["results"]) for row in succeeded)
+    total_results = sum(len(row["search_results"]) for row in succeeded)
     times = [row["search_time_ms"] for row in succeeded if row["search_time_ms"] is not None]
     avg_time = round(sum(times) / len(times), 2) if times else None
 
@@ -478,17 +520,25 @@ def run_exa_search(
     max_budget_usd: float | None = None,
     max_requests: int | None = None,
     dry_run: bool = False,
-    timeout: float = DEFAULT_TIMEOUT,
+    timeout: float | None = None,
     api_key: str | None = None,
     post_fn: Any = None,
 ) -> dict[str, Any]:
     """Run (or dry-run) guarded Exa web searches with per-call spend reservation."""
     require(bool(questions), "At least one question is required")
+    if max_requests is not None:
+        require(
+            not isinstance(max_requests, bool)
+            and isinstance(max_requests, int)
+            and max_requests >= 1,
+            "max_requests must be an integer >= 1",
+        )
+    effective_timeout = default_timeout_for_type(search_type) if timeout is None else timeout
     require(
-        not isinstance(timeout, bool)
-        and isinstance(timeout, (int, float))
-        and math.isfinite(timeout)
-        and timeout > 0,
+        not isinstance(effective_timeout, bool)
+        and isinstance(effective_timeout, (int, float))
+        and math.isfinite(effective_timeout)
+        and effective_timeout > 0,
         "timeout must be a finite number > 0",
     )
     target_domain = normalize_domain(domain)
@@ -507,6 +557,7 @@ def run_exa_search(
             "search_type": search_type,
             "num_results": num_results,
             "include_highlights": include_highlights,
+            "timeout_seconds": float(effective_timeout),
             "searched_at": searched_at,
             "pricing_estimate": _make_pricing_block(search_type, num_results, len(questions), 0.0),
             "budget": {
@@ -553,7 +604,7 @@ def run_exa_search(
             search_type=search_type,
             num_results=num_results,
             include_highlights=include_highlights,
-            timeout=timeout,
+            timeout=float(effective_timeout),
             api_key=resolved_key,
             post_fn=sender,
         )
@@ -582,6 +633,7 @@ def run_exa_search(
         "search_type": search_type,
         "num_results": num_results,
         "include_highlights": include_highlights,
+        "timeout_seconds": float(effective_timeout),
         "searched_at": searched_at,
         "pricing_estimate": _make_pricing_block(
             search_type, num_results, len(questions), reported_total
@@ -635,9 +687,25 @@ def render_markdown(report: dict[str, Any]) -> str:
             status = "ok" if row["error"] is None else row["error"]["code"]
             pos = row["own_domain_position"] if row["own_domain_position"] is not None else "-"
             lines.append(
-                f"| {idx} | {md(row['prompt'])} | {len(row['results'])} | {pos} | {md(status)} |"
+                f"| {idx} | {md(row['prompt'])} | {len(row['search_results'])} | {pos} | {md(status)} |"
             )
     return "\n".join(lines) + "\n"
+
+
+def _validate_output_paths(args, inputs: list[Path]) -> None:
+    out_paths = [p for p in (args.md_out, args.json_out) if p is not None]
+    if not out_paths:
+        return
+    distinct(*out_paths)
+    in_resolved = {p.resolve() for p in inputs if p is not None}
+    require(
+        all(p.resolve() not in in_resolved for p in out_paths),
+        "Choose distinct input and output paths",
+    )
+    for path in out_paths:
+        require(not path.is_dir(), f"Output path is a directory: {path}")
+        parent = path.parent
+        require(parent.exists() and parent.is_dir(), f"Output directory does not exist: {parent}")
 
 
 def configure(parser) -> None:
@@ -682,7 +750,7 @@ def configure(parser) -> None:
     parser.add_argument(
         "--max-requests",
         type=int,
-        help="Optional maximum number of Exa API requests to execute",
+        help="Optional maximum number of Exa API requests to execute (>= 1)",
     )
     parser.add_argument(
         "--dry-run",
@@ -692,14 +760,19 @@ def configure(parser) -> None:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=DEFAULT_TIMEOUT,
-        help=f"Per-request HTTPS timeout in seconds (default: {DEFAULT_TIMEOUT:g})",
+        default=None,
+        help=(
+            "Per-request HTTPS timeout in seconds "
+            "(default: 15 for auto/fast/lite/instant, 30 for deep/deep-lite, 60 for deep-reasoning)"
+        ),
     )
     report_options(parser)
 
 
 def run(args) -> int:
     questions = load_questions(args.questions_file, args.question)
+    inputs = [args.questions_file] if args.questions_file is not None else []
+    _validate_output_paths(args, inputs)
     unit_cost = estimate_request_cost_usd(args.search_type, args.num_results)
     estimated_total = round(unit_cost * len(questions), 6)
     print(
@@ -718,8 +791,14 @@ def run(args) -> int:
         dry_run=args.dry_run,
         timeout=args.timeout,
     )
-    inputs = [args.questions_file] if args.questions_file is not None else []
-    emit(args, report, render_markdown(report), inputs=inputs)
+    try:
+        emit(args, report, render_markdown(report), inputs=inputs)
+    except (OSError, ValueError) as exc:
+        if not report["dry_run"]:
+            print(json.dumps(report, indent=2, allow_nan=False))
+            print(f"exa-search: failed to write output file ({exc}); wrote JSON report to stdout", file=sys.stderr)
+            return 2
+        raise
     if report["dry_run"]:
         return 0
     if report["stopped_reason"] or report["summary"]["failed"] > 0:
