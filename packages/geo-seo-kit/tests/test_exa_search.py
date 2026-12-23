@@ -664,6 +664,62 @@ class ExaSearchTests(unittest.TestCase):
         self.assertEqual(report["answers"][0]["cited_urls"], ["https://example.org/good"])
         self.assertTrue(report["answers"][0]["own_domain_found"])
 
+    def test_search_exa_once_forwards_objective_omits_default_num_results_and_enforces_guard(self):
+        from parapro_aeo.budget_guard import SpendGuard
+
+        seen_bodies = []
+
+        def fake_post(url, payload, **_kwargs):
+            seen_bodies.append(payload)
+            return JsonPostResult(
+                status=200,
+                headers={"content-type": "application/json"},
+                body=_ok_payload(
+                    [{"url": "https://example.org/docs", "title": "Docs", "highlights": ["Hi"]}]
+                ),
+                url=url,
+            )
+
+        guard = SpendGuard(max_budget_usd=0.010, max_requests=0, allow_write=False)
+        res = exa_search.search_exa_once(
+            query="official python docs",
+            objective="Rank primary reference docs first.",
+            target_domain="example.org",
+            search_type="auto",
+            num_results=None,
+            api_key="test-key",
+            guard=guard,
+            post_fn=fake_post,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["source_kind"], "web_search")
+        self.assertIs(res["is_ai_citation"], False)
+        self.assertTrue(res["own_domain_found"])
+        self.assertEqual(
+            seen_bodies[0],
+            {
+                "query": "official python docs",
+                "type": "auto",
+                "objective": "Rank primary reference docs first.",
+                "contents": {"highlights": True},
+            },
+        )
+        self.assertNotIn("numResults", seen_bodies[0])
+
+        # Second auto call ($0.007) pushes total to $0.014 > $0.010 -> refused before post_fn!
+        over = exa_search.search_exa_once(
+            query="second query",
+            objective="verify refusal before network",
+            search_type="auto",
+            num_results=None,
+            api_key="test-key",
+            guard=guard,
+            post_fn=fake_post,
+        )
+        self.assertFalse(over["ok"])
+        self.assertEqual(over["error"]["code"], "budget_exceeded")
+        self.assertEqual(len(seen_bodies), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

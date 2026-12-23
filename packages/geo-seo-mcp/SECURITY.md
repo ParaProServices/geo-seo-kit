@@ -17,6 +17,14 @@ Twenty-nine tools analyze input in memory. Only `aeo_lint_url` and `aeo_check_so
 
 Use network egress controls to enforce local policy. IP classification cannot identify private services on publicly addressed networks or ensure that a selected site is an authoritative source. Restrict access to approved destinations in sensitive environments.
 
+## Optional online Exa search
+
+When started with `--online --max-budget-usd <USD>` and `EXA_API_KEY` set in the environment, the server also exposes `aeo_web_search_exa`. Without all three at startup, `aeo_web_search_exa` is disabled and zero Exa requests are made.
+
+- Outbound Exa traffic is pinned to `https://api.exa.ai/search` (HTTPS port 443, redirects refused, zero automatic retries, `EXA_API_KEY` sent only in the `x-api-key` header and redacted from errors and output).
+- Both `query` and `objective` are transmitted to Exa and may be retained or used under Exa's Terms of Service. Never pass private, personal, or confidential information in either field.
+- `--max-budget-usd` is enforced per server process and resets to `$0.00` on restart; tool callers cannot raise or bypass the limit, and requests that would exceed it are refused before any network call.
+
 ## Reporting
 
 Report issues privately to the distributor through its established security reporting channel. Include the package version, Python version and a minimal synthetic example. Exclude access tokens, personal information, private hosts and captured production responses.

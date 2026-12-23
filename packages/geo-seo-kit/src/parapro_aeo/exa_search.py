@@ -218,14 +218,21 @@ def _redact_secret(text: str, secret: str) -> str:
 def _build_request_body(
     prompt: str,
     search_type: str,
-    num_results: int,
+    num_results: int | None,
     include_highlights: bool,
+    *,
+    objective: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "query": prompt,
         "type": search_type,
-        "numResults": num_results,
     }
+    if objective is not None:
+        clean_objective = objective.strip()
+        if clean_objective:
+            body["objective"] = clean_objective
+    if num_results is not None:
+        body["numResults"] = num_results
     if include_highlights:
         body["contents"] = {"highlights": True}
     return body
@@ -325,16 +332,23 @@ def _call_exa_once(
     *,
     target_domain: str | None,
     search_type: str,
-    num_results: int,
+    num_results: int | None,
     include_highlights: bool,
     timeout: float,
     api_key: str,
     post_fn: Any,
+    objective: str | None = None,
 ) -> tuple[dict[str, Any], float | None, bool]:
     """Execute one guarded Exa /search request with no automatic retries."""
     started = time.monotonic()
     searched_at = _utc_now()
-    body = _build_request_body(item["prompt"], search_type, num_results, include_highlights)
+    body = _build_request_body(
+        item["prompt"],
+        search_type,
+        num_results,
+        include_highlights,
+        objective=objective,
+    )
     base: dict[str, Any] = {
         "prompt": item["prompt"],
         "engine": "exa",
@@ -427,6 +441,168 @@ def _call_exa_once(
         }
     )
     return base, reported_cost, False
+
+
+MAX_OBJECTIVE_CHARS = 4096
+
+
+def _classify_exa_error_code(err: dict[str, Any]) -> str:
+    status = err.get("status")
+    if status == 402:
+        return "out_of_credits"
+    if status in (401, 403):
+        return "auth_error"
+    if status == 429:
+        return "rate_limited"
+    if status in (400, 422):
+        return "invalid_request"
+    if isinstance(status, int) and status >= 500:
+        return "service_unavailable"
+    return str(err.get("code") or "exa_error")
+
+
+def search_exa_once(
+    *,
+    query: str,
+    objective: str | None = None,
+    target_domain: str | None = None,
+    search_type: str = "auto",
+    num_results: int | None = None,
+    include_highlights: bool = True,
+    timeout: float | None = None,
+    api_key: str,
+    guard: SpendGuard,
+    post_fn: Any = post_json,
+) -> dict[str, Any]:
+    """Execute one spend-guarded Exa /search call and return a normalized result dict.
+
+    Reuses the same request builder, host-pinned HTTPS transport, error parser,
+    secret redaction, and SpendGuard accounting as ``geo-seo exa-search``.
+    Never performs automatic retries.
+    """
+    clean_query = str(query).strip() if isinstance(query, str) else ""
+    require(bool(clean_query), "query must be a non-empty string")
+    clean_objective: str | None = None
+    if objective is not None:
+        require(isinstance(objective, str), "objective must be a string")
+        clean_objective = objective.strip()
+        require(bool(clean_objective), "objective must not be blank")
+        require(
+            len(clean_objective) <= MAX_OBJECTIVE_CHARS,
+            f"objective must be at most {MAX_OBJECTIVE_CHARS} characters",
+        )
+    require(search_type in SEARCH_TYPES, f"Unsupported Exa search type: {search_type!r}")
+    if num_results is not None:
+        require(
+            not isinstance(num_results, bool)
+            and isinstance(num_results, int)
+            and 1 <= num_results <= MAX_NUM_RESULTS,
+            f"num_results must be an integer between 1 and {MAX_NUM_RESULTS}",
+        )
+    effective_timeout = (
+        default_timeout_for_type(search_type) if timeout is None else float(timeout)
+    )
+    require(
+        math.isfinite(effective_timeout) and effective_timeout > 0,
+        "timeout must be a positive number",
+    )
+    require(isinstance(api_key, str) and bool(api_key.strip()), f"{EXA_API_KEY_ENV} is required")
+    clean_key = api_key.strip()
+    clean_domain = normalize_domain(target_domain)
+
+    effective_num_results = (
+        num_results if num_results is not None else BASE_INCLUDED_RESULTS
+    )
+    estimated_cost = estimate_request_cost_usd(search_type, effective_num_results)
+
+    try:
+        guard.charge(action="exa_search", cost_usd=estimated_cost, requests=1, is_write=False)
+    except BudgetExceededError as exc:
+        return {
+            "ok": False,
+            "engine": "exa",
+            "source_kind": "web_search",
+            "is_ai_citation": False,
+            "query": clean_query,
+            "search_type": search_type,
+            "resolved_search_type": None,
+            "request_id": None,
+            "search_time_ms": None,
+            "elapsed_ms": 0.0,
+            "estimated_cost_usd": estimated_cost,
+            "cost_dollars": None,
+            "target_domain": clean_domain,
+            "own_domain_found": None,
+            "own_domain_position": None,
+            "own_domain_urls": [],
+            "result_count": 0,
+            "results": [],
+            "pricing_as_of": PRICING_AS_OF,
+            "pricing_url": PRICING_URL,
+            "pricing_notice": PRICING_NOTICE,
+            "disclosure": SEARCH_DISCLOSURE,
+            "budget": guard.summary(),
+            "error": {
+                "code": "budget_exceeded",
+                "http_status": None,
+                "tag": None,
+                "message": str(exc),
+            },
+        }
+
+    row, reported_cost, _fatal = _call_exa_once(
+        {"prompt": clean_query},
+        target_domain=clean_domain,
+        search_type=search_type,
+        num_results=num_results,
+        include_highlights=include_highlights,
+        timeout=effective_timeout,
+        api_key=clean_key,
+        post_fn=post_fn,
+        objective=clean_objective,
+    )
+    if reported_cost is not None and reported_cost > estimated_cost:
+        overage = float(Decimal(str(reported_cost)) - Decimal(str(estimated_cost)))
+        if overage > 0:
+            guard.reconcile(action="exa_search_reconcile", additional_cost_usd=overage)
+
+    raw_error = row["error"]
+    error_out: dict[str, Any] | None = None
+    if raw_error is not None:
+        error_out = {
+            "code": _classify_exa_error_code(raw_error),
+            "http_status": raw_error.get("status"),
+            "tag": raw_error.get("tag"),
+            "message": raw_error.get("message"),
+        }
+
+    results = row["search_results"]
+    return {
+        "ok": error_out is None,
+        "engine": "exa",
+        "source_kind": "web_search",
+        "is_ai_citation": False,
+        "query": clean_query,
+        "search_type": search_type,
+        "resolved_search_type": row["resolved_search_type"],
+        "request_id": row["request_id"],
+        "search_time_ms": row["search_time_ms"],
+        "elapsed_ms": row["elapsed_ms"],
+        "estimated_cost_usd": estimated_cost,
+        "cost_dollars": row["cost_dollars"],
+        "target_domain": clean_domain,
+        "own_domain_found": row["own_domain_found"],
+        "own_domain_position": row["own_domain_position"],
+        "own_domain_urls": row["own_domain_urls"],
+        "result_count": len(results),
+        "results": results,
+        "pricing_as_of": PRICING_AS_OF,
+        "pricing_url": PRICING_URL,
+        "pricing_notice": PRICING_NOTICE,
+        "disclosure": SEARCH_DISCLOSURE,
+        "budget": guard.summary(),
+        "error": error_out,
+    }
 
 
 def _build_summary(

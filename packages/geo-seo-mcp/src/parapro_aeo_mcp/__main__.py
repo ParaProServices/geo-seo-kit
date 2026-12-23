@@ -1,6 +1,8 @@
 """MCP stdio with optional request-by-request Content-Length compatibility."""
 
 import json
+import math
+import os
 import sys
 
 from parapro_aeo.bounded.content import reject_constant
@@ -13,6 +15,10 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_MESSAGE = 4 * 1024 * 1024
 MAX_ID_BYTES = 256
 MAX_TOOL_RESPONSE_BYTES = 2_097_152
+USAGE_LINE = (
+    "Usage: geo-seo-mcp [--help | --version | --self-test] "
+    "[--online [--max-budget-usd <USD>]]"
+)
 
 
 def unique_object(pairs):
@@ -35,8 +41,12 @@ def tool_result(data, failed=False):
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, *, online_tool=None):
         self.state = "new"
+        self._online_tool = online_tool
+        self._online_tool_name = (
+            online_tool.descriptor()["name"] if online_tool is not None else None
+        )
 
     def handle(self, message):
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -91,6 +101,8 @@ class Session:
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "geo-seo-mcp", "version": __version__},
             }
+            if self._online_tool is not None:
+                result["instructions"] = self._online_tool.instructions()
             self.state = "initializing"
         elif method not in ("tools/list", "tools/call"):
             return error(-32601, "Method not found", rid)
@@ -99,7 +111,10 @@ class Session:
         elif method == "tools/list":
             if "cursor" in params:
                 return error(-32602, "Unknown cursor", rid)
-            result = {"tools": catalogue()}
+            tools = catalogue()
+            if self._online_tool is not None:
+                tools.append(self._online_tool.descriptor())
+            result = {"tools": tools}
         else:
             return self._call_tool(params, rid)
         return {"jsonrpc": "2.0", "id": rid, "result": result}
@@ -107,10 +122,19 @@ class Session:
     def _call_tool(self, params, rid):
         name = params.get("name")
         arguments = params.get("arguments", {})
-        if not isinstance(name, str) or name not in TOOLS or not isinstance(arguments, dict):
+        is_online = self._online_tool is not None and name == self._online_tool_name
+        if (
+            not isinstance(name, str)
+            or (name not in TOOLS and not is_online)
+            or not isinstance(arguments, dict)
+        ):
             return error(-32602, "Invalid tool name or arguments", rid)
         try:
-            result = tool_result(call(name, arguments))
+            if is_online:
+                payload, failed = self._online_tool.call(arguments)
+                result = tool_result(payload, failed)
+            else:
+                result = tool_result(call(name, arguments))
         except DeadlineExceededError:
             result = tool_result(
                 {"error": "Tool execution exceeded deadline", "error_type": "DeadlineExceededError"},
@@ -180,8 +204,8 @@ def _check_json_depth(text: str, limit: int = MAX_JSON_DEPTH) -> None:
             depth -= 1
 
 
-def serve(source, sink):
-    session = Session()
+def serve(source, sink, *, online_tool=None):
+    session = Session(online_tool=online_tool)
     while first := source.readline(MAX_MESSAGE + 2):
         framed = first.lower().startswith(b"content-length:")
         if framed:
@@ -218,8 +242,111 @@ def serve(source, sink):
             write(sink, response, framed)
 
 
-def self_test():
-    session = Session()
+def _parse_budget_value(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid --max-budget-usd value: {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("--max-budget-usd must be a finite number greater than 0")
+    return value
+
+
+def _parse_cli_args(args: list[str]) -> dict[str, object]:
+    if args in (["-h"], ["--help"]):
+        return {"action": "help"}
+    if args == ["--version"]:
+        return {"action": "version"}
+
+    self_test_flag = False
+    online = False
+    max_budget_usd: float | None = None
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--self-test":
+            self_test_flag = True
+        elif arg == "--online":
+            online = True
+        elif arg == "--max-budget-usd":
+            if max_budget_usd is not None:
+                raise ValueError("--max-budget-usd may only be passed once")
+            if idx + 1 >= len(args):
+                raise ValueError("--max-budget-usd requires a USD value")
+            idx += 1
+            max_budget_usd = _parse_budget_value(args[idx])
+        elif arg.startswith("--max-budget-usd="):
+            if max_budget_usd is not None:
+                raise ValueError("--max-budget-usd may only be passed once")
+            max_budget_usd = _parse_budget_value(arg.split("=", 1)[1])
+        else:
+            raise ValueError(USAGE_LINE)
+        idx += 1
+
+    if max_budget_usd is not None and not online:
+        raise ValueError("--max-budget-usd requires --online")
+
+    return {
+        "action": "self_test" if self_test_flag else "serve",
+        "online": online,
+        "max_budget_usd": max_budget_usd,
+    }
+
+
+def _missing_online_notice(missing_key: bool, missing_budget: bool, max_budget_usd) -> tuple[str, str]:
+    if missing_key and missing_budget:
+        return "EXA_API_KEY and --max-budget-usd are missing", "EXA_API_KEY=unset, max_budget_usd=unset"
+    if missing_key:
+        return "EXA_API_KEY is missing", f"EXA_API_KEY=unset, max_budget_usd={max_budget_usd:.4f}"
+    return "--max-budget-usd is missing", "EXA_API_KEY=set, max_budget_usd=unset"
+
+
+def _resolve_online_tool(
+    *,
+    online: bool,
+    max_budget_usd: float | None,
+    environ=None,
+    stderr=None,
+    post_fn=None,
+):
+    if not online:
+        return None, None
+    env = os.environ if environ is None else environ
+    err_stream = sys.stderr if stderr is None else stderr
+    api_key = str(env.get("EXA_API_KEY") or "").strip()
+    if not api_key or max_budget_usd is None:
+        detail, reason = _missing_online_notice(not api_key, max_budget_usd is None, max_budget_usd)
+        print(
+            f"geo-seo-mcp: --online enabled, but {detail}; "
+            "aeo_web_search_exa is off (31 default tools active).",
+            file=err_stream,
+        )
+        return None, reason
+    from parapro_aeo.exa_mcp import OnlineExaTool
+
+    kwargs = {"max_budget_usd": max_budget_usd, "api_key": api_key}
+    if post_fn is not None:
+        kwargs["post_fn"] = post_fn
+    return OnlineExaTool(**kwargs), None
+
+
+def _self_test_summary(count: int, online_tool, online_requested: bool, missing_reason) -> str:
+    if online_tool is not None:
+        return (
+            f"OK {count} tools (online Exa search enabled; EXA_API_KEY=set; "
+            f"max_budget_usd={online_tool.max_budget_usd:.4f}; "
+            "per-process spending limit resets to $0.00 on restart)"
+        )
+    if online_requested:
+        return (
+            f"OK {count} tools (online requested, aeo_web_search_exa off: "
+            f"{missing_reason}; per-process spending limit resets to $0.00 on restart)"
+        )
+    return f"OK {count} tools"
+
+
+def self_test(*, online_tool=None, online_requested=False, missing_reason=None):
+    session = Session(online_tool=online_tool)
     init = session.handle(
         {
             "jsonrpc": "2.0",
@@ -237,8 +364,9 @@ def self_test():
     session.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
     listed = session.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     tools = (listed or {}).get("result", {}).get("tools", [])
-    if len(tools) != len(TOOLS):
-        return False, f"expected {len(TOOLS)} tools, got {len(tools)}"
+    expected_count = len(TOOLS) + (1 if online_tool is not None else 0)
+    if len(tools) != expected_count:
+        return False, f"expected {expected_count} tools, got {len(tools)}"
     called = session.handle(
         {
             "jsonrpc": "2.0",
@@ -247,32 +375,49 @@ def self_test():
             "params": {"name": "aeo_lint_html", "arguments": {"html": "<h1>Hello</h1>"}},
         }
     )
-    result = (called or {}).get("result", {})
-    if result.get("isError") is not False:
+    if (called or {}).get("result", {}).get("isError") is not False:
         return False, "aeo_lint_html failed"
-    return True, f"OK {len(tools)} tools"
+    return True, _self_test_summary(len(tools), online_tool, online_requested, missing_reason)
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
-    if args in (["-h"], ["--help"]):
-        print("Usage: geo-seo-mcp [--help | --version | --self-test]")
+    try:
+        parsed = _parse_cli_args(args)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from None
+
+    action = parsed["action"]
+    if action == "help":
+        print(USAGE_LINE)
         print("Runs the read-only AEO MCP server over stdio when invoked without flags.")
+        print(
+            "Pass --online --max-budget-usd <USD> with EXA_API_KEY set to also "
+            "expose the optional paid Exa web search tool (aeo_web_search_exa). "
+            "The spending limit is per server process and resets to $0.00 on restart."
+        )
         return
-    if args == ["--version"]:
+    if action == "version":
         print(f"geo-seo-mcp {__version__}")
         return
-    if args == ["--self-test"]:
-        ok, message = self_test()
+
+    online_tool, missing_reason = _resolve_online_tool(
+        online=bool(parsed["online"]),
+        max_budget_usd=parsed["max_budget_usd"],
+    )
+    if action == "self_test":
+        ok, message = self_test(
+            online_tool=online_tool,
+            online_requested=bool(parsed["online"]),
+            missing_reason=missing_reason,
+        )
         print(message)
         if not ok:
             raise SystemExit(1)
         return
-    if args:
-        print("Usage: geo-seo-mcp [--help | --version | --self-test]", file=sys.stderr)
-        raise SystemExit(2)
     try:
-        serve(sys.stdin.buffer, sys.stdout.buffer)
+        serve(sys.stdin.buffer, sys.stdout.buffer, online_tool=online_tool)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
 

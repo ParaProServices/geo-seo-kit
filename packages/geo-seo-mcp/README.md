@@ -698,6 +698,22 @@ Scores organization and contact proof, primary citations, editorial transparency
 
 Reports conversion, revenue per user and D7/D30 retention by engine. Supply pseudonymous identifiers and a reference date or timestamp.
 
+## Optional online web search (Exa)
+
+The optional `aeo_web_search_exa` tool is **off by default**. With no flags — or if `--online` is passed without `EXA_API_KEY` or without `--max-budget-usd` — the server keeps its default 31 tools and makes no Exa network calls. When `--online` is passed with a missing key or spending limit, the server prints one line to `stderr` naming what is missing and noting that `aeo_web_search_exa` is off (the API key value is never printed).
+
+Turn the tool on at startup only:
+
+```sh
+EXA_API_KEY=your-key geo-seo-mcp --online --max-budget-usd 0.25
+geo-seo-mcp --self-test --online --max-budget-usd 0.25
+```
+
+- **Per-process spending limit:** `--max-budget-usd` caps estimated and reconciled Exa spend for the current server process only and **resets to `$0.00` on every server restart**. Tool callers cannot pass or raise the spending limit. Requests that would exceed the cap are refused before any network call, with zero automatic retries.
+- **Web search results, not AI citations:** `aeo_web_search_exa` returns Exa web search results (`source_kind: "web_search"`, `is_ai_citation: false`), never AI-generated answers or AI citations. Its MCP annotation sets `idempotentHint: false` because each call bills again and live web results can change.
+- **Privacy notice:** Both `query` and `objective` are sent to Exa (`https://api.exa.ai/search`), which may retain and use them under Exa's Terms of Service. Do not include private, personal, or confidential information in either field.
+- **Parameters:** required `query` (natural-language description of desired pages) and required `objective` (what should rank highest, what to exclude, and what details to pull); optional `num_results` (`1`–`25`, omitted from wire payload by default so Exa's default of `10` applies), `search_type` (`"auto"` or `"lite"`, default `"auto"`), and `target_domain` (checks web-search presence only).
+
 ## Protocol and tests
 
 The CTR, conversion, credibility and cohort tools accept `timeout_seconds` from 0.05 to 30 (default 10). Deadline expiry returns `isError: true`. Split requests larger than 4 MiB and keep IDs within 256 UTF-8 bytes. Responses are limited to 2 MiB including framing.
