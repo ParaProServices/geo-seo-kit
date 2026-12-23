@@ -82,7 +82,9 @@ _MODEL_SLUG_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 _COLLECTION_ERROR_RE = re.compile(
     r"(?i)(?:^\s*error\s*:|sorry,\s+something\s+went\s+wrong|something\s+went\s+wrong\b|"
     r"i(?:'ll|\s+will)\s+need\s+your\s+permission|please\s+sign\s+in\s+to\s+continue|"
-    r"rate\s+limit\s+exceeded|too\s+many\s+requests|temporarily\s+unavailable|"
+    r"\bhttp\s+429\b|\b429\s+too\s+many\s+requests\b|"
+    r"\b(?:rate|usage|quota)\s+limit(?:ed|\s+reached|\s+exceeded|\s+hit)?\b|"
+    r"too\s+many\s+requests|temporarily\s+unavailable|"
     r"an\s+error\s+occurred\s+while\s+generating|"
     r"hit\s+your\s+(?:weekly|daily|usage|message)\s+limit|"
     r"reached\s+your\s+(?:weekly|daily|usage|message)\s+limit|"
@@ -224,14 +226,21 @@ def _parse_competitors(raw_comps: Any) -> dict[str, dict[str, Any]]:
     if raw_comps is None:
         return {}
     competitors: dict[str, dict[str, Any]] = {}
+    seen_lower: set[str] = set()
     if isinstance(raw_comps, list):
         require(len(raw_comps) <= MAX_COMPETITORS, f"panel.competitors exceeds limit of {MAX_COMPETITORS}")
         for idx, item in enumerate(raw_comps):
             if isinstance(item, str):
                 name = _panel_str(item, f"panel.competitors[{idx}]", max_len=200)
+                key = name.casefold()
+                require(key not in seen_lower, f"panel.competitors contains duplicate competitor {name!r}")
+                seen_lower.add(key)
                 competitors[name] = {"domain": "", "aliases": []}
             elif isinstance(item, dict):
                 name = _panel_str(item.get("name"), f"panel.competitors[{idx}].name", max_len=200)
+                key = name.casefold()
+                require(key not in seen_lower, f"panel.competitors contains duplicate competitor {name!r}")
+                seen_lower.add(key)
                 dom = _norm_host(item.get("domain", "")) if item.get("domain") is not None else ""
                 aliases = _panel_str_list(item.get("aliases"), f"panel.competitors[{idx}].aliases", max_items=MAX_ALIASES)
                 competitors[name] = {"domain": dom, "aliases": aliases}
@@ -242,6 +251,9 @@ def _parse_competitors(raw_comps: Any) -> dict[str, dict[str, Any]]:
     require(len(raw_comps) <= MAX_COMPETITORS, f"panel.competitors exceeds limit of {MAX_COMPETITORS}")
     for name, val in raw_comps.items():
         clean = _panel_str(name, "panel.competitors key", max_len=200)
+        key = clean.casefold()
+        require(key not in seen_lower, f"panel.competitors contains duplicate competitor {clean!r}")
+        seen_lower.add(key)
         if isinstance(val, dict):
             dom_raw = val.get("domain", "")
             require(dom_raw is None or isinstance(dom_raw, str), f"competitors[{clean}].domain must be a string")
@@ -653,25 +665,30 @@ def _extract_urls_and_prose(
     text: str,
     explicit_urls: list[str],
     canonical_entities: dict[str, str],
-) -> tuple[str, list[str], list[str], list[str]]:
+) -> tuple[str, list[str], list[str], list[str], str, list[tuple[int, str, str]]]:
     """Extract ordered URLs/domains and clean prose while preserving Markdown link anchors for domain-named brands."""
     # Step 1: Parse Markdown [anchor](https://...) first so domain-named brand anchors like
-    # [Commutation.app](https://commutation.app/) stay visible in prose while their URL is recorded.
+    # [Commutation.app](https://commutation.app/) stay visible in prose while recording events
+    # in the exact same `unlinked` offset coordinate space used by Step 2.
     inline_events: list[tuple[int, str, str]] = []
     out_parts: list[str] = []
     last = 0
+    unlinked_len = 0
     for m in _MD_LINK_RE.finditer(text):
-        out_parts.append(text[last : m.start()])
+        prefix = text[last : m.start()]
+        out_parts.append(prefix)
+        unlinked_len += len(prefix)
         anchor, url = m.group(1), m.group(2).rstrip(".,;:!?)")
         host = _norm_host(url)
         if host:
-            inline_events.append((m.start(), url, host))
+            inline_events.append((unlinked_len, url, host))
         out_parts.append(anchor)
+        unlinked_len += len(anchor)
         last = m.end()
     out_parts.append(text[last:])
     unlinked = "".join(out_parts)
 
-    # Step 2: Scan bare URLs and inline citation labels "(domain.tld)" / "[domain.tld]" by source offset.
+    # Step 2: Scan bare URLs and inline citation labels "(domain.tld)" / "[domain.tld]" by `unlinked` offset.
     prose_chars = list(unlinked)
     for m in _URL_RE.finditer(unlinked):
         url = m.group(0).rstrip(".,;:!?)")
@@ -719,24 +736,33 @@ def _extract_urls_and_prose(
             ordered_domains.append(host)
 
     unique_domains = list(dict.fromkeys(ordered_domains))
-    return prose, all_urls, unique_domains, ordered_domains
+    return prose, all_urls, unique_domains, ordered_domains, unlinked, inline_events
 
 
 def _blank_confused_sentences(
     prose: str,
     target_patterns: list[re.Pattern[str]],
     not_me_patterns: list[re.Pattern[str]],
+    *,
+    raw_prose: str | None = None,
+    inline_events: list[tuple[int, str, str]] | None = None,
 ) -> tuple[str, list[str]]:
     if not not_me_patterns:
         return prose, []
     spans = _sentence_spans(prose)
     chars = list(prose)
     skipped: list[str] = []
+    events = inline_events or []
     for start, end in spans:
         sent = prose[start:end]
         if not sent.strip():
             continue
-        if any(p.search(sent) for p in target_patterns) and any(np.search(sent) for np in not_me_patterns):
+        if not any(p.search(sent) for p in target_patterns):
+            continue
+        raw_sent = raw_prose[start:end] if raw_prose is not None else sent
+        sent_links = " ".join(f"{u} {h}" for pos, u, h in events if start <= pos < end)
+        check_text = f"{sent} {raw_sent} {sent_links}"
+        if any(np.search(check_text) for np in not_me_patterns):
             skipped.append(sent.strip()[:120])
             for i in range(start, end):
                 chars[i] = " "
@@ -1085,8 +1111,16 @@ def score_buyer_panel(
 
         explicit_urls = _panel_str_list(item.get("cited_urls"), f"answers[{idx}].cited_urls", max_items=MAX_CITED_URLS, max_len=2048)
         wrong_claims = _panel_str_list(item.get("wrong_claims"), f"answers[{idx}].wrong_claims", max_items=MAX_WRONG_CLAIMS, max_len=500)
-        prose, urls, domains, ordered_domains = _extract_urls_and_prose(text, explicit_urls, canonical)
-        filtered_prose, skipped_confused = _blank_confused_sentences(prose, patterns[me], not_me_patterns)
+        prose, urls, domains, ordered_domains, raw_unlinked, inline_events = _extract_urls_and_prose(
+            text, explicit_urls, canonical
+        )
+        filtered_prose, skipped_confused = _blank_confused_sentences(
+            prose,
+            patterns[me],
+            not_me_patterns,
+            raw_prose=raw_unlinked,
+            inline_events=inline_events,
+        )
 
         firsts: dict[str, int] = {}
         for name, pats in patterns.items():

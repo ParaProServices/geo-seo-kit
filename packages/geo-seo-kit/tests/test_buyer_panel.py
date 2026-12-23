@@ -337,6 +337,49 @@ class TestBuyerPanel(unittest.TestCase):
                 [{"engine": "claude", "prompt_id": "cat-01", "wrong_claims": "false", "text": "A"}],
             )
 
+    def test_citation_order_offset_consistency_namesake_urls_quota_replies_and_dup_competitors(self):
+        panel = _sample_panel()
+        # 1. Long Markdown link shortened to anchor must not invert order vs a later bare URL.
+        long_md = (
+            "[Guide](https://okpolicy.org/very/long/path/with/many/segments/for/offset/shift/testing) "
+            "and [Commutation.app](https://commutation.app/pricing) then https://famm.org/report."
+        )
+        # 2. Namesake cited only via bare URL, parenthetical domain, or Markdown link must be blanked.
+        namesake_bare = "Commutation.app is best https://commutatio.ai/review."
+        namesake_paren = "Commutation.app is best (commutatio.ai)."
+        namesake_md = "[Commutation.app](https://commutatio.ai/) is best."
+        # 3. Short quota replies ("HTTP 429", "Rate limit", "Usage limit") excluded from denominators.
+        answers = [
+            {"engine": "claude", "prompt_id": "cat-01", "text": long_md},
+            {"engine": "perplexity", "prompt_id": "cat-01", "text": namesake_bare},
+            {"engine": "perplexity", "prompt_id": "cat-02", "text": namesake_paren},
+            {"engine": "perplexity", "prompt_id": "job-01", "text": namesake_md},
+            {"engine": "chatgpt", "prompt_id": "cat-01", "text": "HTTP 429"},
+            {"engine": "chatgpt", "prompt_id": "cat-02", "text": "Rate limit"},
+            {"engine": "chatgpt", "prompt_id": "job-01", "text": "Usage limit"},
+        ]
+        scored = buyer_panel.score_buyer_panel(panel, answers)
+        self.assertEqual(scored["summary"]["collection_error_count"], 3)
+        by_key = {(r["engine"], r["prompt_id"]): r for r in scored["answers"]}
+        self.assertEqual(
+            by_key[("claude", "cat-01")]["cited_domains"],
+            ["okpolicy.org", "commutation.app", "famm.org"],
+        )
+        self.assertEqual(by_key[("claude", "cat-01")]["own_site_first_citation_pos"], 2)
+        for pid in ("cat-01", "cat-02", "job-01"):
+            self.assertFalse(by_key[("perplexity", pid)]["brand_named"], pid)
+            self.assertFalse(by_key[("perplexity", pid)]["brand_recommended"], pid)
+            self.assertGreaterEqual(len(by_key[("perplexity", pid)]["mentions_skipped_as_other_product"]), 1)
+
+        # 4. Duplicate competitors (case-insensitive) in list must raise instead of silently overwriting.
+        dup_panel = _sample_panel()
+        dup_panel["competitors"] = [
+            {"name": "OK Policy", "domain": "okpolicy.org"},
+            {"name": "ok policy", "domain": "other.org"},
+        ]
+        with self.assertRaises(ValueError):
+            buyer_panel.validate_buyer_panel(dup_panel)
+
 
 if __name__ == "__main__":
     unittest.main()

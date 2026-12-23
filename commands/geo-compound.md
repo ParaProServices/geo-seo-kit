@@ -24,4 +24,4 @@ Close the compound engineering loop after a release using the artifacts supplied
 4. Distill durable findings into concrete checklist items, regression fixtures, or skill updates for future audits.
 5. Operate strictly read-only — present proposed durable documentation updates for operator review.
 
-Compare credibility findings from `mcp__geo_seo__aeo_audit_web_credibility, mcp__geo_seo__aeo_audit_buyer_panel` for equivalent before and after page captures.
+Compare credibility findings from `mcp__geo_seo__aeo_audit_web_credibility` for equivalent before and after page captures, and compare pre/post buyer-panel score snapshots via `mcp__geo_seo__aeo_audit_buyer_panel` (`mode: "diff"`).

@@ -26,4 +26,4 @@ Transform audit evidence supplied in `$ARGUMENTS` into a ranked, minimal-risk GE
 3. For each action, specify exact target files, verification command, and rollback path.
 4. Keep this command strictly read-only — present the plan for human review before running `/geo-seo-kit:geo-ship`.
 
-Use `mcp__geo_seo__aeo_audit_web_credibility, mcp__geo_seo__aeo_audit_buyer_panel` on supplied page captures to inform trust and disclosure priorities.
+Use `mcp__geo_seo__aeo_audit_web_credibility` on supplied page captures to inform trust and disclosure priorities, and use `mcp__geo_seo__aeo_audit_buyer_panel` (`mode: "score"` or `"diff"`) on buyer-panel answer/score snapshots to rank evidence-gated positioning actions.
