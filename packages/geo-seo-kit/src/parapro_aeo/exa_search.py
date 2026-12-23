@@ -360,7 +360,7 @@ def _call_exa_once(
         "elapsed_ms": 0.0,
         "request_id": None,
         "cost_dollars": None,
-        "own_domain_found": False if target_domain is not None else None,
+        "own_domain_found": None,
         "own_domain_position": None,
         "own_domain_urls": [],
         "cited_urls": [],

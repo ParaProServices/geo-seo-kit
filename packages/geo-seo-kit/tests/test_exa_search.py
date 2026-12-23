@@ -720,6 +720,89 @@ class ExaSearchTests(unittest.TestCase):
         self.assertEqual(over["error"]["code"], "budget_exceeded")
         self.assertEqual(len(seen_bodies), 1)
 
+    def test_failed_search_with_target_domain_sets_own_domain_found_none(self):
+        from parapro_aeo.budget_guard import SpendGuard
+
+        failure_cases = [
+            ("timeout", lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError("timed out"))),
+            (
+                "http_error",
+                lambda url, *_a, **_k: JsonPostResult(
+                    status=503,
+                    headers={"content-type": "application/json"},
+                    body=json.dumps({"error": "upstream unavailable"}),
+                    url=url,
+                ),
+            ),
+            (
+                "malformed_json",
+                lambda url, *_a, **_k: JsonPostResult(
+                    status=200,
+                    headers={"content-type": "application/json"},
+                    body="{not-json",
+                    url=url,
+                ),
+            ),
+            (
+                "malformed_missing_results",
+                lambda url, *_a, **_k: JsonPostResult(
+                    status=200,
+                    headers={"content-type": "application/json"},
+                    body=json.dumps({"requestId": "req-1"}),
+                    url=url,
+                ),
+            ),
+            (
+                "transport_error",
+                lambda *_a, **_k: (_ for _ in ()).throw(OSError("connection reset")),
+            ),
+        ]
+
+        for label, post_fn in failure_cases:
+            with self.subTest(case=label):
+                report = exa_search.run_exa_search(
+                    [{"prompt": "q1"}],
+                    domain="example.org",
+                    max_budget_usd=0.05,
+                    api_key="test-key",
+                    post_fn=post_fn,
+                )
+                self.assertEqual(report["summary"]["failed"], 1)
+                self.assertIsNone(report["answers"][0]["own_domain_found"])
+
+                guard = SpendGuard(max_budget_usd=0.05, max_requests=0, allow_write=False)
+                single = exa_search.search_exa_once(
+                    query="q1",
+                    objective="check failed domain flag",
+                    target_domain="example.org",
+                    api_key="test-key",
+                    guard=guard,
+                    post_fn=post_fn,
+                )
+                self.assertFalse(single["ok"])
+                self.assertIsNone(single["own_domain_found"])
+
+        # Succeeded search with zero matching results still reports False.
+        def ok_empty(url, *_a, **_k):
+            return JsonPostResult(
+                status=200,
+                headers={"content-type": "application/json"},
+                body=_ok_payload([]),
+                url=url,
+            )
+
+        guard_ok = SpendGuard(max_budget_usd=0.05, max_requests=0, allow_write=False)
+        ok_res = exa_search.search_exa_once(
+            query="q1",
+            objective="confirm empty success reports false",
+            target_domain="example.org",
+            api_key="test-key",
+            guard=guard_ok,
+            post_fn=ok_empty,
+        )
+        self.assertTrue(ok_res["ok"])
+        self.assertIs(ok_res["own_domain_found"], False)
+
 
 if __name__ == "__main__":
     unittest.main()
