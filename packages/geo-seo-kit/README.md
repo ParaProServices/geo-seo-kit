@@ -71,7 +71,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-The toolkit provides 37 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 38 CLI commands. Run `geo-seo --help` for the complete list.
 
 `geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
 
@@ -96,6 +96,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
+| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
 | `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |

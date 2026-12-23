@@ -1,7 +1,7 @@
 ---
 description: Prioritize GEO/SEO/AEO audit findings into an evidence-backed remediation plan without mutating files
 argument-hint: '<audit-report-or-target> [--top <n>]'
-allowed-tools: Read, Glob, Grep, mcp__geo_seo__aeo_prioritize_findings, mcp__geo_seo__aeo_analyze_fanout, mcp__geo_seo__aeo_audit_semantic_clusters, mcp__geo_seo__aeo_classify_gsc_delta, mcp__geo_seo__aeo_mine_gsc_queries, mcp__geo_seo__aeo_compute_seo_scoreboard, mcp__geo_seo__aeo_audit_serp_ctr, mcp__geo_seo__aeo_audit_conversion_readiness, mcp__geo_seo__aeo_analyze_cohort_retention, mcp__geo_seo__aeo_audit_web_credibility
+allowed-tools: Read, Glob, Grep, mcp__geo_seo__aeo_prioritize_findings, mcp__geo_seo__aeo_analyze_fanout, mcp__geo_seo__aeo_audit_semantic_clusters, mcp__geo_seo__aeo_classify_gsc_delta, mcp__geo_seo__aeo_mine_gsc_queries, mcp__geo_seo__aeo_compute_seo_scoreboard, mcp__geo_seo__aeo_audit_serp_ctr, mcp__geo_seo__aeo_audit_conversion_readiness, mcp__geo_seo__aeo_analyze_cohort_retention, mcp__geo_seo__aeo_audit_web_credibility, mcp__geo_seo__aeo_audit_buyer_panel
 ---
 
 # `/geo-seo-kit:geo-plan`
@@ -26,4 +26,4 @@ Transform audit evidence supplied in `$ARGUMENTS` into a ranked, minimal-risk GE
 3. For each action, specify exact target files, verification command, and rollback path.
 4. Keep this command strictly read-only — present the plan for human review before running `/geo-seo-kit:geo-ship`.
 
-Use `mcp__geo_seo__aeo_audit_web_credibility` on supplied page captures to inform trust and disclosure priorities.
+Use `mcp__geo_seo__aeo_audit_web_credibility, mcp__geo_seo__aeo_audit_buyer_panel` on supplied page captures to inform trust and disclosure priorities.

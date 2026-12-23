@@ -21,9 +21,11 @@ SPECIALISTS = {
     "aeo-source-freshness-watch": ("freshness", "aeo_check_source_freshness"),
     "aeo-citation-outreach-ops": ("tracker", "aeo_check_brand_claims"),
     "aeo-web-credibility-trust": ("credibility", "aeo_audit_web_credibility"),
+    "aeo-recursive-buyer-panel": ("buyer-panel", "aeo_audit_buyer_panel"),
 }
 SKILLS = (SUITE, *SPECIALISTS)
 EXAMPLE_FIELDS = {
+    "aeo_audit_buyer_panel": {"mode", "panel"},
     "aeo_audit_web_credibility": {"pages"},
     "aeo_lint_html": {"html"},
     "aeo_check_brand_claims": {"content", "facts"},
@@ -167,6 +169,15 @@ def check_example(tool, section):
         args = request["arguments"]
         if request["name"] != tool or not isinstance(args, dict) or set(args) != EXAMPLE_FIELDS[tool]:
             return False
+        if "mode" in args and "panel" in args:
+            panel = args["panel"]
+            return (
+                args["mode"] in {"validate", "score", "diff"}
+                and isinstance(panel, dict)
+                and _non_empty_str(panel.get("brand"), MAX_TERM_LEN)
+                and isinstance(panel.get("prompts"), list)
+                and 1 <= len(panel["prompts"]) <= 500
+            )
         if "pages" in args:
             pages = args["pages"]
             return isinstance(pages, list) and 1 <= len(pages) <= 200 and all(

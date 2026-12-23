@@ -13,9 +13,9 @@ from parapro_aeo_studio import mcp_bridge, server
 
 
 def test_catalogue_and_live_dispatch(client, bridge, monkeypatch):
-    assert len(bridge.tools) == 30
+    assert len(bridge.tools) == 31
     status, data, _ = client.request("/api/tools")
-    assert status == 200 and len(data["tools"]) == 28
+    assert status == 200 and len(data["tools"]) == 29
     allowed = {t["name"] for t in data["tools"]}
     assert allowed == {t["name"] for t in bridge.tools if t["annotations"]["openWorldHint"] is False}
     readme = Path(__file__).resolve().parents[2] / "geo-seo-mcp" / "README.md"

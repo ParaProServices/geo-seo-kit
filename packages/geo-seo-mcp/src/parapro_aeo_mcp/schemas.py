@@ -1,5 +1,9 @@
 """Share the Kit contracts with the stdio catalogue."""
 
+from parapro_aeo.buyer_panel import (
+    BUYER_PANEL_SCHEMA,
+    MCP_AUDIT_BUYER_PANEL_INPUT_SCHEMA,
+)
 from parapro_aeo.cohort_retention import (
     COHORT_RETENTION_SCHEMA,
     MCP_ANALYZE_COHORT_RETENTION_INPUT_SCHEMA,
@@ -12,11 +16,13 @@ from parapro_aeo.cro_audit import (
 from parapro_aeo.ctr_audit import CTR_AUDIT_SCHEMA, MCP_AUDIT_SERP_CTR_INPUT_SCHEMA
 
 __all__ = [
+    "BUYER_PANEL_SCHEMA",
     "COHORT_RETENTION_SCHEMA",
     "CREDIBILITY_AUDIT_SCHEMA",
     "CRO_AUDIT_SCHEMA",
     "CTR_AUDIT_SCHEMA",
     "MCP_ANALYZE_COHORT_RETENTION_INPUT_SCHEMA",
+    "MCP_AUDIT_BUYER_PANEL_INPUT_SCHEMA",
     "MCP_AUDIT_CONVERSION_READINESS_INPUT_SCHEMA",
     "MCP_AUDIT_SERP_CTR_INPUT_SCHEMA",
     "MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA",

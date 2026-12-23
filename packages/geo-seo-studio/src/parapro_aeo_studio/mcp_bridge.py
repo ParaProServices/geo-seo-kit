@@ -21,6 +21,7 @@ REVIEWED = frozenset(
         "aeo_analyze_link_graph",
         "aeo_attribute_ai_traffic",
         "aeo_audit_conversion_readiness",
+        "aeo_audit_buyer_panel",
         "aeo_audit_web_credibility",
         "aeo_audit_dead_cited_urls",
         "aeo_audit_entity_profiles",

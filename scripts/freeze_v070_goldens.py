@@ -152,6 +152,34 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
                 },
             ]
         },
+        "aeo_audit_buyer_panel": {
+            "mode": "validate",
+            "panel": {
+                "brand": "Acme Legal",
+                "domain": "example.com",
+                "competitors": {"RivalCo": {"domain": "rival.example"}},
+                "capabilities": ["cap-core"],
+                "banned_job_words": ["software"],
+                "prompts": [
+                    {
+                        "id": "cat-01",
+                        "cohort": "category",
+                        "type": "best",
+                        "cap_ids": ["cap-core"],
+                        "samples": 3,
+                        "prompt": "best appeal filing software for small firms",
+                    },
+                    {
+                        "id": "job-01",
+                        "cohort": "job",
+                        "type": "howto",
+                        "cap_ids": ["cap-core"],
+                        "samples": 3,
+                        "prompt": "how do small firms prepare appeal briefs accurately",
+                    },
+                ],
+            },
+        },
         "aeo_audit_web_credibility": {
             "pages": [{"url": "https://example.com/guide", "html": SAMPLE_HTML}],
         },

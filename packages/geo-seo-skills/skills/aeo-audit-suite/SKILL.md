@@ -1,9 +1,9 @@
 ---
 name: aeo-audit-suite
-description: "Use for a full AEO or GEO review that runs six checks in order and produces one evidence-backed, prioritized fix ledger with owners and retests."
+description: "Use for a full AEO or GEO review that runs seven checks in order and produces one evidence-backed, prioritized fix ledger with owners and retests."
 ---
 
-# Run the six-part AEO audit
+# Run the seven-part AEO audit
 
 ## When to use
 
@@ -15,7 +15,7 @@ Agree on the authorized public scope, entity and locale inventory, current fact 
 
 ## CLI
 
-1. Install the companion CLI (`pip install geo-seo-kit==1.1.0`; do not install an unrelated package named `aeo-kit`) and confirm `geo-seo --version` and `geo-seo --help` (`aeo-kit` remains available as a legacy alias). Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
+1. Install the companion CLI (`pip install geo-seo-kit==1.2.0`; do not install an unrelated package named `aeo-kit`) and confirm `geo-seo --version` and `geo-seo --help` (`aeo-kit` remains available as a legacy alias). Prepare the local files described by each specialist. Replace `atlas` with the approved brand ID. For `claims`, pass only the surface files that exist. The offline block below uses saved page captures, local snapshots under `snapshots/`, a working source ledger and an existing citation ledger with the current week's observations. For a new ledger follow step 5's initialization instructions first.
 2. Run one offline command at a time in the order shown. Review the corresponding specialist checklist before advancing.
 
 ```sh
@@ -26,6 +26,7 @@ geo-seo freshness --sources sources.json --offline-dir snapshots --ledger replay
 geo-seo tracker --config brand_profile.json --state state.json report --json-out tracker.json
 geo-seo sov --config brand_profile.json --state state.json --csv-out weekly.csv
 geo-seo credibility --input pages.json --out credibility.json
+geo-seo buyer-panel score --panel panel.json --answers answers.json --json-out buyer-panel.json
 ```
 
 LIVE: sends one HTTPS GET per source; `--check` only skips saving. Run this separate live command only when outbound checks are explicitly authorized:
@@ -42,6 +43,7 @@ geo-seo freshness --sources sources.json --ledger candidate.json --check
 2. Call `aeo_lint_html` per captured page and `aeo_lint_url` for authorized live coverage. Call `aeo_check_brand_claims` per surface, `aeo_audit_llm_accuracy` per answer and `aeo_check_source_freshness` per approved source.
 3. For eligible outreach only, reuse `aeo_check_brand_claims` to screen draft text. Compute weekly metrics locally as directed in step 5. Check protocol errors, `isError` and the actual report separately. Keep the tool name, input revision and evidence ID with every result.
 4. Call `aeo_audit_web_credibility` on saved public HTML and inspect the results alongside the rendered page review.
+5. Call `aeo_audit_buyer_panel` on your frozen dual-cohort panel and multi-engine answers to score category-vs-job words gaps, loss taxonomy, and evidence-gated action cards.
 
 ## Workflow
 
@@ -51,12 +53,13 @@ geo-seo freshness --sources sources.json --ledger candidate.json --check
 4. [Source freshness](../aeo-source-freshness-watch/SKILL.md) — Review official changes. Reopen affected claims and answer scores when evidence changes. Preserve both revisions.
 5. [Citation outreach](../aeo-citation-outreach-ops/SKILL.md) — Apply launch and evidence gates before drafting. Measure weekly observations even when drafting is on hold, if public evidence permits.
 6. [Web credibility and trust](../aeo-web-credibility-trust/SKILL.md) — Verify publisher proof, evidence, editorial disclosures and accessible controls.
+7. [Recursive buyer panel](../aeo-recursive-buyer-panel/SKILL.md) — Measure category-vs-job buyer recommendation rates, loss causes, competitor wins, and rerun deltas.
 
 Consolidate by entity, fact, jurisdiction and locale. Preserve all affected surfaces and evidence IDs in one row per root cause. Assign P0 to potential harm, confidential disclosure or unsupported launch claims. Hold dependent work. Assign P1 to confirmed factual drift, stale guidance or blocked public answers. Assign P2 to remaining clarity or coverage improvements. Within each tier address dependencies first, then wider verified impact, then stable ID.
 
 ## Verification
 
-- [ ] Recorded all six stages in order with a status of pass, findings, blocked or unknown and supporting evidence.
+- [ ] Recorded all seven stages in order with a status of pass, findings, blocked or unknown and supporting evidence.
 - [ ] Reconciled input counts against output counts. Missing evidence never counts as a pass.
 - [ ] Rechecked changed primary evidence against earlier findings and confirmed outreach gates.
 - [ ] Every open issue has an owner role, priority rationale and measurable retest. Close only on fresh evidence.
