@@ -27,6 +27,7 @@ PACKAGING = ("pyproject.toml", "geo_seo_pre_commit.py", ".pre-commit-hooks.yaml"
 SKILL_ROOTS = ("packages/geo-seo-skills/skills", "packages/geo-seo-site-verify/skills")
 SKILLS = {
     "aeo-web-credibility-trust",
+    "aeo-recursive-buyer-panel",
     "aeo-audit-suite", "aeo-citation-outreach-ops", "aeo-claim-consistency",
     "aeo-extractability-audit", "aeo-llm-hallucination-audit", "aeo-source-freshness-watch",
     "setup-bing-webmaster-indexnow", "setup-dns-dmarc-bimi-trust", "setup-google-search-console",
@@ -145,7 +146,7 @@ class PluginTests(TempCase):
         for check in ("claude_mcp_contract_valid", "codex_mcp_contract_valid", "hooks_valid",
                       "pre_commit_config", "pre_commit_hooks_yaml", "root_pyproject_toml", "no_root_mcp_json"):
             self.assertTrue(checks[check], check)
-        self.assertEqual(len(validator.APPROVED_MCP_TOOLS), 30)
+        self.assertEqual(len(validator.APPROVED_MCP_TOOLS), 31)
         self.assertEqual(validator.APPROVED_READONLY_BUILTINS, {"Read", "Glob", "Grep"})
         new = {f"mcp__geo_seo__aeo_{tool}" for tool in (
             "audit_serp_ctr", "audit_conversion_readiness", "analyze_cohort_retention")}
@@ -180,7 +181,7 @@ class PluginTests(TempCase):
         for rel in SKILL_ROOTS:
             (self.root / rel).rename(self.root / Path(rel).parent.name)
         self.assertTrue(self.validate("--root", self.root)["checks"]["codex_skills_sync"]["skipped"])
-        for cmd, args in (("uvx", ["geo-seo-kit-mcp==1.1.0"]), ("geo-seo-kit-mcp", [])):
+        for cmd, args in (("uvx", ["geo-seo-kit-mcp==1.2.0"]), ("geo-seo-kit-mcp", [])):
             for rel in (CLAUDE, CODEX):
                 manifest = read_json(self.root / rel)
                 manifest["mcpServers"]["geo_seo"].update(command=cmd, args=args, env={})
@@ -264,8 +265,8 @@ class PluginTests(TempCase):
     def test_zero_argument_staging_and_drift(self):
         result = self.stage()
         self.assertTrue(result["atomic_swap"])
-        self.assertEqual(result["total_skills"], 12)
-        self.assertEqual(result["counts_by_root"], dict(zip(SKILL_ROOTS, (7, 5))))
+        self.assertEqual(result["total_skills"], 13)
+        self.assertEqual(result["counts_by_root"], dict(zip(SKILL_ROOTS, (8, 5))))
         mirror = self.root / "skills"
         self.assertEqual({p.name for p in mirror.iterdir()}, SKILLS)
         self.assertTrue(self.stage("--check")["ok"])
@@ -283,7 +284,7 @@ class PluginTests(TempCase):
         self.assertEqual(drift["missing_files"], [missing])
         self.assertEqual(drift["extra_files"], ["extra.txt"])
         self.assertIn("out of sync", self.validate("--check-codex-skills", rc=1)["errors"][0])
-        self.assertEqual(self.stage()["total_skills"], 12)
+        self.assertEqual(self.stage()["total_skills"], 13)
         self.assertEqual((mirror / suite).read_bytes(), canonical.read_bytes())
         self.assertTrue(self.stage("--check")["ok"])
         self.assertEqual(self.validate()["errors"], [])
@@ -328,7 +329,7 @@ class PluginTests(TempCase):
         self.assertTrue(backup.is_dir())
         recovered = self.stage()
         self.assertTrue(recovered["recovered_from_interrupted_swap"])
-        self.assertEqual(recovered["total_skills"], 12)
+        self.assertEqual(recovered["total_skills"], 13)
         self.assertCountEqual(recovered["pruned_leftover_dirs"], [backup.name, pending.name])
         self.assertEqual({p.name for p in mirror.iterdir()}, SKILLS)
         self.assertEqual(list(self.root.glob(".skills.*")), [])

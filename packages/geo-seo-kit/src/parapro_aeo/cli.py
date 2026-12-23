@@ -21,6 +21,7 @@ from . import (
     attribution,
     bot_logs,
     brand_audit,
+    buyer_panel,
     ci_gate,
     cited_urls,
     claim_trace,
@@ -107,6 +108,10 @@ COMMANDS = {
     "brand-audit": (
         brand_audit,
         "Generate 5-part brand prompts and score multi-run LLM consensus and drift",
+    ),
+    "buyer-panel": (
+        buyer_panel,
+        "Validate dual-cohort buyer panels, render paste packs, score loss taxonomy, and diff reruns",
     ),
     "gsc": (
         gsc,

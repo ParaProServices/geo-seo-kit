@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from parapro_aeo import (
+    buyer_panel,
     cohort_retention,
     credibility_audit,
     cro_audit,
@@ -317,6 +318,31 @@ def handle_analyze_cohort_retention(
     )
 
 
+def handle_audit_buyer_panel(
+    *,
+    mode: str,
+    panel: dict[str, Any] | None = None,
+    prior_panel: dict[str, Any] | None = None,
+    answers: list[dict[str, Any]] | None = None,
+    baseline: dict[str, Any] | None = None,
+    current: dict[str, Any] | None = None,
+    shipped: list[dict[str, Any]] | None = None,
+    min_competitor_answers: int = 2,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return buyer_panel.audit_buyer_panel_mcp(
+        mode=mode,
+        panel=panel,
+        prior_panel=prior_panel,
+        answers=answers,
+        baseline=baseline,
+        current=current,
+        shipped=shipped,
+        min_competitor_answers=min_competitor_answers,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def handle_audit_web_credibility(
     *,
     pages: list[dict[str, Any]],
@@ -333,6 +359,11 @@ def handle_audit_web_credibility(
 
 
 TOOLS = {
+    buyer_panel.MCP_BUYER_PANEL_TOOL_NAME: (
+        "Validate dual-cohort buyer panels, score answers with 5-label loss taxonomy and action cards, or diff recursive reruns with z-test significance offline.",
+        schemas.MCP_AUDIT_BUYER_PANEL_INPUT_SCHEMA,
+        handle_audit_buyer_panel,
+    ),
     credibility_audit.MCP_CREDIBILITY_AUDIT_TOOL_NAME: (
         "Score supplied static HTML for contact proof, citations, editorial policies, disclosures and accessibility.",
         schemas.MCP_AUDIT_WEB_CREDIBILITY_INPUT_SCHEMA,
@@ -1375,6 +1406,8 @@ def validate(value, schema, path="arguments"):
 def _validate_string(value, schema, path):
     if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", 1_000_000):
         raise ValueError(f"Invalid string for {path}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"Invalid enum value for {path}")
     pattern = schema.get("pattern")
     if pattern is not None:
         matched = (

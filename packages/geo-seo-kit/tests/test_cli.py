@@ -52,8 +52,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Homepage", project["urls"])
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
-        self.assertEqual(__version__, "1.1.0")
-        self.assertEqual(len(cli.COMMANDS), 37)
+        self.assertEqual(__version__, "1.2.0")
+        self.assertEqual(len(cli.COMMANDS), 38)
         help_text = self.invoke("--help")
         for name in (
             "lint",
@@ -70,7 +70,7 @@ class CommandTests(unittest.TestCase):
             "claim-trace",
             "dead-cited-urls",
             "profiles",
-            "report", "ctr-audit", "cro-audit", "cohort", "decay", "snippet-telemetry", "pre-commit",
+            "report", "ctr-audit", "cro-audit", "credibility", "buyer-panel", "cohort", "decay", "snippet-telemetry", "pre-commit",
             "examples",
         ):
             self.assertIn(name, help_text)
@@ -361,6 +361,7 @@ class CommandTests(unittest.TestCase):
         # Verify subcommand --help text for all new commands and options.
         self.assertIn("compare-surfaces", self.invoke("brand-audit", "--help"))
         self.assertIn("usage:", self.invoke("brand-audit", "compare-surfaces", "--help"))
+        self.assertIn("paste-pack", self.invoke("buyer-panel", "--help"))
         self.assertIn("--sitemap", self.invoke("bot-logs", "--help"))
         self.assertIn("--facts", self.invoke("claim-trace", "--help"))
         self.assertIn("--crawl-pages", self.invoke("dead-cited-urls", "--help"))

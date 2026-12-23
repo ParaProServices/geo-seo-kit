@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geo-seo-pre-commit-hooks"
-version = "1.1.0"
+version = "1.2.0"
 description = "Zero third-party dependency pre-commit SEO/AEO regression guard for geo-seo-kit."
 requires-python = ">=3.11"
 dependencies = []

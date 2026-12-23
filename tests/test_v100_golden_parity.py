@@ -107,21 +107,33 @@ def test_release_replay(fixtures):
     live_kit = fixtures._capture_kit_goldens()
     live_mcp = fixtures._capture_mcp_goldens()
     live_site = fixtures._capture_site_verify_goldens()
-    assert_same(V110["kit"], live_kit)
+    assert_same(V110["kit"], {
+        **live_kit,
+        "subcommands": [s for s in live_kit["subcommands"] if s != "buyer-panel"],
+        "subcommand_count": live_kit["subcommand_count"] - 1,
+    })
     kit_v070 = {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s != "credibility"],
-        "subcommand_count": live_kit["subcommand_count"] - 1,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel"}],
+        "subcommand_count": live_kit["subcommand_count"] - 2,
     }
     assert_same(BASE["kit"], kit_v070)
-    assert_same(V110["mcp"], live_mcp)
+    added_v120 = "aeo_audit_buyer_panel"
+    assert live_mcp["tools"][added_v120]["success"]["raised"] is None
+    mcp_v110 = {
+        **live_mcp,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k != added_v120},
+        "tool_names": [n for n in live_mcp["tool_names"] if n != added_v120],
+        "tool_count": live_mcp["tool_count"] - 1,
+    }
+    assert_same(V110["mcp"], mcp_v110)
     added = "aeo_audit_web_credibility"
     assert live_mcp["tools"][added]["success"]["raised"] is None
     mcp_v070 = {
         **live_mcp,
-        "tools": {k: v for k, v in live_mcp["tools"].items() if k != added},
-        "tool_names": [n for n in live_mcp["tool_names"] if n != added],
-        "tool_count": live_mcp["tool_count"] - 1,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k not in {added, added_v120}},
+        "tool_names": [n for n in live_mcp["tool_names"] if n not in {added, added_v120}],
+        "tool_count": live_mcp["tool_count"] - 2,
     }
     assert_v070_additive_compat(BASE["mcp"], mcp_v070)
     assert_same(BASE["site_verify"], live_site)

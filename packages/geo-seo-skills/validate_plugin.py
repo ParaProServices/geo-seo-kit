@@ -49,11 +49,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_VERSION = "1.1.0"
+EXPECTED_VERSION = "1.2.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
-REQUIRED_TOOL_PHRASE = "30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"
+REQUIRED_TOOL_PHRASE = "31-tool read-only stdio MCP server (29 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
-FORBIDDEN_STALE_PHRASES = ("26-tool", "24-tool", "Zero-runtime-dependency")
+FORBIDDEN_STALE_PHRASES = ("30-tool", "26-tool", "24-tool", "Zero-runtime-dependency")
 
 EXPECTED_SKILL_ROOTS = [
     "./packages/geo-seo-skills/skills",
@@ -117,9 +117,11 @@ APPROVED_MCP_TOOLS = frozenset(
         "aeo_analyze_cohort_retention",
         # Web credibility and trust audit (v1.1.0, offline)
         "aeo_audit_web_credibility",
+        # Recursive dual-cohort buyer-panel audit (v1.2.0, offline)
+        "aeo_audit_buyer_panel",
     }
 )
-assert len(APPROVED_MCP_TOOLS) == 30
+assert len(APPROVED_MCP_TOOLS) == 31
 
 APPROVED_QUALIFIED_MCP_TOOLS = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS)
 APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS
@@ -610,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.1.0, 30-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.2.0, 31-tool allowlist, 4 commands, 4 read-only agents)")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")
