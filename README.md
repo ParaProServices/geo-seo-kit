@@ -27,7 +27,7 @@ Built by [ParaProServices, LLC](https://github.com/ParaProServices). Every packa
 Install or connect `geo-seo-kit` across Claude Code, Codex CLI, Cursor, Grok Bot, Grok Build, and Gemini CLI with zero hosted server or required API keys:
 
 - **Claude Code:** `/plugin install geo-seo-kit --marketplace ParaProServices/geo-seo-kit` (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`)
-- **Grok Bot (`Type: Command`):** `Connect apps -> Add custom connector -> Type: Command -> uvx geo-seo-kit-mcp` (backed by `.cursor-plugin/plugin.json` + `mcp.json`)
+- **Grok Bot (`Type: Command`):** `Connect apps -> Add custom connector -> Type: Command -> uvx geo-seo-kit-mcp` (runs the stdio server directly; plugin/marketplace installs read `.cursor-plugin/plugin.json` + `mcp.json`)
 - **Cursor:** Native plugin manifest at `.cursor-plugin/plugin.json` + root `mcp.json` + square logo (`assets/icon-512.png` / `assets/icon-512.svg`)
 - **Grok Build / CLI:** Native plugin manifest at `.grok-plugin/plugin.json` (brand-scoped keywords ready for `xai-org/plugin-marketplace`) + root `mcp.json`
 - **Codex CLI:** Native plugin manifest at `.codex-plugin/plugin.json` + `.codex-plugin/mcp.json` + CI-verified `./skills/` mirror

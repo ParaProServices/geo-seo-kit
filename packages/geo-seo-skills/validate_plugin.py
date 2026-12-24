@@ -511,7 +511,13 @@ def _check_square_logo_assets(root: Path, errors: list[str]) -> bool:
 
 
 def _check_repo_relative_plugin_manifest(
-    label: str, data: dict[str, Any], errors: list[str], *, require_display_name: bool = False, brand_scoped_keywords: bool = False
+    label: str,
+    data: dict[str, Any],
+    errors: list[str],
+    *,
+    require_display_name: bool = False,
+    strict_author_keys: bool = False,
+    brand_scoped_keywords: bool = False,
 ) -> None:
     if data.get("version") != EXPECTED_VERSION:
         errors.append(f"{label} version must be {EXPECTED_VERSION!r}")
@@ -519,6 +525,16 @@ def _check_repo_relative_plugin_manifest(
         errors.append(f"{label} license must be {EXPECTED_LICENSE!r}")
     if require_display_name and (not isinstance(data.get("displayName"), str) or not data["displayName"].strip()):
         errors.append(f"{label} must define a non-empty string displayName")
+    if strict_author_keys:
+        author = data.get("author")
+        if not isinstance(author, dict) or not isinstance(author.get("name"), str) or not author["name"].strip():
+            errors.append(f"{label} author must be an object with non-empty string 'name'")
+        else:
+            extra_author_keys = sorted(set(author.keys()) - {"name", "email"})
+            if extra_author_keys:
+                errors.append(
+                    f"{label} author contains disallowed key(s) under Cursor plugin schema: {extra_author_keys}"
+                )
     _check_manifest_copy(f"{label} description", str(data.get("description", "")), errors)
     for key, expected in (
         ("logo", "assets/icon-512.png"),
@@ -550,7 +566,9 @@ def _check_multiplatform_manifests(root: Path, errors: list[str], checks: dict[s
 
     cursor_plugin = _load_json(root / ".cursor-plugin" / "plugin.json", errors)
     if cursor_plugin is not None:
-        _check_repo_relative_plugin_manifest(".cursor-plugin/plugin.json", cursor_plugin, errors, require_display_name=True)
+        _check_repo_relative_plugin_manifest(
+            ".cursor-plugin/plugin.json", cursor_plugin, errors, require_display_name=True, strict_author_keys=True
+        )
     checks["cursor_plugin_json"] = cursor_plugin is not None
 
     grok_plugin = _load_json(root / ".grok-plugin" / "plugin.json", errors)

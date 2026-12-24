@@ -185,6 +185,16 @@ class PluginTests(TempCase):
         self.stage()
         self.assertEqual(self.validate()["errors"], [])
 
+        cursor_path = self.root / ".cursor-plugin/plugin.json"
+        orig_cursor = cursor_path.read_bytes()
+        try:
+            cursor = read_json(cursor_path)
+            cursor["author"]["url"] = "https://example.org"
+            write_json(cursor_path, cursor)
+            self.assertIn("disallowed key(s) under Cursor plugin schema", "\n".join(self.validate(rc=1)["errors"]))
+        finally:
+            cursor_path.write_bytes(orig_cursor)
+
         grok_path = self.root / ".grok-plugin/plugin.json"
         orig_grok = grok_path.read_bytes()
         try:
