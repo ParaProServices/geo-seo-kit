@@ -55,7 +55,9 @@ def copy_files(destination, paths):
 def make_overlay(root):
     """Only the two release manifests are synthesized. Never read or replace the live versions."""
     copy_files(root, (*PACKAGING, CLAUDE, CODEX, HOOKS, ".pre-commit-config.yaml",
-                      "scripts/pre-commit-geo-seo.py", VALIDATOR, STAGER, "README.md"))
+                      "scripts/pre-commit-geo-seo.py", VALIDATOR, STAGER, "README.md",
+                      "mcp.json", ".cursor-plugin/plugin.json", ".grok-plugin/plugin.json",
+                      "gemini-extension.json", "assets/icon-512.svg", "assets/icon-512.png"))
     for folder in ("commands", "agents", *SKILL_ROOTS):
         shutil.copytree(ROOT / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     plugin = read_json(root / CLAUDE)
@@ -144,7 +146,9 @@ class PluginTests(TempCase):
         self.assertEqual(data["errors"], [])
         checks = data["checks"]
         for check in ("claude_mcp_contract_valid", "codex_mcp_contract_valid", "hooks_valid",
-                      "pre_commit_config", "pre_commit_hooks_yaml", "root_pyproject_toml", "no_root_mcp_json"):
+                      "pre_commit_config", "pre_commit_hooks_yaml", "root_pyproject_toml", "no_root_mcp_json",
+                      "logo_assets_valid", "root_public_mcp_json_valid", "cursor_plugin_json",
+                      "grok_plugin_json", "gemini_extension_json", "gemini_mcp_contract_valid"):
             self.assertTrue(checks[check], check)
         self.assertEqual(len(validator.APPROVED_MCP_TOOLS), 31)
         self.assertEqual(validator.APPROVED_READONLY_BUILTINS, {"Read", "Glob", "Grep"})
@@ -176,6 +180,41 @@ class PluginTests(TempCase):
             self.assertEqual((server["command"], server["args"]), ("uvx", ["geo-seo-kit-mcp"]))
         (self.root / ".mcp.json").write_text("{}", encoding="utf-8")
         self.assertIn("Repo-root .mcp.json", self.validate(rc=1)["errors"][0])
+
+    def test_multiplatform_manifests_and_tamper_checks(self):
+        self.stage()
+        self.assertEqual(self.validate()["errors"], [])
+
+        grok_path = self.root / ".grok-plugin/plugin.json"
+        orig_grok = grok_path.read_bytes()
+        try:
+            grok = read_json(grok_path)
+            grok["keywords"] = ["geo-seo-kit", "seo"]
+            write_json(grok_path, grok)
+            self.assertIn("brand-scoped", "\n".join(self.validate(rc=1)["errors"]))
+        finally:
+            grok_path.write_bytes(orig_grok)
+
+        for rel in ("mcp.json", "gemini-extension.json"):
+            target = self.root / rel
+            orig = target.read_bytes()
+            try:
+                doc = read_json(target)
+                doc["mcpServers"]["geo_seo"]["args"] = ["geo-seo-mcp"]
+                write_json(target, doc)
+                self.assertIn("tampered/unexpected MCP server command", "\n".join(self.validate(rc=1)["errors"]))
+            finally:
+                target.write_bytes(orig)
+
+        png_path = self.root / "assets/icon-512.png"
+        orig_png = png_path.read_bytes()
+        try:
+            png_path.write_bytes(b"not-a-png")
+            self.assertIn("not a valid PNG", "\n".join(self.validate(rc=1)["errors"]))
+        finally:
+            png_path.write_bytes(orig_png)
+
+        self.assertEqual(self.validate()["errors"], [])
 
     def test_standalone_validation_and_approved_mcp_variants(self):
         for rel in SKILL_ROOTS:

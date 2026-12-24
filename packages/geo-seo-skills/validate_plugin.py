@@ -45,6 +45,7 @@ import argparse
 import importlib.util
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,8 @@ V060_NEW_QUALIFIED_TOOLS = frozenset(
 _ALLOWED_UVX_PACKAGES = frozenset({"geo-seo-kit-mcp", f"geo-seo-kit-mcp=={EXPECTED_VERSION}"})
 _ALLOWED_DIRECT_COMMANDS = frozenset({"geo-seo-kit-mcp"})
 _FORBIDDEN_MCP_URL_KEYS = ("url", "serverUrl", "httpUrl", "sseUrl")
+_GROK_FORBIDDEN_GENERIC_KEYWORDS = frozenset({"seo", "aeo", "geo", "mcp", "ai-search", "llm-visibility", "search-console"})
+_PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 _APPROVED_HOOK_EVENTS = frozenset({"PostToolUse"})
 _APPROVED_HOOK_COMMANDS = frozenset(
@@ -484,6 +487,88 @@ def _check_plugin_manifests(root, errors, checks):
     checks["codex_mcp_contract_valid"] = codex_mcp_ok
 
 
+def _check_square_logo_assets(root: Path, errors: list[str]) -> bool:
+    svg_path = root / "assets" / "icon-512.svg"
+    png_path = root / "assets" / "icon-512.png"
+    ok = True
+    if not svg_path.is_file() or "<svg" not in svg_path.read_text(encoding="utf-8", errors="replace"):
+        errors.append("assets/icon-512.svg missing or not a valid SVG")
+        ok = False
+    if not png_path.is_file():
+        errors.append("assets/icon-512.png missing")
+        return False
+    raw = png_path.read_bytes()
+    if len(raw) < 24 or raw[:8] != _PNG_SIG or raw[12:16] != b"IHDR":
+        errors.append("assets/icon-512.png is not a valid PNG file")
+        return False
+    width, height = struct.unpack(">II", raw[16:24])
+    if (width, height) != (512, 512):
+        errors.append(f"assets/icon-512.png dimensions must be 512x512, got {width}x{height}")
+        ok = False
+    return ok
+
+
+def _check_repo_relative_plugin_manifest(
+    label: str, data: dict[str, Any], errors: list[str], *, require_display_name: bool = False, brand_scoped_keywords: bool = False
+) -> None:
+    if data.get("version") != EXPECTED_VERSION:
+        errors.append(f"{label} version must be {EXPECTED_VERSION!r}")
+    if data.get("license") != EXPECTED_LICENSE:
+        errors.append(f"{label} license must be {EXPECTED_LICENSE!r}")
+    if require_display_name and (not isinstance(data.get("displayName"), str) or not data["displayName"].strip()):
+        errors.append(f"{label} must define a non-empty string displayName")
+    _check_manifest_copy(f"{label} description", str(data.get("description", "")), errors)
+    for key, expected in (
+        ("logo", "assets/icon-512.png"),
+        ("mcpServers", "mcp.json"),
+        ("skills", "skills"),
+        ("commands", "commands"),
+        ("agents", "agents"),
+    ):
+        if data.get(key) != expected:
+            errors.append(f"{label} {key} must be {expected!r}")
+    if brand_scoped_keywords:
+        kws = data.get("keywords")
+        if not isinstance(kws, list) or not kws or not all(isinstance(k, str) and k.strip() for k in kws):
+            errors.append(f"{label} must define non-empty brand-scoped keywords")
+        else:
+            generic = sorted(_GROK_FORBIDDEN_GENERIC_KEYWORDS & {k.strip().lower() for k in kws})
+            if generic:
+                errors.append(f"{label} keywords must be brand-scoped (rejected generic: {generic})")
+
+
+def _check_multiplatform_manifests(root: Path, errors: list[str], checks: dict[str, Any]) -> None:
+    checks["logo_assets_valid"] = _check_square_logo_assets(root, errors)
+
+    root_mcp_public = _load_json(root / "mcp.json", errors)
+    mcp_public_ok = False
+    if root_mcp_public is not None:
+        mcp_public_ok = _validate_mcp_server_contract("mcp.json", root_mcp_public.get("mcpServers"), errors)
+    checks["root_public_mcp_json_valid"] = mcp_public_ok
+
+    cursor_plugin = _load_json(root / ".cursor-plugin" / "plugin.json", errors)
+    if cursor_plugin is not None:
+        _check_repo_relative_plugin_manifest(".cursor-plugin/plugin.json", cursor_plugin, errors, require_display_name=True)
+    checks["cursor_plugin_json"] = cursor_plugin is not None
+
+    grok_plugin = _load_json(root / ".grok-plugin" / "plugin.json", errors)
+    if grok_plugin is not None:
+        _check_repo_relative_plugin_manifest(".grok-plugin/plugin.json", grok_plugin, errors, brand_scoped_keywords=True)
+    checks["grok_plugin_json"] = grok_plugin is not None
+
+    gemini_ext = _load_json(root / "gemini-extension.json", errors)
+    gemini_mcp_ok = False
+    if gemini_ext is not None:
+        if gemini_ext.get("version") != EXPECTED_VERSION:
+            errors.append(f"gemini-extension.json version must be {EXPECTED_VERSION!r}")
+        _check_manifest_copy("gemini-extension.json description", str(gemini_ext.get("description", "")), errors)
+        if gemini_ext.get("contextFileName") != "skills/aeo-audit-suite/SKILL.md":
+            errors.append("gemini-extension.json contextFileName must be 'skills/aeo-audit-suite/SKILL.md'")
+        gemini_mcp_ok = _validate_mcp_server_contract("gemini-extension.json", gemini_ext.get("mcpServers"), errors)
+    checks["gemini_extension_json"] = gemini_ext is not None
+    checks["gemini_mcp_contract_valid"] = gemini_mcp_ok
+
+
 def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
     root = root.resolve()
     errors: list[str] = []
@@ -498,8 +583,9 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
         )
     checks["no_root_mcp_json"] = not root_mcp.exists()
 
-    # 2. Claude plugin.json
+    # 2. Claude, Codex, Cursor, Grok, and Gemini manifests
     _check_plugin_manifests(root, errors, checks)
+    _check_multiplatform_manifests(root, errors, checks)
 
     # 5. Exact 4 commands scanned recursively (rglob) — strict read-only enforcement & portability on geo-ship
     _check_commands(root, errors, checks)

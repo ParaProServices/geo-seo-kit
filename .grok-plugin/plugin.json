@@ -1,0 +1,22 @@
+{
+  "name": "geo-seo-kit",
+  "version": "1.2.0",
+  "description": "Zero third-party runtime dependencies (Python stdlib) SEO, AEO, GEO & LLM visibility compound plugin combining geo-seo-kit CLI, 31-tool read-only stdio MCP server (29 offline + 2 opt-in network), 13 Agent Skills, 4 compound commands, and 4 read-only specialist subagents.",
+  "author": {
+    "name": "ParaProServices, LLC",
+    "url": "https://github.com/ParaProServices"
+  },
+  "homepage": "https://geoseokit.ai.studio",
+  "repository": "https://github.com/ParaProServices/geo-seo-kit",
+  "license": "MIT AND CC-BY-SA-3.0",
+  "logo": "assets/icon-512.png",
+  "keywords": [
+    "geo-seo-kit",
+    "paraproservices",
+    "geoseokit"
+  ],
+  "mcpServers": "mcp.json",
+  "skills": "skills",
+  "commands": "commands",
+  "agents": "agents"
+}

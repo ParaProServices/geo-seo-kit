@@ -40,18 +40,19 @@ Check `isError` separately from the report. Run `mode: "score"` for split scoreb
 
 1. Build and validate the dual-cohort panel with `geo-seo buyer-panel validate` so discovery prompts never name the brand and `job` prompts never leak category or vendor vocabulary.
 2. Render the consumer-app paste pack and isolated clean-folder probe commands with `geo-seo buyer-panel paste-pack`, collecting raw answers in temporary chats or empty directories (`--setting-sources ""` and `--strict-mcp-config`) with at least three samples on high-intent commercial prompts.
-3. Score the raw answers with `geo-seo buyer-panel score`, inspecting the `category` vs. `job` words gap, the 5-label loss taxonomy (`wrong_facts`, `open_ground`, `cited_not_picked`, `named_not_picked`, `not_in_running`), untracked competitors, and independent third-party domains.
+3. Score the raw answers with `geo-seo buyer-panel score`, keeping Mention rate (`brand_mentioned / valid_observed`) strictly separate from Direct Citation rate (`brand_cited / valid_observed`), inspecting the `category` vs. `job` words gap, the 5-label loss taxonomy (`wrong_facts`, `open_ground`, `cited_not_picked`, `named_not_picked`, `not_in_running`), untracked competitors, and independent third-party domains. Never simulate observations or claim knowledge of proprietary model weights; mark inaccessible cited pages `unverified`.
 4. Prioritize fixes strictly from evidence-gated `action_cards`, matching each loss label to its remedy (source fact correction, positioning rewrite on already-cited pages, direct buyer-question answer pages, sourced comparison pages, or third-party outreach drafts).
 5. Rerun the identical frozen panel 2 to 4 weeks after shipping and run `geo-seo buyer-panel diff` with `shipped.json`, claiming movement only when series checks pass and exact Fisher or two-proportion z-tests clear the noise floor.
 
 ## Verification
 
 - [ ] Zero validation errors on `panel.json`, zero banned words in the `job` cohort, and frozen IDs unchanged from prior runs.
-- [ ] Every collection error, quota wall, or login screen excluded from valid denominators rather than scored as a miss.
+- [ ] Every collection error, quota wall, or login screen excluded from valid denominators rather than scored as a miss, and every inaccessible cited URL marked `unverified`.
+- [ ] Reported Mention rate and Direct Citation rate with explicit `numerator / denominator` counts and zero simulated answers or model-weight claims.
 - [ ] Every factual claim on edited pages and comparison tables verified against live primary sources and current pricing.
 - [ ] Movement reported at the exact level supported by the data (`retrieval`, `mention`, `recommendation`, or `first_place`).
 
-Methodology acknowledges MIT-licensed openaeo (`https://github.com/wespreadjam/openaeo`) for the dual category/job-word cohort split, 5-label loss taxonomy, and evidence-gated action card discipline.
+Methodology acknowledges MIT-licensed openaeo (`https://github.com/wespreadjam/openaeo`) for the dual category/job-word cohort split, 5-label loss taxonomy, and evidence-gated action card discipline, and MIT-licensed `https://github.com/PolarRank/agent` for strict mention-vs-citation denominators and no-simulation capture discipline.
 
 ## Failure modes
 
