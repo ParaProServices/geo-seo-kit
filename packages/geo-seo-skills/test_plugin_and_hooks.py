@@ -22,7 +22,7 @@ CONSUMER = ROOT / "geo_seo_pre_commit.py"
 GUARD = ROOT / "hooks/geo_seo_guard.py"
 CLAUDE = ".claude-plugin/plugin.json"
 CODEX = ".codex-plugin/mcp.json"
-HOOKS = "hooks/hooks.json"
+HOOKS = "hooks/claude-hooks.json"
 PACKAGING = ("pyproject.toml", "geo_seo_pre_commit.py", ".pre-commit-hooks.yaml", "hooks/geo_seo_guard.py")
 SKILL_ROOTS = ("packages/geo-seo-skills/skills", "packages/geo-seo-site-verify/skills")
 SKILLS = {
@@ -145,7 +145,7 @@ class PluginTests(TempCase):
         data = self.validate(self.root)
         self.assertEqual(data["errors"], [])
         checks = data["checks"]
-        for check in ("claude_mcp_contract_valid", "codex_mcp_contract_valid", "hooks_valid",
+        for check in ("claude_mcp_contract_valid", "codex_mcp_contract_valid", "hooks_valid", "no_default_hooks_json",
                       "pre_commit_config", "pre_commit_hooks_yaml", "root_pyproject_toml", "no_root_mcp_json",
                       "logo_assets_valid", "root_public_mcp_json_valid", "cursor_plugin_json",
                       "grok_plugin_json", "gemini_extension_json", "gemini_mcp_contract_valid"):
@@ -213,6 +213,13 @@ class PluginTests(TempCase):
             self.assertIn("not a valid PNG", "\n".join(self.validate(rc=1)["errors"]))
         finally:
             png_path.write_bytes(orig_png)
+
+        default_hooks = self.root / "hooks/hooks.json"
+        try:
+            default_hooks.write_text("{}", encoding="utf-8")
+            self.assertIn("hooks/hooks.json must NOT exist", "\n".join(self.validate(rc=1)["errors"]))
+        finally:
+            default_hooks.unlink(missing_ok=True)
 
         self.assertEqual(self.validate()["errors"], [])
 

@@ -30,9 +30,11 @@ Validates:
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
-5. `hooks/hooks.json`, `hooks/geo_seo_guard.py`, `scripts/pre-commit-geo-seo.py`,
+5. `hooks/claude-hooks.json`, `hooks/geo_seo_guard.py`, `scripts/pre-commit-geo-seo.py`,
    `.pre-commit-config.yaml`, and consumer `.pre-commit-hooks.yaml`:
-   - Every `PostToolUse` hook command in `hooks/hooks.json` MUST match the exact approved
+   - Forbids default `hooks/hooks.json` so Cursor, Grok CLI, and Gemini CLI do not auto-discover
+     Claude-only `${CLAUDE_PLUGIN_ROOT}` / seconds-based `timeout` hooks.
+   - Every `PostToolUse` hook command in `hooks/claude-hooks.json` MUST match the exact approved
      `geo_seo_guard.py` invocation (zero shell pipes `|`, `;`, `&&`, `curl`, `wget`, or
      `$CLAUDE_TOOL_INPUT` / non-approved `${...}` variable interpolation).
 6. Codex `./skills/` committed mirror sync via `scripts/stage_codex_skills.py --check`.
@@ -249,63 +251,63 @@ def _validate_mcp_server_contract(label: str, mcp_servers: Any, errors: list[str
 
 
 def _validate_hooks_json(hooks_json: dict[str, Any], errors: list[str]) -> bool:
-    """Strictly validate hooks/hooks.json commands (exact approved geo_seo_guard.py invocation only)."""
+    """Strictly validate hooks/claude-hooks.json commands (exact approved geo_seo_guard.py invocation only)."""
     hooks_obj = hooks_json.get("hooks")
     if not isinstance(hooks_obj, dict) or not hooks_obj:
-        errors.append("hooks/hooks.json must define a non-empty 'hooks' object")
+        errors.append("hooks/claude-hooks.json must define a non-empty 'hooks' object")
         return False
 
     extra_events = sorted(set(hooks_obj.keys()) - _APPROVED_HOOK_EVENTS)
     if extra_events:
-        errors.append(f"hooks/hooks.json declares unapproved hook event(s): {extra_events}")
+        errors.append(f"hooks/claude-hooks.json declares unapproved hook event(s): {extra_events}")
         return False
 
     post = hooks_obj.get("PostToolUse")
     if not isinstance(post, list) or not post:
-        errors.append("hooks/hooks.json must define hooks.PostToolUse")
+        errors.append("hooks/claude-hooks.json must define hooks.PostToolUse")
         return False
 
     ok = True
     for idx, group in enumerate(post):
         if not isinstance(group, dict):
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}] must be an object")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}] must be an object")
             ok = False
             continue
         if group.get("matcher") != "Write|Edit":
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}] must match Write|Edit")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}] must match Write|Edit")
             ok = False
         inner = group.get("hooks")
         if not isinstance(inner, list) or not inner:
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks must be a non-empty list")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks must be a non-empty list")
             ok = False
             continue
         for h_idx, hook in enumerate(inner):
             if not isinstance(hook, dict) or hook.get("type") != "command":
-                errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}] must be a command hook")
+                errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}] must be a command hook")
                 ok = False
                 continue
             cmd = hook.get("command")
             if not isinstance(cmd, str) or not cmd.strip():
-                errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}].command must be a non-empty string")
+                errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}].command must be a non-empty string")
                 ok = False
                 continue
             cmd_stripped = cmd.strip()
             for tok in _FORBIDDEN_HOOK_SHELL_TOKENS:
                 if tok in cmd_stripped:
                     errors.append(
-                        f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden shell/injection token {tok!r} in {cmd!r}"
+                        f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden shell/injection token {tok!r} in {cmd!r}"
                     )
                     ok = False
             for m in _ENV_VAR_INTERPOLATION_RE.finditer(cmd_stripped):
                 var_name = m.group(1) or m.group(2)
                 if var_name != "CLAUDE_PLUGIN_ROOT":
                     errors.append(
-                        f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden variable interpolation ${var_name} in {cmd!r}"
+                        f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden variable interpolation ${var_name} in {cmd!r}"
                     )
                     ok = False
             if cmd_stripped not in _APPROVED_HOOK_COMMANDS:
                 errors.append(
-                    f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: unapproved hook command {cmd!r} "
+                    f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: unapproved hook command {cmd!r} "
                     f"(expected one of {sorted(_APPROVED_HOOK_COMMANDS)})"
                 )
                 ok = False
@@ -424,8 +426,8 @@ def _check_plugin_manifests(root, errors, checks):
             errors.append(f".claude-plugin/plugin.json skills must be {EXPECTED_SKILL_ROOTS!r}")
         _check_manifest_copy(".claude-plugin/plugin.json description", str(c_plugin.get("description", "")), errors)
         claude_mcp_ok = _validate_mcp_server_contract(".claude-plugin/plugin.json", c_plugin.get("mcpServers"), errors)
-        if c_plugin.get("hooks") != "./hooks/hooks.json":
-            errors.append(".claude-plugin/plugin.json hooks must be './hooks/hooks.json'")
+        if c_plugin.get("hooks") != "./hooks/claude-hooks.json":
+            errors.append(".claude-plugin/plugin.json hooks must be './hooks/claude-hooks.json'")
         for folder, names in (("commands", EXPECTED_COMMANDS), ("agents", EXPECTED_AGENTS)):
             paths = c_plugin.get(folder)
             expected = [f"./{folder}/{name}" for name in names]
@@ -593,8 +595,15 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
     # 6. Exact 4 read-only agents scanned recursively (rglob) — strict allowlist ONLY!
     _check_agents(root, errors, checks)
 
-    # 7. hooks/hooks.json + hooks/geo_seo_guard.py
-    hooks_json = _load_json(root / "hooks" / "hooks.json", errors)
+    # 7. hooks/claude-hooks.json + hooks/geo_seo_guard.py (forbid default hooks/hooks.json cross-host collision)
+    default_hooks_json = root / "hooks" / "hooks.json"
+    if default_hooks_json.exists():
+        errors.append(
+            "hooks/hooks.json must NOT exist (Cursor, Grok CLI, and Gemini CLI auto-discover it; "
+            "keep Claude-only hooks in hooks/claude-hooks.json referenced by .claude-plugin/plugin.json)."
+        )
+    checks["no_default_hooks_json"] = not default_hooks_json.exists()
+    hooks_json = _load_json(root / "hooks" / "claude-hooks.json", errors)
     hooks_contract_ok = False
     if hooks_json is not None:
         hooks_contract_ok = _validate_hooks_json(hooks_json, errors)
