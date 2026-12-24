@@ -32,7 +32,7 @@
       ]
     }
   },
-  "hooks": "./hooks/hooks.json",
+  "hooks": "./hooks/claude-hooks.json",
   "commands": [
     "./commands/geo-audit.md",
     "./commands/geo-compound.md",

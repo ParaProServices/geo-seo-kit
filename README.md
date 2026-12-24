@@ -22,13 +22,18 @@ Built by [ParaProServices, LLC](https://github.com/ParaProServices). Every packa
 
 > **Looking for the Oklahoma / Legal Research MCPs?** Those live in the companion repository [ParaProServices/open-legal-mcp](https://github.com/ParaProServices/open-legal-mcp).
 
-## Claude Code plugin
+## Multi-Platform Plugin & Grok Bot Support
 
-Install the plugin from the project marketplace in Claude Code.
+Install or connect `geo-seo-kit` across Claude Code, Codex CLI, Cursor, Grok Bot, Grok Build, and Gemini CLI with zero hosted server or required API keys:
 
-```text
-/plugin install geo-seo-kit --marketplace ParaProServices/geo-seo-kit
-```
+- **Claude Code:** `/plugin install geo-seo-kit --marketplace ParaProServices/geo-seo-kit` (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`)
+- **Grok Bot (`Type: Command`):** `Connect apps -> Add custom connector -> Type: Command -> uvx geo-seo-kit-mcp` (runs the stdio server directly; plugin/marketplace installs read `.cursor-plugin/plugin.json` + `mcp.json`)
+- **Cursor:** Native plugin manifest at `.cursor-plugin/plugin.json` + root `mcp.json` + square logo (`assets/icon-512.png` / `assets/icon-512.svg`)
+- **Grok Build / CLI:** Native plugin manifest at `.grok-plugin/plugin.json` (brand-scoped keywords ready for `xai-org/plugin-marketplace`) + root `mcp.json`
+- **Codex CLI:** Native plugin manifest at `.codex-plugin/plugin.json` + `.codex-plugin/mcp.json` + CI-verified `./skills/` mirror
+- **Gemini CLI:** Native extension manifest at `gemini-extension.json`
+
+See [docs/playbooks/executive-brief-and-weekly-routine.md](docs/playbooks/executive-brief-and-weekly-routine.md) for the 5-step Executive Brief format and 5-role weekly AEO routine.
 
 ## Quickstart
 

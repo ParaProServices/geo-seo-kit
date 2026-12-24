@@ -30,9 +30,11 @@ Validates:
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
-5. `hooks/hooks.json`, `hooks/geo_seo_guard.py`, `scripts/pre-commit-geo-seo.py`,
+5. `hooks/claude-hooks.json`, `hooks/geo_seo_guard.py`, `scripts/pre-commit-geo-seo.py`,
    `.pre-commit-config.yaml`, and consumer `.pre-commit-hooks.yaml`:
-   - Every `PostToolUse` hook command in `hooks/hooks.json` MUST match the exact approved
+   - Forbids default `hooks/hooks.json` so Cursor, Grok CLI, and Gemini CLI do not auto-discover
+     Claude-only `${CLAUDE_PLUGIN_ROOT}` / seconds-based `timeout` hooks.
+   - Every `PostToolUse` hook command in `hooks/claude-hooks.json` MUST match the exact approved
      `geo_seo_guard.py` invocation (zero shell pipes `|`, `;`, `&&`, `curl`, `wget`, or
      `$CLAUDE_TOOL_INPUT` / non-approved `${...}` variable interpolation).
 6. Codex `./skills/` committed mirror sync via `scripts/stage_codex_skills.py --check`.
@@ -45,6 +47,7 @@ import argparse
 import importlib.util
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -137,6 +140,8 @@ V060_NEW_QUALIFIED_TOOLS = frozenset(
 _ALLOWED_UVX_PACKAGES = frozenset({"geo-seo-kit-mcp", f"geo-seo-kit-mcp=={EXPECTED_VERSION}"})
 _ALLOWED_DIRECT_COMMANDS = frozenset({"geo-seo-kit-mcp"})
 _FORBIDDEN_MCP_URL_KEYS = ("url", "serverUrl", "httpUrl", "sseUrl")
+_GROK_FORBIDDEN_GENERIC_KEYWORDS = frozenset({"seo", "aeo", "geo", "mcp", "ai-search", "llm-visibility", "search-console"})
+_PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
 _APPROVED_HOOK_EVENTS = frozenset({"PostToolUse"})
 _APPROVED_HOOK_COMMANDS = frozenset(
@@ -246,63 +251,63 @@ def _validate_mcp_server_contract(label: str, mcp_servers: Any, errors: list[str
 
 
 def _validate_hooks_json(hooks_json: dict[str, Any], errors: list[str]) -> bool:
-    """Strictly validate hooks/hooks.json commands (exact approved geo_seo_guard.py invocation only)."""
+    """Strictly validate hooks/claude-hooks.json commands (exact approved geo_seo_guard.py invocation only)."""
     hooks_obj = hooks_json.get("hooks")
     if not isinstance(hooks_obj, dict) or not hooks_obj:
-        errors.append("hooks/hooks.json must define a non-empty 'hooks' object")
+        errors.append("hooks/claude-hooks.json must define a non-empty 'hooks' object")
         return False
 
     extra_events = sorted(set(hooks_obj.keys()) - _APPROVED_HOOK_EVENTS)
     if extra_events:
-        errors.append(f"hooks/hooks.json declares unapproved hook event(s): {extra_events}")
+        errors.append(f"hooks/claude-hooks.json declares unapproved hook event(s): {extra_events}")
         return False
 
     post = hooks_obj.get("PostToolUse")
     if not isinstance(post, list) or not post:
-        errors.append("hooks/hooks.json must define hooks.PostToolUse")
+        errors.append("hooks/claude-hooks.json must define hooks.PostToolUse")
         return False
 
     ok = True
     for idx, group in enumerate(post):
         if not isinstance(group, dict):
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}] must be an object")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}] must be an object")
             ok = False
             continue
         if group.get("matcher") != "Write|Edit":
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}] must match Write|Edit")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}] must match Write|Edit")
             ok = False
         inner = group.get("hooks")
         if not isinstance(inner, list) or not inner:
-            errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks must be a non-empty list")
+            errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks must be a non-empty list")
             ok = False
             continue
         for h_idx, hook in enumerate(inner):
             if not isinstance(hook, dict) or hook.get("type") != "command":
-                errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}] must be a command hook")
+                errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}] must be a command hook")
                 ok = False
                 continue
             cmd = hook.get("command")
             if not isinstance(cmd, str) or not cmd.strip():
-                errors.append(f"hooks/hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}].command must be a non-empty string")
+                errors.append(f"hooks/claude-hooks.json hooks.PostToolUse[{idx}].hooks[{h_idx}].command must be a non-empty string")
                 ok = False
                 continue
             cmd_stripped = cmd.strip()
             for tok in _FORBIDDEN_HOOK_SHELL_TOKENS:
                 if tok in cmd_stripped:
                     errors.append(
-                        f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden shell/injection token {tok!r} in {cmd!r}"
+                        f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden shell/injection token {tok!r} in {cmd!r}"
                     )
                     ok = False
             for m in _ENV_VAR_INTERPOLATION_RE.finditer(cmd_stripped):
                 var_name = m.group(1) or m.group(2)
                 if var_name != "CLAUDE_PLUGIN_ROOT":
                     errors.append(
-                        f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden variable interpolation ${var_name} in {cmd!r}"
+                        f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: forbidden variable interpolation ${var_name} in {cmd!r}"
                     )
                     ok = False
             if cmd_stripped not in _APPROVED_HOOK_COMMANDS:
                 errors.append(
-                    f"hooks/hooks.json PostToolUse[{idx}].hooks[{h_idx}]: unapproved hook command {cmd!r} "
+                    f"hooks/claude-hooks.json PostToolUse[{idx}].hooks[{h_idx}]: unapproved hook command {cmd!r} "
                     f"(expected one of {sorted(_APPROVED_HOOK_COMMANDS)})"
                 )
                 ok = False
@@ -421,8 +426,8 @@ def _check_plugin_manifests(root, errors, checks):
             errors.append(f".claude-plugin/plugin.json skills must be {EXPECTED_SKILL_ROOTS!r}")
         _check_manifest_copy(".claude-plugin/plugin.json description", str(c_plugin.get("description", "")), errors)
         claude_mcp_ok = _validate_mcp_server_contract(".claude-plugin/plugin.json", c_plugin.get("mcpServers"), errors)
-        if c_plugin.get("hooks") != "./hooks/hooks.json":
-            errors.append(".claude-plugin/plugin.json hooks must be './hooks/hooks.json'")
+        if c_plugin.get("hooks") != "./hooks/claude-hooks.json":
+            errors.append(".claude-plugin/plugin.json hooks must be './hooks/claude-hooks.json'")
         for folder, names in (("commands", EXPECTED_COMMANDS), ("agents", EXPECTED_AGENTS)):
             paths = c_plugin.get(folder)
             expected = [f"./{folder}/{name}" for name in names]
@@ -484,6 +489,106 @@ def _check_plugin_manifests(root, errors, checks):
     checks["codex_mcp_contract_valid"] = codex_mcp_ok
 
 
+def _check_square_logo_assets(root: Path, errors: list[str]) -> bool:
+    svg_path = root / "assets" / "icon-512.svg"
+    png_path = root / "assets" / "icon-512.png"
+    ok = True
+    if not svg_path.is_file() or "<svg" not in svg_path.read_text(encoding="utf-8", errors="replace"):
+        errors.append("assets/icon-512.svg missing or not a valid SVG")
+        ok = False
+    if not png_path.is_file():
+        errors.append("assets/icon-512.png missing")
+        return False
+    raw = png_path.read_bytes()
+    if len(raw) < 24 or raw[:8] != _PNG_SIG or raw[12:16] != b"IHDR":
+        errors.append("assets/icon-512.png is not a valid PNG file")
+        return False
+    width, height = struct.unpack(">II", raw[16:24])
+    if (width, height) != (512, 512):
+        errors.append(f"assets/icon-512.png dimensions must be 512x512, got {width}x{height}")
+        ok = False
+    return ok
+
+
+def _check_repo_relative_plugin_manifest(
+    label: str,
+    data: dict[str, Any],
+    errors: list[str],
+    *,
+    require_display_name: bool = False,
+    strict_author_keys: bool = False,
+    brand_scoped_keywords: bool = False,
+) -> None:
+    if data.get("version") != EXPECTED_VERSION:
+        errors.append(f"{label} version must be {EXPECTED_VERSION!r}")
+    if data.get("license") != EXPECTED_LICENSE:
+        errors.append(f"{label} license must be {EXPECTED_LICENSE!r}")
+    if require_display_name and (not isinstance(data.get("displayName"), str) or not data["displayName"].strip()):
+        errors.append(f"{label} must define a non-empty string displayName")
+    if strict_author_keys:
+        author = data.get("author")
+        if not isinstance(author, dict) or not isinstance(author.get("name"), str) or not author["name"].strip():
+            errors.append(f"{label} author must be an object with non-empty string 'name'")
+        else:
+            extra_author_keys = sorted(set(author.keys()) - {"name", "email"})
+            if extra_author_keys:
+                errors.append(
+                    f"{label} author contains disallowed key(s) under Cursor plugin schema: {extra_author_keys}"
+                )
+    _check_manifest_copy(f"{label} description", str(data.get("description", "")), errors)
+    for key, expected in (
+        ("logo", "assets/icon-512.png"),
+        ("mcpServers", "mcp.json"),
+        ("skills", "skills"),
+        ("commands", "commands"),
+        ("agents", "agents"),
+    ):
+        if data.get(key) != expected:
+            errors.append(f"{label} {key} must be {expected!r}")
+    if brand_scoped_keywords:
+        kws = data.get("keywords")
+        if not isinstance(kws, list) or not kws or not all(isinstance(k, str) and k.strip() for k in kws):
+            errors.append(f"{label} must define non-empty brand-scoped keywords")
+        else:
+            generic = sorted(_GROK_FORBIDDEN_GENERIC_KEYWORDS & {k.strip().lower() for k in kws})
+            if generic:
+                errors.append(f"{label} keywords must be brand-scoped (rejected generic: {generic})")
+
+
+def _check_multiplatform_manifests(root: Path, errors: list[str], checks: dict[str, Any]) -> None:
+    checks["logo_assets_valid"] = _check_square_logo_assets(root, errors)
+
+    root_mcp_public = _load_json(root / "mcp.json", errors)
+    mcp_public_ok = False
+    if root_mcp_public is not None:
+        mcp_public_ok = _validate_mcp_server_contract("mcp.json", root_mcp_public.get("mcpServers"), errors)
+    checks["root_public_mcp_json_valid"] = mcp_public_ok
+
+    cursor_plugin = _load_json(root / ".cursor-plugin" / "plugin.json", errors)
+    if cursor_plugin is not None:
+        _check_repo_relative_plugin_manifest(
+            ".cursor-plugin/plugin.json", cursor_plugin, errors, require_display_name=True, strict_author_keys=True
+        )
+    checks["cursor_plugin_json"] = cursor_plugin is not None
+
+    grok_plugin = _load_json(root / ".grok-plugin" / "plugin.json", errors)
+    if grok_plugin is not None:
+        _check_repo_relative_plugin_manifest(".grok-plugin/plugin.json", grok_plugin, errors, brand_scoped_keywords=True)
+    checks["grok_plugin_json"] = grok_plugin is not None
+
+    gemini_ext = _load_json(root / "gemini-extension.json", errors)
+    gemini_mcp_ok = False
+    if gemini_ext is not None:
+        if gemini_ext.get("version") != EXPECTED_VERSION:
+            errors.append(f"gemini-extension.json version must be {EXPECTED_VERSION!r}")
+        _check_manifest_copy("gemini-extension.json description", str(gemini_ext.get("description", "")), errors)
+        if gemini_ext.get("contextFileName") != "skills/aeo-audit-suite/SKILL.md":
+            errors.append("gemini-extension.json contextFileName must be 'skills/aeo-audit-suite/SKILL.md'")
+        gemini_mcp_ok = _validate_mcp_server_contract("gemini-extension.json", gemini_ext.get("mcpServers"), errors)
+    checks["gemini_extension_json"] = gemini_ext is not None
+    checks["gemini_mcp_contract_valid"] = gemini_mcp_ok
+
+
 def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
     root = root.resolve()
     errors: list[str] = []
@@ -498,8 +603,9 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
         )
     checks["no_root_mcp_json"] = not root_mcp.exists()
 
-    # 2. Claude plugin.json
+    # 2. Claude, Codex, Cursor, Grok, and Gemini manifests
     _check_plugin_manifests(root, errors, checks)
+    _check_multiplatform_manifests(root, errors, checks)
 
     # 5. Exact 4 commands scanned recursively (rglob) — strict read-only enforcement & portability on geo-ship
     _check_commands(root, errors, checks)
@@ -507,8 +613,15 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
     # 6. Exact 4 read-only agents scanned recursively (rglob) — strict allowlist ONLY!
     _check_agents(root, errors, checks)
 
-    # 7. hooks/hooks.json + hooks/geo_seo_guard.py
-    hooks_json = _load_json(root / "hooks" / "hooks.json", errors)
+    # 7. hooks/claude-hooks.json + hooks/geo_seo_guard.py (forbid default hooks/hooks.json cross-host collision)
+    default_hooks_json = root / "hooks" / "hooks.json"
+    if default_hooks_json.exists():
+        errors.append(
+            "hooks/hooks.json must NOT exist (Cursor, Grok CLI, and Gemini CLI auto-discover it; "
+            "keep Claude-only hooks in hooks/claude-hooks.json referenced by .claude-plugin/plugin.json)."
+        )
+    checks["no_default_hooks_json"] = not default_hooks_json.exists()
+    hooks_json = _load_json(root / "hooks" / "claude-hooks.json", errors)
     hooks_contract_ok = False
     if hooks_json is not None:
         hooks_contract_ok = _validate_hooks_json(hooks_json, errors)
