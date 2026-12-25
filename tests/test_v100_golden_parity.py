@@ -109,31 +109,32 @@ def test_release_replay(fixtures):
     live_site = fixtures._capture_site_verify_goldens()
     assert_same(V110["kit"], {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s not in {"buyer-panel", "exa-search"}],
-        "subcommand_count": live_kit["subcommand_count"] - 2,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in {"buyer-panel", "exa-search", "backlink-gap"}],
+        "subcommand_count": live_kit["subcommand_count"] - 3,
     })
     kit_v070 = {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel", "exa-search"}],
-        "subcommand_count": live_kit["subcommand_count"] - 3,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel", "exa-search", "backlink-gap"}],
+        "subcommand_count": live_kit["subcommand_count"] - 4,
     }
     assert_same(BASE["kit"], kit_v070)
-    added_v120 = "aeo_audit_buyer_panel"
-    assert live_mcp["tools"][added_v120]["success"]["raised"] is None
+    added_v120 = {"aeo_audit_buyer_panel", "aeo_analyze_backlink_gap"}
+    for added_name in sorted(added_v120):
+        assert live_mcp["tools"][added_name]["success"]["raised"] is None
     mcp_v110 = {
         **live_mcp,
-        "tools": {k: v for k, v in live_mcp["tools"].items() if k != added_v120},
-        "tool_names": [n for n in live_mcp["tool_names"] if n != added_v120],
-        "tool_count": live_mcp["tool_count"] - 1,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k not in added_v120},
+        "tool_names": [n for n in live_mcp["tool_names"] if n not in added_v120],
+        "tool_count": live_mcp["tool_count"] - len(added_v120),
     }
     assert_same(V110["mcp"], mcp_v110)
     added = "aeo_audit_web_credibility"
     assert live_mcp["tools"][added]["success"]["raised"] is None
     mcp_v070 = {
         **live_mcp,
-        "tools": {k: v for k, v in live_mcp["tools"].items() if k not in {added, added_v120}},
-        "tool_names": [n for n in live_mcp["tool_names"] if n not in {added, added_v120}],
-        "tool_count": live_mcp["tool_count"] - 2,
+        "tools": {k: v for k, v in live_mcp["tools"].items() if k not in ({added} | added_v120)},
+        "tool_names": [n for n in live_mcp["tool_names"] if n not in ({added} | added_v120)],
+        "tool_count": live_mcp["tool_count"] - (1 + len(added_v120)),
     }
     assert_v070_additive_compat(BASE["mcp"], mcp_v070)
     assert_same(BASE["site_verify"], live_site)

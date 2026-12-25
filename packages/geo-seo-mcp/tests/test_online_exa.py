@@ -93,7 +93,7 @@ class OnlineCliGateTests(unittest.TestCase):
     def test_default_mode_has_31_tools_and_does_not_import_online_module(self):
         proc = self._run_cli("--self-test", env_override={"EXA_API_KEY": "secret-unused-1234"})
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "OK 31 tools")
+        self.assertEqual(proc.stdout.strip(), "OK 32 tools")
         self.assertEqual(proc.stderr, "")
         self.assertNotIn("secret-unused-1234", proc.stdout + proc.stderr)
 
@@ -138,7 +138,7 @@ class OnlineCliGateTests(unittest.TestCase):
         # 1. Missing both key and budget
         proc_both = self._run_cli("--self-test", "--online")
         self.assertEqual(proc_both.returncode, 0)
-        self.assertIn("OK 31 tools", proc_both.stdout)
+        self.assertIn("OK 32 tools", proc_both.stdout)
         self.assertIn("EXA_API_KEY", proc_both.stderr)
         self.assertIn("--max-budget-usd", proc_both.stderr)
         self.assertIn(EXA_TOOL_NAME, proc_both.stderr)
@@ -147,7 +147,7 @@ class OnlineCliGateTests(unittest.TestCase):
         # 2. Missing key only
         proc_key = self._run_cli("--self-test", "--online", "--max-budget-usd", "0.25")
         self.assertEqual(proc_key.returncode, 0)
-        self.assertIn("OK 31 tools", proc_key.stdout)
+        self.assertIn("OK 32 tools", proc_key.stdout)
         self.assertIn("EXA_API_KEY", proc_key.stderr)
         self.assertIn("off", proc_key.stderr)
         self.assertNotIn("and --max-budget-usd", proc_key.stderr)
@@ -158,7 +158,7 @@ class OnlineCliGateTests(unittest.TestCase):
             "--self-test", "--online", env_override={"EXA_API_KEY": secret}
         )
         self.assertEqual(proc_budget.returncode, 0)
-        self.assertIn("OK 31 tools", proc_budget.stdout)
+        self.assertIn("OK 32 tools", proc_budget.stdout)
         self.assertIn("--max-budget-usd", proc_budget.stderr)
         self.assertIn("off", proc_budget.stderr)
         self.assertNotIn(secret, proc_budget.stdout + proc_budget.stderr)
@@ -173,7 +173,7 @@ class OnlineCliGateTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stderr, "")
-        self.assertIn("OK 32 tools", proc.stdout)
+        self.assertIn("OK 33 tools", proc.stdout)
         self.assertIn("EXA_API_KEY=set", proc.stdout)
         self.assertIn("0.2500", proc.stdout)
         self.assertIn("per-process", proc.stdout.lower())
@@ -191,7 +191,7 @@ class OnlineCliGateTests(unittest.TestCase):
         self.assertNotIn("k-1", err.getvalue())
         ok, msg = self_test(online_tool=tool, online_requested=True, missing_reason=reason)
         self.assertTrue(ok)
-        self.assertIn("OK 31 tools", msg)
+        self.assertIn("OK 32 tools", msg)
 
 
 class OnlineExaToolTests(unittest.TestCase):
@@ -519,7 +519,7 @@ class OnlineExaToolTests(unittest.TestCase):
         lines = [json.loads(line) for line in sink.getvalue().splitlines() if line]
         self.assertEqual(len(lines), 3)
         self.assertIn("instructions", lines[0]["result"])
-        self.assertEqual(len(lines[1]["result"]["tools"]), 32)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 33)
         self.assertFalse(lines[2]["result"]["isError"])
         payload = json.loads(lines[2]["result"]["content"][0]["text"])
         self.assertIs(payload["is_ai_citation"], False)

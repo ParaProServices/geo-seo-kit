@@ -82,7 +82,7 @@ class Distribution(unittest.TestCase):
             self.assertEqual(config["args"], [])
             self.assertEqual(config.get("type", "stdio"), "stdio")
         security_text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        self.assertIn("Twenty-nine tools analyze input in memory.", security_text)
+        self.assertIn("Thirty tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty-three tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty-two tools analyze input in memory.", security_text)
         self.assertNotIn("Twenty tools analyze input in memory.", security_text)
@@ -91,7 +91,7 @@ class Distribution(unittest.TestCase):
 
     def test_tool_examples(self):
         examples = re.findall(r"### `(aeo_\w+)`.*?```json\n(.*?)\n```", README, re.S)
-        self.assertEqual(len(examples), 31)
+        self.assertEqual(len(examples), 32)
         self.assertEqual({name for name, _ in examples}, set(TOOLS))
         for name, data in examples:
             args = json.loads(data)
