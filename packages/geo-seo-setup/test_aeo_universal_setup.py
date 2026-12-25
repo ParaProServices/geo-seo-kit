@@ -380,7 +380,7 @@ class Diagnostics(InstallerCase):
     def test_inline_plugin_without_root_mcp(self):
         entry = {"command": "uvx", "args": ["geo-seo-kit-mcp"], "type": "stdio"}
         path = self.root / ".claude-plugin/plugin.json"
-        for package in ("geo-seo-kit-mcp", "geo-seo-kit-mcp==1.2.0"):
+        for package in ("geo-seo-kit-mcp", "geo-seo-kit-mcp==1.3.0"):
             entry["args"] = [package]
             save(path, json.dumps({"mcpServers": {"geo_seo": entry}}))
             self.assertIn("1 files checked, 0 errors", self.doctor())
@@ -677,7 +677,7 @@ class Diagnostics(InstallerCase):
         if HERE.parent.name == "packages":
             cli_checks = [
                 (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--help"], "usage: geo-seo"),
-                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 1.2.0"),
+                (HERE.parent / "geo-seo-kit", True, ["-m", "parapro_aeo", "--version"], "geo-seo 1.3.0"),
                 (HERE.parent / "geo-seo-mcp", True, ["-m", "parapro_aeo_mcp", "--help"], "Usage: geo-seo-mcp"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.cli", "--help"], "usage: geo-seo-cron-run"),
                 (HERE.parent / "geo-seo-cron", True, ["-m", "parapro_aeo_langgraph.collect", "--help"], "usage: geo-seo-cron-collect"),
@@ -718,7 +718,7 @@ class Diagnostics(InstallerCase):
                         with redirect_stdout(out), redirect_stderr(out):
                             rc = setup.doctor(root, None)
                     self.assertEqual(rc, 0, out.getvalue())
-                    self.assertIn("python -m pip install geo-seo-kit-mcp==1.2.0", out.getvalue())
+                    self.assertIn("python -m pip install geo-seo-kit-mcp==1.3.0", out.getvalue())
                     self.assertNotIn("pip install geo-seo-mcp\"", out.getvalue())
 
         # Explicit non-default --command must still reject the aliases

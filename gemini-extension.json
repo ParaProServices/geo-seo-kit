@@ -1,6 +1,6 @@
 {
   "name": "geo-seo-kit",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Zero third-party runtime dependencies (Python stdlib) SEO, AEO, GEO & LLM visibility compound plugin combining geo-seo-kit CLI, 32-tool read-only stdio MCP server (30 offline + 2 opt-in network), and 13 portable Agent Skills.",
   "contextFileName": "skills/aeo-audit-suite/SKILL.md",
   "mcpServers": {
