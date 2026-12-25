@@ -150,7 +150,7 @@ class PluginTests(TempCase):
                       "logo_assets_valid", "root_public_mcp_json_valid", "cursor_plugin_json",
                       "grok_plugin_json", "gemini_extension_json", "gemini_mcp_contract_valid"):
             self.assertTrue(checks[check], check)
-        self.assertEqual(len(validator.APPROVED_MCP_TOOLS), 31)
+        self.assertEqual(len(validator.APPROVED_MCP_TOOLS), 32)
         self.assertEqual(validator.APPROVED_READONLY_BUILTINS, {"Read", "Glob", "Grep"})
         new = {f"mcp__geo_seo__aeo_{tool}" for tool in (
             "audit_serp_ctr", "audit_conversion_readiness", "analyze_cohort_retention")}

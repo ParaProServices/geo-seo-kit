@@ -66,7 +66,7 @@ def smoke(framed):
             assert result["serverInfo"]["version"] == "1.2.0"
         elif rid == 2:
             tools = result["tools"]
-            assert len(tools) == len({t["name"] for t in tools}) == 31
+            assert len(tools) == len({t["name"] for t in tools}) == 32
             assert sum(t["annotations"]["openWorldHint"] for t in tools) == 2
         else:
             assert result["isError"] is False, result
@@ -74,7 +74,7 @@ def smoke(framed):
             kind = ("ctr-audit", "cro-audit", "cohort-retention", "credibility-audit")[rid - 3]
             assert report["schema"] == f"geo-seo-kit.{kind}.v1"
     assert not stream.read()
-    print("OK 31 tools and 4 audit calls", "Content-Length" if framed else "newline")
+    print("OK 32 tools and 4 audit calls", "Content-Length" if framed else "newline")
 
 
 def check_mcp():
@@ -98,7 +98,7 @@ def check_studio():
     assert metadata.version("geo-seo-studio") == "1.2.0"
     assert not util.find_spec("ag_ui") and not shutil.which("node")
     executable = Path(sys.executable).with_name("geo-seo-studio" + (".exe" if os.name == "nt" else ""))
-    for option, expected in (("--version", "geo-seo-studio 1.2.0"), ("--self-test", "OK 29 offline tools")):
+    for option, expected in (("--version", "geo-seo-studio 1.2.0"), ("--self-test", "OK 30 offline tools")):
         assert subprocess.check_output([executable, option], text=True, timeout=40).strip() == expected
     proc = subprocess.Popen([executable, "serve", "--port", "0"], stdout=subprocess.PIPE, text=True)
     with ThreadPoolExecutor(max_workers=1) as reader:
@@ -126,7 +126,7 @@ def check_studio():
             get("/health", 401)
             health = json.loads(get("/health", Authorization="Bearer " + token))
             assert health["ok"] and health["mcp_server"]["version"] == "1.2.0"
-            assert health["tools_count"] == 31 and health["offline_tools_count"] == 29
+            assert health["tools_count"] == 32 and health["offline_tools_count"] == 30
             print("OK installed Studio CLI, assets, session token, MCP and health")
         finally:
             if os.name == "nt" and proc.poll() is None:

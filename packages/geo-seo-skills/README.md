@@ -48,7 +48,7 @@ pip install geo-seo-kit-mcp==1.2.0
 
 ### Register `geo-seo-mcp` per client
 
-Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 31 `aeo_*` tools:
+Merge the snippet for your client into its configuration file, restart the client, and verify `tools/list` returns the 32 `aeo_*` tools:
 
 | Client | Config file | Snippet |
 | --- | --- | --- |

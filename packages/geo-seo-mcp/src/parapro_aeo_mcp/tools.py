@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from parapro_aeo import (
+    backlink_gap,
     buyer_panel,
     cohort_retention,
     credibility_audit,
@@ -310,6 +311,27 @@ def handle_audit_conversion_readiness(
     )
 
 
+def handle_analyze_backlink_gap(
+    *,
+    own_csv: str,
+    competitors: list[dict[str, Any]],
+    own_domain: str | None = None,
+    min_competitors: int = 1,
+    top: int = 50,
+    exclude_domains: list[str] | None = None,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return backlink_gap.analyze_backlink_gap_mcp(
+        own_csv=own_csv,
+        competitors=competitors,
+        own_domain=own_domain,
+        min_competitors=min_competitors,
+        top=top,
+        exclude_domains=exclude_domains,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def handle_analyze_cohort_retention(
     *, events: list[dict[str, Any]], reference_date: str, timeout_seconds: float = DEFAULT_DEADLINE_S,
 ) -> dict[str, Any]:
@@ -383,6 +405,11 @@ TOOLS = {
         "Measure conversion, revenue per user and D7/D30 retention by acquisition engine.",
         schemas.MCP_ANALYZE_COHORT_RETENTION_INPUT_SCHEMA,
         handle_analyze_cohort_retention,
+    ),
+    backlink_gap.MCP_BACKLINK_GAP_TOOL_NAME: (
+        "Analyze offline Bing Webmaster Tools competitor backlink-gap CSV exports to find referring domains linking to rivals but not your site.",
+        schemas.MCP_ANALYZE_BACKLINK_GAP_INPUT_SCHEMA,
+        handle_analyze_backlink_gap,
     ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",

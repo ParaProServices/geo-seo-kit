@@ -71,7 +71,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-The toolkit provides 39 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 40 CLI commands. Run `geo-seo --help` for the complete list.
 
 `geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
 
@@ -99,6 +99,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
+| `backlink-gap` | Repeatable `--own` and `--competitor LABEL=path.csv` Bing Webmaster Tools backlink CSV exports, optional `--own-domain`, `--min-competitors`, `--top`, `--exclude-domain` | Surfaces referring domains linking to competitors but not your site, ranked by multi-competitor overlap and total links, plus anchor themes and shared-domain gaps (offline, pure stdlib) |
 | `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |
 | `snippet-telemetry` | Optional `--out` JavaScript file | Generates a consent-aware landing page helper |
 | `pre-commit` | `--staged` or filenames | Checks HTML and TSX before committing |

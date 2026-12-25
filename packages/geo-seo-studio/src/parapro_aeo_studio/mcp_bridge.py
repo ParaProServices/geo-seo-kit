@@ -16,6 +16,7 @@ DENIED = frozenset({"aeo_lint_url", "aeo_check_source_freshness"})
 REVIEWED = frozenset(
     {
         "aeo_analyze_bot_logs",
+        "aeo_analyze_backlink_gap",
         "aeo_analyze_cohort_retention",
         "aeo_analyze_fanout",
         "aeo_analyze_link_graph",

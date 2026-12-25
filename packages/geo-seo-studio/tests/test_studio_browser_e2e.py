@@ -91,7 +91,7 @@ def test_download(browser, client, tmp_path):
     assert response.status == 200
     page.fill("#token", client.token)
     page.get_by_role("button", name="Connect").click()
-    expect(page.locator("#tools details")).to_have_count(29)
+    expect(page.locator("#tools details")).to_have_count(30)
     expect(page.locator("#token")).to_have_value("")
     expect(page.locator("#download")).to_be_disabled()
     tag = '<meta name="robots" content="noindex">'

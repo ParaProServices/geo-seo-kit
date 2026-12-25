@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Thirty-one read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, and longitudinal visibility history trends and retention-cliff coverage. Twenty-nine tools work offline, including SERP CTR, conversion readiness and cohort retention. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.2.0`. No third-party runtime dependencies, API keys, accounts or database are required.
+Thirty-two read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, offline Bing Webmaster Tools competitor backlink-gap CSV analysis, and longitudinal visibility history trends and retention-cliff coverage. Thirty tools work offline, including SERP CTR, conversion readiness, cohort retention and competitor backlink-gap CSV analysis. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.2.0`. No third-party runtime dependencies, API keys, accounts or database are required.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install ../geo-seo-kit .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 31 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 32 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that thirty-one tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that thirty-two tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -698,9 +698,17 @@ Scores organization and contact proof, primary citations, editorial transparency
 
 Reports conversion, revenue per user and D7/D30 retention by engine. Supply pseudonymous identifiers and a reference date or timestamp.
 
+### `aeo_analyze_backlink_gap`
+
+```json
+{"own_csv":"Referring Domain,Links\nshared.example,2\n","competitors":[{"label":"RivalA","csv":"Referring Domain,Links\nshared.example,4\ngap-target.example,6\n"},{"label":"RivalB","csv":"Referring Domain,Links\ngap-target.example,3\n"}],"own_domain":"brand.example"}
+```
+
+Compares exported Bing Webmaster Tools "Backlinks To Any Site" CSVs (Referring Domains or Referring Pages exports) offline to surface referring domains linking to competitors but not your site, ranked by multi-competitor overlap and total linking pages.
+
 ## Optional online web search (Exa)
 
-The optional `aeo_web_search_exa` tool is **off by default**. With no flags — or if `--online` is passed without `EXA_API_KEY` or without `--max-budget-usd` — the server keeps its default 31 tools and makes no Exa network calls. When `--online` is passed with a missing key or spending limit, the server prints one line to `stderr` naming what is missing and noting that `aeo_web_search_exa` is off (the API key value is never printed).
+The optional `aeo_web_search_exa` tool is **off by default**. With no flags — or if `--online` is passed without `EXA_API_KEY` or without `--max-budget-usd` — the server keeps its default 32 tools and makes no Exa network calls. When `--online` is passed with a missing key or spending limit, the server prints one line to `stderr` naming what is missing and noting that `aeo_web_search_exa` is off (the API key value is never printed).
 
 Turn the tool on at startup only:
 

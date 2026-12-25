@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    backlink_gap,
     cohort_retention,
     content_decay,
     credibility_audit,
@@ -200,6 +201,7 @@ COMMANDS = {
     "cro-audit": (cro_audit, "Audit conversion readiness in static HTML"),
     "credibility": (credibility_audit, "Audit credibility and trust signals in static HTML"),
     "cohort": (cohort_retention, "Analyze conversion and retention by acquisition cohort"),
+    "backlink-gap": (backlink_gap, "Analyze Bing Webmaster Tools competitor backlink-gap CSV exports"),
     "decay": (content_decay, "Measure content decay across archived GSC windows"),
     "snippet-telemetry": (snippet_telemetry, "Generate the consent-aware passage telemetry script"),
     "pre-commit": (pre_commit, "Check staged HTML and TSX files"),

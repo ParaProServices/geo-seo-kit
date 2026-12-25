@@ -42,7 +42,7 @@ The UI holds the token in memory. Use a trusted local machine and Python and Git
 installations. Do not expose the service through a proxy.
 
 Studio dispatches no outbound network calls. It queries the installed MCP child
-over stdio and exposes only the 29 tools with explicit offline annotations.
+over stdio and exposes only the 30 tools with explicit offline annotations.
 URL lint and source freshness are always denied. HTML is treated as text. Git
 works in a disposable directory with inherited Git settings removed. Studio
 only changes bare noindex and none directives on robots meta tags. Other

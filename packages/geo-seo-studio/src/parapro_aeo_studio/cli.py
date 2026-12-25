@@ -27,9 +27,9 @@ def main(argv=None):
         bridge.start()
         if args.self_test:
             lint_html(bridge, "<h1>Studio</h1>")
-            if len(bridge.allowed) != 29 or len(bridge.tools) != 31:
+            if len(bridge.allowed) != 30 or len(bridge.tools) != 32:
                 parser.error("Unexpected MCP catalogue")
-            print("OK 29 offline tools")
+            print("OK 30 offline tools")
             return 0
         options = dict(
             port=args.port,

@@ -183,6 +183,14 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
         "aeo_audit_web_credibility": {
             "pages": [{"url": "https://example.com/guide", "html": SAMPLE_HTML}],
         },
+        "aeo_analyze_backlink_gap": {
+            "own_csv": "Referring Domain,Links\nshared.example,2\n",
+            "competitors": [
+                {"label": "RivalA", "csv": "Referring Domain,Links\nshared.example,4\ngap-target.example,6\n"},
+                {"label": "RivalB", "csv": "Referring Domain,Links\ngap-target.example,3\n"},
+            ],
+            "own_domain": "example.com",
+        },
         "aeo_audit_conversion_readiness": {
             "pages": [
                 {"url": "https://example.com/guide", "html": SAMPLE_HTML, "page_type": "landing"},
