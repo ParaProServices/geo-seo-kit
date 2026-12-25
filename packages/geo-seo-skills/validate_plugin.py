@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_VERSION = "1.2.0"
+EXPECTED_VERSION = "1.3.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
 REQUIRED_TOOL_PHRASE = "32-tool read-only stdio MCP server (30 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
@@ -727,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.2.0, 32-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 32-tool allowlist, 4 commands, 4 read-only agents)")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")

@@ -1,6 +1,6 @@
 # geo-seo-kit
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/paraproservices-geo-seo-kit-kpm6mx?v=52518a336d513d9f5d496d52b6b4a8d0)](https://m8ven.ai/mcp/paraproservices-geo-seo-kit-kpm6mx?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/paraproservices-geo-seo-kit-kpm6mx?v=52518a336d513d9f5d496d52b6b4a8d0)](https://m8ven.ai/mcp/paraproservices-geo-seo-kit-kpm6mx?s=readme) [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-paraproservices-geo-seo-kit-d824a077/badge.svg)](https://www.tensorblock.co/mcp/servers/github-paraproservices-geo-seo-kit-d824a077)
 
 **Open-source SEO, AEO, GEO & LLM Visibility Toolkit** — Python CLIs with zero third-party runtime dependencies, an SSRF-hardened read-only MCP server, 13 portable Agent Skills, a universal multi-client installer, and an optional weekly LangGraph digest runner.
 
@@ -37,11 +37,11 @@ See [docs/playbooks/executive-brief-and-weekly-routine.md](docs/playbooks/execut
 
 ## Quickstart
 
-Version 1.2.0 includes [Studio](packages/geo-seo-studio/README.md). Install it with `python -m pip install geo-seo-studio==1.2.0`, then run `geo-seo-studio serve`.
+Version 1.3.0 includes [Studio](packages/geo-seo-studio/README.md). Install it with `python -m pip install geo-seo-studio==1.3.0`, then run `geo-seo-studio serve`.
 
 The toolkit includes robots and noindex checks, internal link findings, query-aware Next.js metadata, optional brand context, fact-level freshness evidence, removal guidance and Search Console comparison warnings. See the [CLI input guide](packages/geo-seo-kit/README.md#optional-checks-in-070) and [site verifier](packages/geo-seo-site-verify/README.md#indexing-and-removal-review-in-070).
 
-The CLI includes `report`, `ctr-audit`, `cro-audit`, `buyer-panel`, `credibility`, `cohort`, `backlink-gap`, `decay`, `snippet-telemetry`, `pre-commit` and optional `exa-search` for a total of 40 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.2.0`.
+The CLI includes `report`, `ctr-audit`, `cro-audit`, `buyer-panel`, `credibility`, `cohort`, `backlink-gap`, `decay`, `snippet-telemetry`, `pre-commit` and optional `exa-search` for a total of 40 CLI commands. Kit, MCP and Cron support Python 3.11+. Setup and Site Verify require Python 3.12+. The MCP server depends on `geo-seo-kit==1.3.0`.
 
 Audit contact proof, primary citations, editorial policies, disclosures and accessibility in saved HTML with `geo-seo credibility` or `aeo_audit_buyer_panel`, `aeo_audit_web_credibility`. The [Web Credibility and Trust skill](skills/aeo-web-credibility-trust/SKILL.md) ties the report to freshness, claim, conversion, schema and brand evidence.
 
