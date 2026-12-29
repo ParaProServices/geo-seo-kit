@@ -301,10 +301,12 @@ def _check_directory_ownership(out_dir: Path, monitor_id: str) -> list[str]:
         raise OSError(f"output path {out_dir} is not a directory")
     for entry in sorted(out_dir.iterdir()):
         match = WEEK_FILE_RE.fullmatch(entry.name)
-        if not match or not entry.is_file():
+        if not match:
             continue
         if _is_linked(entry):
             raise ValueError(f"refusing to read linked snapshot {entry}")
+        if not entry.is_file():
+            continue
         week_label, is_partial = match.groups()
         data = _read(entry)
         if not isinstance(data, dict) or data.get("monitor_id") != monitor_id:
@@ -326,9 +328,9 @@ def _load_baseline(
     baseline_week: str | None = None
     baseline_gap = False
     direct_prior = out_dir / f"{previous}.json"
+    if _is_linked(direct_prior):
+        raise ValueError(f"refusing to read linked snapshot {direct_prior}")
     if direct_prior.exists():
-        if _is_linked(direct_prior):
-            raise ValueError(f"refusing to read linked snapshot {direct_prior}")
         baseline = _read(direct_prior)
         state["previous"] = read_baseline(baseline, state["monitor_id"], previous)
         baseline_week = previous

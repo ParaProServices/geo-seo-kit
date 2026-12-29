@@ -921,3 +921,60 @@ class CliTests(unittest.TestCase):
                     2,
                 )
             self.assertIn("linked", err.getvalue().lower())
+
+    def test_dangling_snapshot_link_fails_closed_instead_of_falling_back(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        # Seed an older valid week (W48) so W50 would fall back if W49 were skipped.
+        self.invoke(0, week="2026-W48")
+        self.assertTrue((self.out / "2026-W48.json").is_file())
+        dangling = self.out / "2026-W49.json"
+
+        # 1. Cross-platform check: direct_prior.exists() is False while _is_linked is True.
+        with (
+            patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == dangling),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(
+                main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                2,
+            )
+        self.assertIn("linked", err.getvalue().lower())
+        self.assertFalse((self.out / "2026-W50.json").exists())
+
+        # 2. Cross-platform directory-entry check: a non-file entry matching WEEK_FILE_RE
+        #    (simulating a dangling symlink in out_dir.iterdir()) fails before is_file().
+        dangling.mkdir()
+        try:
+            with (
+                patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == dangling),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(
+                    main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
+            self.assertFalse((self.out / "2026-W50.json").exists())
+        finally:
+            dangling.rmdir()
+
+        # 3. Real dangling symlink check where OS permits symlinks.
+        try:
+            dangling.symlink_to(self.out / "does-not-exist.json")
+        except OSError:
+            return
+        try:
+            self.assertFalse(dangling.exists())
+            self.assertFalse(dangling.is_file())
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
+            self.assertFalse((self.out / "2026-W50.json").exists())
+        finally:
+            dangling.unlink(missing_ok=True)
