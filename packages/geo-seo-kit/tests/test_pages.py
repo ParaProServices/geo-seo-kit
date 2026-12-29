@@ -124,6 +124,49 @@ class PageTests(unittest.TestCase):
             lint.parity(sides, ["fr", "de"])[0]["findings"][0]["code"], "V11.lang"
         )
 
+    def test_multi_language_hreflang_reciprocity_matrix(self):
+        urls = {
+            "en": "https://atlas.invalid/en/guide",
+            "es": "https://atlas.invalid/es/guide",
+            "fr": "https://atlas.invalid/fr/guide",
+        }
+        sides = []
+        for lang, url in urls.items():
+            page = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            page.update(
+                url=url,
+                final_url=url,
+                hreflang={k: [v] for k, v in {**urls, "x-default": urls["en"]}.items()},
+            )
+            page["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            sides.append(page)
+        self.assertEqual(lint.parity(sides, ("en", "es", "fr"))[0]["findings"], [])
+        self.assertEqual(lint.parity(sides)[0]["findings"], [])
+        # Breaking reciprocity on the 3rd language must be caught by both explicit 3-lang and auto-matrix checks.
+        sides[2]["hreflang"].pop("es")
+        codes_3 = [f["code"] for f in lint.parity(sides, ("en", "es", "fr"))[0]["findings"]]
+        codes_auto = [f["code"] for f in lint.parity(sides)[0]["findings"]]
+        self.assertIn("V11.hreflang", codes_3)
+        self.assertIn("V11.hreflang", codes_auto)
+
+        with self.assertRaises(ValueError):
+            lint.parity(sides, ("en", "en"))
+
+        # Transitive 4-language expansion (en/es -> fr -> de) + cluster deduplication.
+        de_url = "https://atlas.invalid/de/anleitung"
+        de_page = self.page("<html lang='de'><h1>Atlas</h1></html>")
+        de_page.update(
+            url=de_url,
+            final_url=de_url,
+            hreflang={k: [v] for k, v in {**urls, "de": de_url, "x-default": urls["en"]}.items()},
+        )
+        de_page["schema"].update(inLanguage=["de"], language_nodes=[["de"]])
+        sides[2]["hreflang"]["es"] = [urls["es"]]
+        sides[2]["hreflang"]["de"] = [de_url]
+        groups = lint.parity([*sides, de_page])
+        self.assertEqual(len(groups), 1)
+        self.assertIn("V11.hreflang", [f["code"] for f in groups[0]["findings"]])
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(

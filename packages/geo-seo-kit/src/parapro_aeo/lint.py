@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -1037,79 +1037,116 @@ def policy(page: Report, response: Response) -> None:
             )
 
 
+def _expand_parity_sides(sides: dict[str, Report], url_index: dict[str, Report]) -> dict[str, Report]:
+    """Transitively expand a route group with any linked 3+ language alternate pages present in pages."""
+    expanded = dict(sides)
+    queue = deque(expanded.values())
+    visited = {id(p) for p in expanded.values()}
+    while queue:
+        page = queue.popleft()
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if alt_key == "x-default" or alt_key in expanded or len(targets) != 1:
+                continue
+            target = targets[0]
+            alt_page = url_index.get(target)
+            if alt_page is not None:
+                expanded[alt_key] = alt_page
+                if id(alt_page) not in visited:
+                    visited.add(id(alt_page))
+                    queue.append(alt_page)
+    return expanded
+
+
+def _check_parity_group(
+    sides: dict[str, Report],
+    langs: tuple[str, ...],
+) -> Report:
+    """Validate bidirectional hreflang reciprocity, language, JSON-LD, and headings across 2+ languages."""
+    primary = langs[0]
+    group: Report = {lang: sides[lang]["url"] for lang in langs if lang in sides}
+    for lang, page in sides.items():
+        if lang not in group:
+            group[lang] = page["url"]
+    group["findings"] = []
+    if any("metrics" not in side for side in sides.values()):
+        issue(group, "V11.unavailable", "Could not compare all language pages.", "error")
+        return group
+
+    expected = {k: v["final_url"] for k, v in sides.items()}
+    for page in sides.values():
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if alt_key != "x-default" and alt_key not in expected and len(targets) == 1:
+                expected[alt_key] = targets[0]
+    expected["x-default"] = expected[primary] if primary in expected else next(iter(expected.values()))
+
+    for lang, page in sides.items():
+        if page["lang"].split("-")[0] != lang:
+            issue(group, "V11.lang", f"{lang} page has missing or incorrect HTML language.", "error")
+        for key, target in expected.items():
+            if page["hreflang"].get(key) != [target]:
+                issue(
+                    group,
+                    "V11.hreflang",
+                    f"{lang} page must declare one {key} alternate targeting {target}.",
+                    "error",
+                )
+        nodes = page["schema"]["language_nodes"]
+        if not nodes or any(lang not in {s.split("-")[0] for s in values} for values in nodes):
+            issue(group, "V11.inLanguage", f"Check JSON-LD inLanguage on the {lang} page.")
+
+    ref_lang = primary if primary in sides else next(iter(sides))
+    ref = sides[ref_lang]
+    ref_in_len = len(ref["schema"]["inLanguage"])
+    ref_node_shape = sorted(map(len, ref["schema"]["language_nodes"]))
+    if any(len(p["schema"]["inLanguage"]) != ref_in_len for p in sides.values()):
+        issue(group, "V11.language_count", "JSON-LD language counts differ.")
+    elif any(sorted(map(len, p["schema"]["language_nodes"])) != ref_node_shape for p in sides.values()):
+        issue(group, "V11.language_count", "JSON-LD language declarations differ by node.")
+
+    if any(
+        p["metrics"][key] != ref["metrics"][key]
+        for p in sides.values()
+        for key in ("headings", "document_headings")
+    ):
+        issue(group, "V11.headings", "Main or document heading counts differ by level.")
+
+    final_urls = [sides[lang]["final_url"] for lang in sides]
+    if len(set(final_urls)) < len(final_urls):
+        issue(group, "V11.redirect", "Multiple language routes resolve to the same URL.", "error")
+    return group
+
+
 def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
-    primary, secondary = languages
-    routes: dict[tuple, Report] = defaultdict(dict)
+    langs = tuple(languages)
+    if len(langs) < 2 or len(set(langs)) != len(langs):
+        raise ValueError("parity requires at least two distinct languages")
+    primary = langs[0]
+    lang_alt = "|".join(re.escape(lang) for lang in langs)
+    routes: dict[tuple, dict[str, Report]] = defaultdict(dict)
+    url_index: dict[str, Report] = {}
     for page in pages:
+        for url_key in ("url", "final_url"):
+            if page.get(url_key):
+                url_index.setdefault(page[url_key], page)
         if not page["url"]:
             continue
         u = urlsplit(page["url"])
-        prefix = re.match(rf"^/({primary}|{secondary})(?=/|$)", u.path)
+        prefix = re.match(rf"^/({lang_alt})(?=/|$)", u.path)
         route = u.path[prefix.end() :] if prefix else u.path
         routes[u.scheme, u.netloc, route or "/", u.query][
             prefix[1] if prefix else primary
         ] = page
     pairs = []
+    seen_groups: set[tuple[str, ...]] = set()
     for sides in routes.values():
-        if not {primary, secondary} <= sides.keys():
+        expanded = _expand_parity_sides(sides, url_index)
+        if not set(langs) <= expanded.keys():
             continue
-        pair: Report = {
-            primary: sides[primary]["url"],
-            secondary: sides[secondary]["url"],
-            "findings": [],
-        }
-        pairs.append(pair)
-        if any("metrics" not in side for side in sides.values()):
-            issue(pair, "V11.unavailable", "Could not compare both pages.", "error")
+        group_key = tuple(sorted(p["url"] for p in expanded.values()))
+        if group_key in seen_groups:
             continue
-        expected = {k: v["final_url"] for k, v in sides.items()}
-        expected["x-default"] = expected[primary]
-        for lang, page in sides.items():
-            if page["lang"].split("-")[0] != lang:
-                issue(
-                    pair,
-                    "V11.lang",
-                    f"{lang} page has missing or incorrect HTML language.",
-                    "error",
-                )
-            for key, target in expected.items():
-                if page["hreflang"].get(key) != [target]:
-                    issue(
-                        pair,
-                        "V11.hreflang",
-                        f"{lang} page must declare one {key} alternate targeting {target}.",
-                        "error",
-                    )
-            nodes = page["schema"]["language_nodes"]
-            if not nodes or any(
-                lang not in {s.split("-")[0] for s in values} for values in nodes
-            ):
-                issue(
-                    pair,
-                    "V11.inLanguage",
-                    f"Check JSON-LD inLanguage on the {lang} page.",
-                )
-        if len(sides[primary]["schema"]["inLanguage"]) != len(
-            sides[secondary]["schema"]["inLanguage"]
-        ):
-            issue(pair, "V11.language_count", "JSON-LD language counts differ.")
-        elif sorted(map(len, sides[primary]["schema"]["language_nodes"])) != sorted(
-            map(len, sides[secondary]["schema"]["language_nodes"])
-        ):
-            issue(
-                pair,
-                "V11.language_count",
-                "JSON-LD language declarations differ by node.",
-            )
-        if any(
-            sides[primary]["metrics"][key] != sides[secondary]["metrics"][key]
-            for key in ("headings", "document_headings")
-        ):
-            issue(
-                pair, "V11.headings", "Main or document heading counts differ by level."
-            )
-        if expected[primary] == expected[secondary]:
-            issue(pair, "V11.redirect", "Both routes resolve to the same URL.", "error")
+        seen_groups.add(group_key)
+        pairs.append(_check_parity_group(expanded, langs))
     return pairs
 
 
@@ -1392,14 +1429,15 @@ def markdown(report: Report) -> str:
                 )
         lines.extend(["", "### Findings"])
         findings(page)
-    primary, secondary = report["language_pair"]
+    langs = report["language_pair"]
     for pair in report["pairs"]:
+        present = [lang for lang in langs if lang in pair] or [k for k in pair if k != "findings"]
         lines.extend(
             [
                 "",
-                f"## {primary.upper()}/{secondary.upper()} parity",
+                f"## {'/'.join(lang.upper() for lang in present)} parity",
                 "",
-                md(pair[primary]) + " ↔ " + md(pair[secondary]),
+                " ↔ ".join(md(pair[lang]) for lang in present),
             ]
         )
         findings(pair)

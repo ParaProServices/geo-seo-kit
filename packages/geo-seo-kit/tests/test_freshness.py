@@ -232,16 +232,33 @@ class FreshnessTests(unittest.TestCase):
 
         base = capture()
         self.assertEqual(capture(base)["diff"], [])
-        self.assertEqual(capture(base, etag="b")["diff"][0]["state"], "headers_only")
+        etag_diff = capture(base, etag="b")["diff"][0]
+        self.assertEqual(etag_diff["state"], "headers_only")
+        self.assertEqual(etag_diff["change_reasons"], ["etag_changed"])
         changed = capture(base, b"<main>Atlas field notes updated</main>")
         self.assertEqual(changed["review_ids"], ["guide"])
+        self.assertEqual(changed["diff"][0]["change_reasons"], ["hash_changed"])
         self.assertIsNotNone(changed["sources"][0]["last_change_detected_at_utc"])
         self.source["marker"] = "Atlas"
         self.assertEqual(capture(base)["diff"][0]["state"], "reconfigured")
         self.source["id"] = "new"
-        self.assertEqual(
-            [d["state"] for d in capture(base)["diff"]], ["added", "removed"]
-        )
+        added_removed = capture(base)["diff"]
+        self.assertEqual([d["state"] for d in added_removed], ["added", "removed"])
+        self.assertEqual([d["change_reasons"] for d in added_removed], [["new_source"], ["removed"]])
+        with patch.object(freshness, "get", return_value=Reply(status=503)):
+            err_diff = freshness.capture(self.sources, base)["diff"][0]
+            self.assertEqual(err_diff["state"], "error")
+            self.assertEqual(err_diff["change_reasons"], ["status_changed"])
+        with patch.object(
+            freshness,
+            "get",
+            return_value=Reply(self.body, Content_Type="text/html", ETag="v1", Last_Modified="Mon"),
+        ):
+            rich_base = freshness.capture(self.sources, None)
+        with patch.object(freshness, "get", return_value=Reply(status=503)):
+            rich_err = freshness.capture(self.sources, rich_base)["diff"][0]
+            self.assertEqual(rich_err["state"], "error")
+            self.assertEqual(rich_err["change_reasons"], ["status_changed"])
         base["sources"][0]["sha256"] = "invalid"
         with self.assertRaises(ValueError):
             capture(base)

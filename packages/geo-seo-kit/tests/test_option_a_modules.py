@@ -143,6 +143,28 @@ class LinkGraphTests(unittest.TestCase):
         self.assertIn("https://example.invalid/orphan", rec_targets)
         self.assertIn("https://example.invalid/pricing", rec_targets)
 
+    def test_unreachable_clusters_and_suggested_hubs(self):
+        pages = [
+            {"url": "https://example.invalid/", "outbound_links": ["https://example.invalid/guide", "https://example.invalid/blog"]},
+            {"url": "https://example.invalid/guide", "outbound_links": ["https://example.invalid/", "https://example.invalid/guide/start"]},
+            {"url": "https://example.invalid/guide/start", "outbound_links": ["https://example.invalid/"]},
+            {"url": "https://example.invalid/blog", "outbound_links": ["https://example.invalid/"]},
+            {"url": "https://example.invalid/guide/island-a", "outbound_links": ["https://example.invalid/guide/island-b"]},
+            {"url": "https://example.invalid/guide/island-b", "outbound_links": ["https://example.invalid/guide/island-a"]},
+        ]
+        res = link_graph.analyze_link_graph(
+            pages,
+            root_url="https://example.invalid/",
+            sitemap_urls=["https://example.invalid/solo"],
+        )
+        self.assertEqual(res["summary"]["unreachable_count"], 3)
+        clusters = res["unreachable_clusters"]
+        self.assertEqual([c["size"] for c in clusters], [2, 1])
+        self.assertEqual(clusters[0]["pages"], ["https://example.invalid/guide/island-a", "https://example.invalid/guide/island-b"])
+        self.assertEqual(clusters[0]["suggested_hubs"][0], "https://example.invalid/guide")
+        self.assertEqual(clusters[1]["pages"], ["https://example.invalid/solo"])
+        self.assertIn("https://example.invalid/", res["suggested_hubs"])
+
 
 class JoinGscTests(unittest.TestCase):
     def test_joins_gsc_queries_with_brand_audit_prompts(self):

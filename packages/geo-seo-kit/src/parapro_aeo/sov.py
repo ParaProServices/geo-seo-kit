@@ -22,6 +22,8 @@ SOV_FIELDS = [
     "engine",
     "runs",
     "previous_runs",
+    "common_prompt_count",
+    "excluded_unmatched_prompts",
     *(
         f"{metric}_{suffix}"
         for metric in SOV_METRICS
@@ -37,10 +39,20 @@ def top_domains(counts):
     return ", ".join(f"{host} ({counts[host]})" for host in ranked[:5])
 
 
+def _common_prompt_delta(current_prompts, prior_prompts):
+    """Compare two weeks strictly across prompts observed in both weeks."""
+    if not current_prompts or not prior_prompts:
+        return set(), 0
+    common = set(current_prompts) & set(prior_prompts)
+    excluded = len(set(current_prompts) ^ set(prior_prompts))
+    return common, excluded
+
+
 def sov_report(changes, hosts, engines):
     """Aggregate validated observations, retaining repeat live placement matches."""
     rows = []
     totals: defaultdict[tuple, Counter] = defaultdict(Counter)
+    prompt_metrics: defaultdict[tuple, dict] = defaultdict(dict)
     domains: defaultdict[tuple, Counter] = defaultdict(Counter)
     brand_domains: defaultdict[tuple, Counter] = defaultdict(Counter)
     weeks = set()
@@ -50,8 +62,15 @@ def sov_report(changes, hosts, engines):
         key = monday, brand, change["engine"]
         counts = totals[key]
         counts["runs"] += 1
+        prompt_id = change.get("prompt_id")
+        entry = prompt_metrics[key].setdefault(prompt_id, Counter()) if prompt_id is not None else None
+        if entry is not None:
+            entry["runs"] += 1
         for metric, field in SOV_METRICS.items():
-            counts[metric] += bool(change[field])
+            matched = bool(change[field])
+            counts[metric] += matched
+            if entry is not None:
+                entry[metric] += matched
         cited_hosts = {
             parse_url(link).hostname for link in change["cited_urls"].split()
         }
@@ -97,7 +116,12 @@ def sov_report(changes, hosts, engines):
             for engine in engines:
                 key = monday, brand, engine
                 current = totals[key]
-                prior = totals[monday - 7, brand, engine] if monday else Counter()
+                prior_key = (monday - 7, brand, engine) if monday else None
+                prior = totals[prior_key] if prior_key else Counter()
+                curr_by_prompt = prompt_metrics.get(key, {})
+                prev_by_prompt = prompt_metrics.get(prior_key, {}) if prior_key else {}
+                has_prompt_ids = bool(curr_by_prompt and prev_by_prompt)
+                common_prompts, excluded_prompts = _common_prompt_delta(curr_by_prompt, prev_by_prompt)
                 n, previous = current["runs"], prior["runs"]
                 row = {
                     "week_start_utc": start,
@@ -105,17 +129,33 @@ def sov_report(changes, hosts, engines):
                     "engine": engine,
                     "runs": n,
                     "previous_runs": previous,
+                    "common_prompt_count": len(common_prompts) if has_prompt_ids else 0,
+                    "excluded_unmatched_prompts": excluded_prompts if has_prompt_ids else 0,
                     "top_third_party_domains": top_domains(domains[key]),
                     "brand_top_third_party_domains": leaders,
                 }
                 cells = [engine, n]
                 for metric in SOV_METRICS:
                     rate = 100 * current[metric] / n if n else None
-                    delta = (
-                        rate - 100 * prior[metric] / previous
-                        if rate is not None and previous
-                        else None
-                    )
+                    if has_prompt_ids:
+                        if common_prompts:
+                            cur_common_rate = (
+                                100 * sum(curr_by_prompt[p][metric] / curr_by_prompt[p]["runs"] for p in common_prompts)
+                                / len(common_prompts)
+                            )
+                            prev_common_rate = (
+                                100 * sum(prev_by_prompt[p][metric] / prev_by_prompt[p]["runs"] for p in common_prompts)
+                                / len(common_prompts)
+                            )
+                            delta = cur_common_rate - prev_common_rate
+                        else:
+                            delta = None
+                    else:
+                        delta = (
+                            rate - 100 * prior[metric] / previous
+                            if rate is not None and previous
+                            else None
+                        )
                     row[f"{metric}_rate_pct"] = f"{rate:.2f}" if n else ""
                     row[f"{metric}_delta_pp"] = (
                         f"{delta:.2f}" if delta is not None else ""

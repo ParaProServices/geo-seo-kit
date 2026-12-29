@@ -699,6 +699,32 @@ def _compute_source_diff(before, after):
     return out
 
 
+def _change_reasons(state: str, before: dict | None, row: dict | None, drift: list[str]) -> list[str]:
+    """Return ordered per-source reasons explaining why a ledger entry changed."""
+    if state == "added":
+        return ["new_source"]
+    if state == "removed":
+        return ["removed"]
+    if state == "error":
+        return ["status_changed"]
+    if before is None or row is None:
+        return [state]
+    reasons: list[str] = []
+    if state == "reconfigured":
+        reasons.append("reconfigured")
+    if drift or (row.get("sha256") is not None and row["sha256"] != before.get("sha256")):
+        reasons.append("hash_changed")
+    if row.get("etag") != before.get("etag"):
+        reasons.append("etag_changed")
+    if row.get("last_modified") != before.get("last_modified"):
+        reasons.append("last_modified_changed")
+    if row.get("content_type") != before.get("content_type"):
+        reasons.append("content_type_changed")
+    if row.get("http_status") != before.get("http_status") or ("error" in row and state == "error"):
+        reasons.append("status_changed")
+    return reasons or [state]
+
+
 def capture(sources, previous, directory=None, *, ledger_path=None, store_snapshots=False):
     old = {}
     label = str(ledger_path) if ledger_path is not None else "previous ledger"
@@ -806,7 +832,12 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                 state = "unchanged"
         row["state"] = state
         if state not in {"baseline", "unchanged"}:
-            change_entry = {"id": row["id"], "state": state, "previous": before}
+            change_entry = {
+                "id": row["id"],
+                "state": state,
+                "previous": before,
+                "change_reasons": _change_reasons(state, before, row, drift),
+            }
             if state == "changed" and before is not None:
                 diff_details = _compute_source_diff(before, row)
                 if diff_details:
@@ -817,7 +848,13 @@ def capture(sources, previous, directory=None, *, ledger_path=None, store_snapsh
                 change_entry["excerpt_missing"] = missing
             changes.append(change_entry)
     changes.extend(
-        {"id": key, "state": "removed", "previous": row} for key, row in old.items()
+        {
+            "id": key,
+            "state": "removed",
+            "previous": row,
+            "change_reasons": ["removed"],
+        }
+        for key, row in old.items()
     )
     failed = any(row["state"] == "error" for row in rows)
     return {

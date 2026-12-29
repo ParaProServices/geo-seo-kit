@@ -116,6 +116,73 @@ def _collect_graph_links(pages, nodes, ordered_urls, noindex, canonicals, outbou
                 anchors[anchor].add(t)
 
 
+def _path_proximity(hub: str, targets: list[str]) -> int:
+    hub_parts = [p for p in urlsplit(hub).path.split("/") if p]
+    best = 0
+    for target in targets:
+        target_parts = [p for p in urlsplit(target).path.split("/") if p]
+        shared = 0
+        for left, right in zip(hub_parts, target_parts):
+            if left != right:
+                break
+            shared += 1
+        best = max(best, shared)
+    return best
+
+
+def _cluster_unreachable(
+    sorted_nodes: list[str],
+    depth: dict[str, int],
+    outbound: dict[str, set[str]],
+    inbound: dict[str, set[str]],
+    noindex_nodes: set[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Group unreachable pages into connected components and rank reachable hubs to link from."""
+    reachable_hubs = sorted(
+        (u for u in sorted_nodes if u in depth and u not in noindex_nodes),
+        key=lambda u: (-(len(inbound.get(u, ())) + len(outbound.get(u, ()))), depth[u], u),
+    )
+    unreachable = {u for u in sorted_nodes if u not in depth}
+    seen: set[str] = set()
+    clusters: list[dict[str, Any]] = []
+    for start in sorted(unreachable):
+        if start in seen:
+            continue
+        comp: list[str] = []
+        queue = deque([start])
+        seen.add(start)
+        while queue:
+            cur = queue.popleft()
+            comp.append(cur)
+            neighbors = (outbound.get(cur, set()) | inbound.get(cur, set())) & unreachable
+            for nxt in sorted(neighbors):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        comp.sort()
+        comp_set = set(comp)
+        hubs = sorted(
+            (h for h in reachable_hubs if any(p not in outbound.get(h, ()) for p in comp)),
+            key=lambda h: (
+                -_path_proximity(h, comp),
+                -(len(inbound.get(h, ())) + len(outbound.get(h, ()))),
+                depth[h],
+                h,
+            ),
+        )
+        entries = [u for u in comp if not (inbound.get(u, set()) & comp_set)]
+        clusters.append(
+            {
+                "pages": comp,
+                "size": len(comp),
+                "entry_points": entries or comp[:1],
+                "suggested_hubs": hubs[:3],
+            }
+        )
+    clusters.sort(key=lambda c: (-c["size"], c["pages"][0]))
+    return clusters, reachable_hubs[:5]
+
+
 def analyze_link_graph(
     pages: list[dict[str, Any]],
     *,
@@ -241,6 +308,9 @@ def analyze_link_graph(
     recommendations: list[dict[str, Any]] = []
     # Recommendations share path-only equity nodes. Edge findings retain the exact variant.
     noindex_nodes = {_norm_url(url) for url in noindex}
+    unreachable_clusters, suggested_hubs = _cluster_unreachable(
+        sorted_nodes, depth, outbound, inbound, noindex_nodes
+    )
     for r in node_rows:
         u = r["url"]
         if u == seed or u in noindex_nodes:
@@ -288,6 +358,8 @@ def analyze_link_graph(
         "findings": findings,
         "orphans": orphans,
         "deep_pages": deep_pages,
+        "unreachable_clusters": unreachable_clusters,
+        "suggested_hubs": suggested_hubs,
         "pages": node_rows,
         "recommendations": recommendations[:25],
     }

@@ -144,6 +144,46 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("No weekly observations", md)
         self.assertEqual(sov.top_domains({"z": 3, "a": 3}), "a (3), z (3)")
 
+    def test_weekly_delta_uses_common_prompt_intersection(self):
+        changes = [
+            {"run_date_utc": "2026-01-05", "brand": "atlas", "engine": "demo", "prompt_id": "p1",
+             "brand_mentioned": True, "brand_recommended": False, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
+            {"run_date_utc": "2026-01-05", "brand": "atlas", "engine": "demo", "prompt_id": "p2",
+             "brand_mentioned": False, "brand_recommended": False, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
+            {"run_date_utc": "2026-01-12", "brand": "atlas", "engine": "demo", "prompt_id": "p1",
+             "brand_mentioned": True, "brand_recommended": False, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
+            {"run_date_utc": "2026-01-12", "brand": "atlas", "engine": "demo", "prompt_id": "p2",
+             "brand_mentioned": False, "brand_recommended": False, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
+            {"run_date_utc": "2026-01-12", "brand": "atlas", "engine": "demo", "prompt_id": "p3",
+             "brand_mentioned": True, "brand_recommended": True, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
+        ]
+        rows, _, csv_text = sov.sov_report(changes, HOSTS, ENGINES)
+        week2 = next(r for r in rows if r["week_start_utc"] == "2026-01-12")
+        self.assertEqual(week2["common_prompt_count"], 2)
+        self.assertEqual(week2["excluded_unmatched_prompts"], 1)
+        self.assertEqual(week2["mention_rate_pct"], "66.67")
+        self.assertEqual(week2["mention_delta_pp"], "0.00")
+        self.assertIn("common_prompt_count", csv_text.splitlines()[0])
+
+        # Duplicate runs of one prompt in week 1 must not skew per-prompt common delta.
+        dup_changes = [
+            changes[0],
+            changes[0],
+            changes[1],
+            changes[2],
+            changes[3],
+        ]
+        dup_rows, _, _ = sov.sov_report(dup_changes, HOSTS, ENGINES)
+        dup_w2 = next(r for r in dup_rows if r["week_start_utc"] == "2026-01-12")
+        self.assertEqual(dup_w2["mention_delta_pp"], "0.00")
+
+        # Legacy rows omitting prompt_id fall back to all-runs week-over-week delta.
+        legacy = [{k: v for k, v in row.items() if k != "prompt_id"} for row in changes]
+        leg_rows, _, _ = sov.sov_report(legacy, HOSTS, ENGINES)
+        leg_w2 = next(r for r in leg_rows if r["week_start_utc"] == "2026-01-12")
+        self.assertEqual(leg_w2["common_prompt_count"], 0)
+        self.assertEqual(leg_w2["mention_delta_pp"], "16.67")
+
 
 class AccuracyTests(unittest.TestCase):
     def setUp(self):
