@@ -36,8 +36,12 @@ def _pid_gone(pid: int) -> bool:
         handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
         if not handle:
             return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER
-        kernel.CloseHandle(wintypes.HANDLE(handle))
-        return False
+        try:
+            # A supervisor may still have the exited process open. A signaled
+            # process handle proves termination even while its PID is retained.
+            return kernel.WaitForSingleObject(wintypes.HANDLE(handle), 0) == 0
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -77,25 +81,49 @@ def _same_file(path: Path, opened: os.stat_result) -> bool:
     return current.st_nlink == 1 and os.path.samestat(current, opened)
 
 
-def _lock_for_recovery(fd: int) -> bool:
-    """Serialize competing reclaimers until the new metadata is written."""
+def _recovery_fd(path: Path) -> int | None:
+    """Allow one reclaimer to inspect/update the file without blocking owner cleanup."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        # The CRT's normal open denies deletion. Instead allow the owner to
+        # read and unlink its lock, while denying a second recovery writer.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        handle = kernel.CreateFileW(
+            str(path),
+            0xC0000000,  # GENERIC_READ | GENERIC_WRITE
+            0x00000005,  # FILE_SHARE_READ | FILE_SHARE_DELETE
+            None,
+            3,  # OPEN_EXISTING
+            0x00200000,  # FILE_FLAG_OPEN_REPARSE_POINT
+            None,
+        )
+        if handle == wintypes.HANDLE(-1).value:
+            error = ctypes.get_last_error()
+            if error == 32:  # ERROR_SHARING_VIOLATION
+                return None
+            raise ctypes.WinError(error)
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_RDWR | _BINARY)
+        except BaseException:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+            raise
+
+    import fcntl
+
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+    fd = os.open(path, flags)
     try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            # Lock beyond the metadata so the owner can still read it.
-            os.lseek(fd, _MAX_METADATA + 1, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            os.lseek(fd, 0, os.SEEK_SET)
-        else:
-            import fcntl
-
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
-        if exc.errno in (errno.EACCES, errno.EAGAIN):
-            return False
+        os.close(fd)
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            return None
         raise
-    return True
+    return fd
 
 
 def _open_stale(path: Path) -> int | None:
@@ -103,20 +131,22 @@ def _open_stale(path: Path) -> int | None:
     # its replacement. Reclaim the *same* regular file under a kernel lock.
     try:
         info = path.lstat()
+        attributes = getattr(info, "st_file_attributes", 0)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1
-            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
             or not 0 < info.st_size <= _MAX_METADATA
         ):
             return None
-        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        fd = os.open(path, flags | _BINARY)
-    except FileNotFoundError:
+        fd = _recovery_fd(path)
+    except (FileNotFoundError, PermissionError):
+        return None
+    if fd is None:
         return None
     keep = False
     try:
-        if not os.path.samestat(os.fstat(fd), info) or not _lock_for_recovery(fd):
+        if not os.path.samestat(os.fstat(fd), info):
             return None
         raw = os.read(fd, _MAX_METADATA + 1)
         if len(raw) > _MAX_METADATA or not _stale(raw) or not _same_file(path, info):
@@ -131,7 +161,7 @@ def _open_stale(path: Path) -> int | None:
 
 def _release(path: Path, info: os.stat_result, data: bytes) -> None:
     if _same_file(path, info):
-        with path.open("rb") as handle:
+        with path.open("rb", buffering=0) as handle:
             ours = handle.read(len(data) + 1) == data
         if ours and _same_file(path, info):
             path.unlink(missing_ok=True)

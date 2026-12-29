@@ -1,7 +1,7 @@
 import io
 import json
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import socket
@@ -52,7 +52,7 @@ class LockTests(unittest.TestCase):
 
     def test_crashed_process_needs_explicit_recovery(self):
         # Abrupt process exit skips the context manager's cleanup on both OSes.
-        child = subprocess.run(
+        with subprocess.Popen(
             [
                 sys.executable,
                 "-B",
@@ -62,16 +62,17 @@ class LockTests(unittest.TestCase):
                 "with dir_lock(Path(sys.argv[1])): os._exit(23)",
                 str(self.out),
             ],
-            capture_output=True,
-            timeout=30,
-        )
-        self.assertEqual(child.returncode, 23, child.stderr)
-        old = self.lock.read_bytes()
-        self.invoke(1)
-        self.invoke(0, "--dry-run", "--force-stale-lock")
-        self.assertEqual(self.lock.read_bytes(), old)
-        self.assertEqual(list(self.out.iterdir()), [self.lock])
-        self.invoke(0, "--force-stale-lock")
+            stderr=subprocess.PIPE,
+        ) as child:
+            _, err = child.communicate(timeout=30)
+            self.assertEqual(child.returncode, 23, err)
+            # Keep the supervisor's process handle open throughout recovery.
+            old = self.lock.read_bytes()
+            self.invoke(1)
+            self.invoke(0, "--dry-run", "--force-stale-lock")
+            self.assertEqual(self.lock.read_bytes(), old)
+            self.assertEqual(list(self.out.iterdir()), [self.lock])
+            self.invoke(0, "--force-stale-lock")
         self.assertFalse(self.lock.exists())
         self.assertTrue((self.out / "2026-W50.json").is_file())
 
@@ -143,6 +144,14 @@ class LockTests(unittest.TestCase):
                 self.lock.write_bytes(b"another owner")
             self.assertEqual(self.lock.read_bytes(), b"another owner")
             self.lock.unlink()
+
+    def test_release_during_a_competing_recovery_probe(self):
+        with ExitStack() as probe, cli._dir_lock(self.out):
+            # Keep the inspector's descriptor open through the owner's release.
+            fd = locking._recovery_fd(self.lock)
+            self.assertIsNotNone(fd)
+            probe.callback(os.close, fd)
+        self.assertFalse(self.lock.exists())
 
     def test_timeout_is_bounded_and_can_wait_for_release(self):
         self.lock.write_bytes(b"held")
