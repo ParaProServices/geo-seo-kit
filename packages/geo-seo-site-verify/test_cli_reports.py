@@ -2,12 +2,16 @@
 
 import io
 import json
+import os
+import stat
 from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import aeo_site_setup_verifier as v
+from parapro_aeo_site_verify import cli as site_cli
 from verify_fixtures import HOST, SEED, OfflineSite
 
 
@@ -107,6 +111,79 @@ class CliReports(OfflineSite):
             self.cli("verify-setup", SEED, *self.outputs)
         self.assertEqual(exc.exception.code, 2)
         self.assertIn("could not write report files", err.getvalue())
+        self.assertEqual(self.json.read_text("utf-8"), "previous")
+        self.assertEqual(list(self.directory.iterdir()), [self.json])
+
+    def test_allows_linked_parent_dir_but_rejects_linked_leaf_and_windows_reparse_target(self):
+        with (
+            patch.object(site_cli, "_is_linked_entry", side_effect=lambda p: p == self.json),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.cli("crawl", SEED, "--json-out", str(self.json))
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(self.requests, [])
+
+        # Linked ancestor/parent directories (e.g. macOS /tmp -> /private/tmp, /var -> /private/var) succeed.
+        with patch.object(site_cli, "_is_linked_entry", side_effect=lambda p: p == self.directory):
+            code, _ = self.cli("verify-setup", SEED, "--json-out", str(self.json))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(self.json.read_text("utf-8"))["host"], HOST)
+        self.json.unlink()
+
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        with (
+            patch.object(stat, "FILE_ATTRIBUTE_REPARSE_POINT", reparse_flag, create=True),
+            patch.object(Path, "is_symlink", return_value=False),
+            patch.object(Path, "is_junction", return_value=False, create=True),
+            patch.object(os, "lstat", return_value=SimpleNamespace(st_file_attributes=reparse_flag)),
+        ):
+            self.assertTrue(site_cli._is_linked_entry(self.json))
+
+    def test_write_reports_rechecks_links_and_rolls_back_first_file_on_second_failure(self):
+        calls = {"n": 0}
+        resolved_json = self.directory.resolve(strict=True) / self.json.name
+
+        def flip_linked(path):
+            if path in (self.json, resolved_json):
+                calls["n"] += 1
+                return calls["n"] > 2
+            return False
+
+        with (
+            patch.object(site_cli, "_is_linked_entry", side_effect=flip_linked),
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.cli("verify-setup", SEED, *self.outputs)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("could not write report files", err.getvalue())
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+        orig_replace = Path.replace
+
+        def fail_md(self_path, dst):
+            if Path(dst).name == self.md.name:
+                raise PermissionError("locked")
+            return orig_replace(self_path, dst)
+
+        with (
+            patch.object(Path, "replace", fail_md),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.cli("verify-setup", SEED, *self.outputs)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+        self.json.write_text("previous", encoding="utf-8")
+        with (
+            patch.object(Path, "replace", fail_md),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.cli("verify-setup", SEED, *self.outputs)
+        self.assertEqual(exc.exception.code, 2)
         self.assertEqual(self.json.read_text("utf-8"), "previous")
         self.assertEqual(list(self.directory.iterdir()), [self.json])
 

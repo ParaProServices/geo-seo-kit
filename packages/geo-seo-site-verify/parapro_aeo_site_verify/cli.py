@@ -3,7 +3,9 @@
 import argparse
 import html
 import json
+import os
 import re
+import stat
 from collections import Counter
 from contextlib import ExitStack
 from importlib import resources
@@ -79,34 +81,99 @@ def handle_tool(facade, name, arguments, *, allowed_hosts):
     }
 
 
+def _is_linked_entry(path):
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag))
+
+
+def _validate_output_path(path):
+    raw = os.fspath(path)
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("invalid report output path")
+    candidate = Path(raw)
+    if _is_linked_entry(candidate):
+        raise ValueError("refusing linked report output path")
+    parent = candidate.parent.resolve(strict=True)
+    if not parent.is_dir():
+        raise ValueError("output must be a regular file in an existing directory")
+    resolved_target = parent / candidate.name
+    if _is_linked_entry(resolved_target) or (resolved_target.exists() and not resolved_target.is_file()):
+        raise ValueError("output must be a regular file in an existing directory")
+    return resolved_target
+
+
 def _check_paths(parser, json_out, md_out):
     try:
+        checked = []
         for path in (json_out, md_out):
             if path is None:
                 continue
-            if not path.parent.is_dir() or path.is_symlink() or (path.exists() and not path.is_file()):
-                parser.error("output must be a regular file in an existing directory")
-        if json_out and md_out and (
-            json_out.resolve() == md_out.resolve()
-            or (json_out.exists() and md_out.exists() and json_out.samefile(md_out))
+            checked.append(_validate_output_path(path))
+        if len(checked) == 2 and (
+            checked[0] == checked[1]
+            or (checked[0].exists() and checked[1].exists() and checked[0].samefile(checked[1]))
         ):
             parser.error("--json-out and --md-out must use different files")
     except (OSError, ValueError, RuntimeError):
         parser.error("invalid report output path")
 
 
+def _rollback_reports(replaced):
+    for abs_path, backup in reversed(replaced):
+        try:
+            if _is_linked_entry(abs_path):
+                continue
+            if backup is not None and backup.exists():
+                backup.replace(abs_path)
+            else:
+                abs_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _write_reports(files):
+    if not files:
+        return
     # Prepare both files first. Close each temporary file before replacing on Windows.
     with ExitStack() as cleanup:
         pending = []
-        for path, text in files:
-            with NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8", newline="\n") as tmp:
+        last_index = len(files) - 1
+        for index, (path, text) in enumerate(files):
+            abs_path = _validate_output_path(path)
+            backup = None
+            if index < last_index and abs_path.exists():
+                with NamedTemporaryFile("wb", dir=abs_path.parent, delete=False) as btmp:
+                    backup = Path(btmp.name)
+                    cleanup.callback(backup.unlink, missing_ok=True)
+                    btmp.write(abs_path.read_bytes())
+            with NamedTemporaryFile("w", dir=abs_path.parent, delete=False, encoding="utf-8", newline="\n") as tmp:
                 temporary = Path(tmp.name)
                 cleanup.callback(temporary.unlink, missing_ok=True)
                 tmp.write(text + "\n")
-            pending.append((temporary, path))
-        for temporary, path in pending:
-            temporary.replace(path)
+            pending.append((temporary, abs_path, backup))
+        replaced = []
+        try:
+            for temporary, abs_path, backup in pending:
+                if _is_linked_entry(abs_path):
+                    raise ValueError("refusing linked report output path")
+                temporary.replace(abs_path)
+                replaced.append((abs_path, backup))
+        except (OSError, ValueError):
+            _rollback_reports(replaced)
+            raise
 
 
 def _one_line(value):
