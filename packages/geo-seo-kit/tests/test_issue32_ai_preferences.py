@@ -181,6 +181,17 @@ class AiPreferenceTests(unittest.TestCase):
         self.assertEqual(page["policy"]["agents"]["Googlebot"]["decision"], "allow")
         self.assertEqual(https.classify_robots_policy("Content-Usage: search=y"), "checked")
 
+    def test_a_group_with_only_preferences_does_not_use_the_star_group(self):
+        robots = "User-agent: *\nDisallow: /\n\nUser-agent: OAI-SearchBot\nContent-Usage: train-ai=n\n"
+        page = lint_page(robots)
+        agent = page["policy"]["agents"]["OAI-SearchBot"]
+        self.assertEqual(
+            (agent["group"], agent["decision"], agent["rules"]), ("oai-searchbot", "allow", [])
+        )
+        self.assertEqual(page["policy"]["agents"]["Googlebot"]["decision"], "disallow")
+        blocked = [f["message"] for f in page["findings"] if f["code"] == "V12.search_block"]
+        self.assertFalse([text for text in blocked if text.startswith("OAI-SearchBot")])
+
     def test_markdown_report_has_one_row_per_use(self):
         report = lint.audit(
             ["https://atlas.invalid/test"], "<h1>Atlas</h1>", robots_txt=DRAFT_EXAMPLE
