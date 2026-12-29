@@ -930,6 +930,7 @@ class CliTests(unittest.TestCase):
         # Seed an older valid week (W48) so W50 would fall back if W49 were skipped.
         self.invoke(0, week="2026-W48")
         self.assertTrue((self.out / "2026-W48.json").is_file())
+        self.path.write_text(json.dumps(self.original), encoding="utf-8")
         dangling = self.out / "2026-W49.json"
 
         # 1. Cross-platform check: direct_prior.exists() is False while _is_linked is True.
