@@ -15,7 +15,15 @@ Review how answer engines and generative search systems read, describe and cite 
 
 ## Install in one command
 
-Use Python 3.9+ (replace `python` with `python3` on macOS/Linux if needed). From the unpacked release directory, point the [installer](install.py) at an existing project root outside this pack:
+With Python 3.11+ and the release wheel in the current directory, install and validate the pack offline.
+
+```sh
+python -m pip install --no-index ./geo_seo_skills-1.3.0-py3-none-any.whl
+geo-seo-skills-validate
+geo-seo-skills-install codex /path/to/your/project
+```
+
+The [source installer](install.py) accepts the same arguments as `geo-seo-skills-install`. Choose an existing project root outside the pack.
 
 | Client | Command | Project directory |
 | --- | --- | --- |
@@ -90,7 +98,7 @@ The four GEO commands look for an optional, read-only Brand Context Hub at `.geo
 
 The [validator](validate_skills.py) accepts a narrow YAML profile with a plain lowercase `name` and one double-quoted `description` line, in that order, without escapes. Keep the nine section headings in the supplied order and use relative inline Markdown links to shipped files. The validator checks exact path case, simple heading fragments, suite order, expected tool references, `LIVE:` warnings on live freshness commands and required safeguards.
 
-The [tests](test_validate_skills.py) mutate temporary copies in the system temp directory, exercise rejection paths and install into temporary projects. Strict release checks reject unexpected entries — including `__pycache__` bytecode directories (run checks with `python -B`) — allowing only root Git/CI dotfiles (`.git`, `.github`, `.gitignore`, `.gitattributes`), while install-time validation checks only the shipped files so OS files like `.DS_Store` never block installation. Release checks screen shipped text for common secret patterns and email addresses. Review the final files manually for sensitive context that pattern matching cannot classify. The offline checks do not contact providers or verify live pages.
+The [tests](test_validate_skills.py) work in temporary directories. Strict release validation checks the source files and known build metadata. It allows root Git and CI files and rejects unexpected entries, including `__pycache__`. Use `python -B` to keep the source tree clean. Installation checks the shipped files and ignores unrelated OS files. Review sensitive context manually in addition to the automatic checks for common secret patterns and email addresses.
 
 ## License
 

@@ -6,7 +6,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from validate_skills import ROOT, SKILLS, is_linked, validate
+if __package__:
+    from .validate_skills import ROOT, SKILLS, is_linked, validate
+else:
+    from validate_skills import ROOT, SKILLS, is_linked, validate
 
 LOCATIONS = {
     "claude": ".claude/skills",

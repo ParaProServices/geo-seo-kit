@@ -131,6 +131,18 @@ class CopyTests(unittest.TestCase):
         self.assertIn("unexpected", result.stderr)
         self.assertNotIn("private-fixture", result.stderr)
 
+    def test_build_metadata_scanned_without_allowing_arbitrary_files(self):
+        directory = self.pack / v.EGG_INFO
+        directory.mkdir()
+        (directory / "dependency_links.txt").write_text("\n", encoding="utf-8")
+        self.assertEqual(v.validate(self.pack), [])
+        (directory / "PKG-INFO").write_text("token" + "=private-fixture", encoding="utf-8")
+        (directory / "other.txt").touch()
+        errors = "\n".join(v.validate(self.pack))
+        self.assertIn("restricted content", errors)
+        self.assertIn("unexpected", errors)
+        self.assertNotIn("private-fixture", errors)
+
     def test_stray_os_file_allowed_on_install_and_dotfiles_in_strict(self):
         # S1 + K31-04: .gitignore/.github pass strict mode; __pycache__ fails strict mode;
         # stray .DS_Store or __pycache__ never blocks install.py (strict=False).

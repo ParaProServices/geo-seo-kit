@@ -37,10 +37,17 @@ RULE_KEYS = RULE_LIST_KEYS | {"require_citation"}
 HTTPS_URL = re.compile(r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$")
 SECTIONS = ("When to use", "Inputs", "CLI", "MCP", "Workflow", "Verification",
             "Failure modes", "Guardrails", "Output")
-FILES = {"README.md", "LICENSE", "fixtures/plugin_eval.json", "validate_skills.py", "test_validate_skills.py",
-         "validate_plugin.py", "test_plugin_and_hooks.py", "install.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
+FILES = {"__init__.py", "install.py", "validate_skills.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
+if not __package__:
+    FILES.update({"pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "fixtures/plugin_eval.json",
+                  "test_validate_skills.py", "validate_plugin.py", "test_plugin_and_hooks.py"})
 OPTIONAL_ROOT_FILES = {".gitignore", ".gitattributes"}
 OPTIONAL_ROOT_DIRS = {".git", ".github"}
+EGG_INFO = "geo_seo_skills.egg-info"
+DIST_METADATA = {
+    "PKG-INFO", "setup.cfg", f"{EGG_INFO}/PKG-INFO", f"{EGG_INFO}/SOURCES.txt",
+    f"{EGG_INFO}/dependency_links.txt", f"{EGG_INFO}/entry_points.txt", f"{EGG_INFO}/top_level.txt",
+}
 
 # Populated only by external pre-release checks; never ship real blocked digests.
 BLOCKED = {}
@@ -375,7 +382,9 @@ def validate(root=ROOT, *, strict=True):
     root = Path(root)
     if not root.is_dir():
         return ["cannot read release directory"]
-    expected_dirs = {"fixtures", "skills", *(f"skills/{name}" for name in SKILLS)}
+    allowed_files = FILES | DIST_METADATA
+    expected_dirs = {parent.as_posix() for path in allowed_files
+                     for parent in Path(path).parents if parent != Path(".")}
 
     def read_known_file(path, item):
         seen_files.add(path)
@@ -387,7 +396,7 @@ def validate(root=ROOT, *, strict=True):
         except (OSError, UnicodeError):
             errors.append(f"{path} cannot be read as UTF-8")
             return
-        if not data.strip() or "\0" in data:
+        if (not data.strip() and path != f"{EGG_INFO}/dependency_links.txt") or "\0" in data:
             errors.append(f"{path} is empty or binary")
         if leaks(data):
             errors.append(f"{path} contains restricted content")
@@ -406,7 +415,7 @@ def validate(root=ROOT, *, strict=True):
                 continue
             elif path in expected_dirs and item.is_dir():
                 visit(item)
-            elif path in FILES and item.is_file():
+            elif path in allowed_files and item.is_file():
                 read_known_file(path, item)
             elif strict:
                 errors.append("unexpected release entry (name withheld)")
@@ -435,9 +444,15 @@ def validate(root=ROOT, *, strict=True):
     return errors
 
 
-if __name__ == "__main__":
-    issues = validate()
+def main():
+    # Installed packages may contain interpreter caches. Check every shipped file.
+    issues = validate(strict=not __package__)
     if issues:
         print("\n".join(issues), file=sys.stderr)
-        sys.exit(1)
+        return 1
     print(f"PASS | {len(SKILLS)} skills | {len(FILES)} files | no validation errors")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install ruff==0.15.20 uv vulture==2.16 pytest -e ./packages/geo-seo-kit -e ./packages/geo-seo-mcp
+      - run: python -m pip install ruff==0.15.20 uv vulture==2.16 pytest -e ./packages/geo-seo-kit -e ./packages/geo-seo-mcp -e ./packages/geo-seo-skills
       - run: ruff check --select E4,E7,E9,F,W packages
       - run: ruff check --select E4,E7,E9,F,W .
       - name: Enforce C901 and production Vulture gates
@@ -23,6 +23,8 @@ jobs:
       - run: python scripts/check_v100_duplication.py
       - run: python -B -m pytest -q tests/
       - run: python scripts/stage_codex_skills.py --check
+      - name: Verify editable skills entry point
+        run: PYTHONDONTWRITEBYTECODE=1 geo-seo-skills-validate
       - run: python packages/geo-seo-skills/validate_plugin.py
 
   test:
@@ -90,6 +92,7 @@ jobs:
         run: |
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-kit
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-mcp
+          python -m build packages/geo-seo-skills --outdir wheelhouse
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-cron
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-studio
       - name: Build Python 3.12 distributions
@@ -97,6 +100,14 @@ jobs:
         run: |
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-setup
           python -m build --wheel --sdist --outdir wheelhouse packages/geo-seo-site-verify
+      - name: Verify standalone skills wheel offline
+        run: |
+          python -m pip install --no-index --find-links wheelhouse geo-seo-skills==1.3.0
+          python -c "from importlib.metadata import requires; assert not requires('geo-seo-skills')"
+          geo-seo-skills-validate
+          mkdir -p "$RUNNER_TEMP/skills-test/.git"
+          geo-seo-skills-install codex "$RUNNER_TEMP/skills-test"
+          diff -r packages/geo-seo-skills/skills "$RUNNER_TEMP/skills-test/.agents/skills"
       - name: Verify offline launchers and installed stdio
         env:
           UV_OFFLINE: "1"
