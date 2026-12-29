@@ -161,7 +161,8 @@ class Release(unittest.TestCase):
                         "OK 36 tools", "geo-seo 1.3.0", "scripts/smoke_wheels.py --wheelhouse",
                         "ag-ui-protocol==1.0.0", "@ag-ui/core@0.0.47", "playwright==1.65.3", "C901")
         self.assertEqual(re.findall(r"^  (\w+):$", workflow.split("jobs:")[1], re.M), ["lint", "test", "packaging"])
-        self.assertEqual(workflow.count('python: ["~3.11.14", "~3.12.12"]'), 2)
+        self.assertEqual(workflow.count('python: ["3.11", "3.12", "3.13"]'), 2)
+        self.assertIn("os: [ubuntu-latest, windows-latest]", workflow)
         self.assertEqual(workflow.count("uvx --no-index --find-links wheelhouse"), 2)
         self.assertNotIn("id-token:", workflow)
         self.assertIn("ruff check --select E4,E7,E9,F,W .", workflow)
@@ -169,9 +170,10 @@ class Release(unittest.TestCase):
         for slug in ("kit", "mcp", "cron", "skills", "setup", "site-verify", "studio"):
             step = workflow.split(f"- name: Run geo-seo-{slug} tests\n")[1].split("      - ")[0]
             self.assertIn(f"working-directory: packages/geo-seo-{slug}", step)
-            self.assertEqual("if: matrix.python == '~3.12.12'" in step, slug in ("setup", "site-verify"))
+            self.assertEqual("if: matrix.python != '3.11'" in step, slug in ("setup", "site-verify"))
             if slug in ("mcp", "cron"):
-                self.assertIn("PYTHONPATH: src:../geo-seo-kit/src", step)
+                self.assertIn("src:../geo-seo-kit/src", step)
+                self.assertIn("src;../geo-seo-kit/src", step)
         registry = read(".github/workflows/publish-mcp-registry.yml", "id-token: write")
         self.assertNotIn("id-token:", registry.split("  publish:")[0])
         self.assertEqual(registry.count("id-token: write"), 1)

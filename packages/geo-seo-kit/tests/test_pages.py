@@ -124,6 +124,197 @@ class PageTests(unittest.TestCase):
             lint.parity(sides, ["fr", "de"])[0]["findings"][0]["code"], "V11.lang"
         )
 
+    def test_multi_language_hreflang_reciprocity_matrix(self):
+        urls = {
+            "en": "https://atlas.invalid/en/guide",
+            "es": "https://atlas.invalid/es/guide",
+            "fr": "https://atlas.invalid/fr/guide",
+        }
+        sides = []
+        for lang, url in urls.items():
+            page = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            page.update(
+                url=url,
+                final_url=url,
+                hreflang={k: [v] for k, v in {**urls, "x-default": urls["en"]}.items()},
+            )
+            page["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            sides.append(page)
+        self.assertEqual(lint.parity(sides, ("en", "es", "fr"))[0]["findings"], [])
+        self.assertEqual(lint.parity(sides)[0]["findings"], [])
+        # Breaking reciprocity on the 3rd language must be caught by both explicit 3-lang and auto-matrix checks.
+        sides[2]["hreflang"].pop("es")
+        codes_3 = [f["code"] for f in lint.parity(sides, ("en", "es", "fr"))[0]["findings"]]
+        codes_auto = [f["code"] for f in lint.parity(sides)[0]["findings"]]
+        self.assertIn("V11.hreflang", codes_3)
+        self.assertIn("V11.hreflang", codes_auto)
+
+        with self.assertRaises(ValueError):
+            lint.parity(sides, ("en", "en"))
+
+        # Transitive 4-language expansion (en/es -> fr -> de) + cluster deduplication.
+        de_url = "https://atlas.invalid/de/anleitung"
+        de_page = self.page("<html lang='de'><h1>Atlas</h1></html>")
+        de_page.update(
+            url=de_url,
+            final_url=de_url,
+            hreflang={k: [v] for k, v in {**urls, "de": de_url, "x-default": urls["en"]}.items()},
+        )
+        de_page["schema"].update(inLanguage=["de"], language_nodes=[["de"]])
+        sides[2]["hreflang"]["es"] = [urls["es"]]
+        sides[2]["hreflang"]["de"] = [de_url]
+        groups = lint.parity([*sides, de_page])
+        self.assertEqual(len(groups), 1)
+        self.assertIn("V11.hreflang", [f["code"] for f in groups[0]["findings"]])
+
+        # Multiple hreflang codes pointing to the same URL (e.g. en + en-us -> /en/guide) must pass cleanly.
+        alias_hrefs = {
+            "en": [urls["en"]],
+            "en-us": [urls["en"]],
+            "es": [urls["es"]],
+            "x-default": [urls["en"]],
+        }
+        alias_sides = []
+        for lang in ("en", "es"):
+            p = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            p.update(url=urls[lang], final_url=urls[lang], hreflang=dict(alias_hrefs))
+            p["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            alias_sides.append(p)
+        self.assertEqual(lint.parity(alias_sides)[0]["findings"], [])
+
+        # Regional subtags (pt-br) with matching html lang="pt-br" and reciprocal hreflang="pt-br" must pass cleanly.
+        pt_urls = {
+            "en": "https://atlas.invalid/en/guide",
+            "es": "https://atlas.invalid/es/guide",
+            "pt-br": "https://atlas.invalid/pt-br/guide",
+        }
+        pt_hrefs = {k: [v] for k, v in {**pt_urls, "x-default": pt_urls["en"]}.items()}
+        pt_sides = []
+        for lang, url in pt_urls.items():
+            p = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            p.update(url=url, final_url=url, hreflang=dict(pt_hrefs))
+            p["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            pt_sides.append(p)
+        self.assertEqual(lint.parity(pt_sides, ("en", "es", "pt-br"))[0]["findings"], [])
+        self.assertEqual(lint.parity(pt_sides)[0]["findings"], [])
+
+        # Root "/" + "/es" with only regional hreflang codes ("en-us", "es-mx") must still pair and compare.
+        reg_urls = {"en-us": "https://atlas.invalid/", "es-mx": "https://atlas.invalid/es"}
+        reg_hrefs = {**{k: [v] for k, v in reg_urls.items()}, "x-default": [reg_urls["en-us"]]}
+        reg_root = self.page("<html lang='en-US'><h1>Atlas</h1></html>")
+        reg_root.update(url=reg_urls["en-us"], final_url=reg_urls["en-us"], hreflang=dict(reg_hrefs))
+        reg_root["schema"].update(inLanguage=["en"], language_nodes=[["en"]])
+        reg_es = self.page("<html lang='es-MX'><h1>Atlas</h1></html>")
+        reg_es.update(url=reg_urls["es-mx"], final_url=reg_urls["es-mx"], hreflang=dict(reg_hrefs))
+        reg_es["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        self.assertEqual(len(lint.parity([reg_root, reg_es])), 1)
+
+        # Root "/" + "/es" without hreflang where root has wrong html lang="es" must still pair and report errors.
+        bad_root = self.page("<html lang='es'><h1>Atlas</h1></html>")
+        bad_root.update(url="https://atlas.invalid/", final_url="https://atlas.invalid/", hreflang={})
+        bad_root["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        plain_es = self.page("<html lang='es'><h1>Atlas</h1></html>")
+        plain_es.update(url="https://atlas.invalid/es", final_url="https://atlas.invalid/es", hreflang={})
+        plain_es["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        bad_groups = lint.parity([bad_root, plain_es])
+        self.assertEqual(len(bad_groups), 1)
+        bad_codes = {f["code"] for f in bad_groups[0]["findings"]}
+        self.assertTrue({"V11.lang", "V11.hreflang"} <= bad_codes)
+
+        # Competing regional pages + markdown expanded-language headings in both page orders.
+        for label, site_map in (
+            ("exact_en_en_gb_es", {"en": "/x", "en-gb": "/en-gb/x", "es": "/es/x"}),
+            ("exact_en_uk_es", {"en": "/x", "en-gb": "/uk/x", "es": "/es/x"}),
+            ("regional_en_us_en_gb_es", {"en-us": "/x", "en-gb": "/en-gb/x", "es": "/es/x"}),
+        ):
+            site_pages = []
+            default_url = "https://atlas.invalid" + next(iter(site_map.values()))
+            site_hrefs = {
+                **{k: ["https://atlas.invalid" + v] for k, v in site_map.items()},
+                "x-default": [default_url],
+            }
+            for code, path in site_map.items():
+                page = self.page(f"<html lang='{code}'><h1>Atlas</h1></html>")
+                u = "https://atlas.invalid" + path
+                page.update(url=u, final_url=u, hreflang=dict(site_hrefs))
+                page["schema"].update(inLanguage=[code], language_nodes=[[code]])
+                site_pages.append(page)
+            for ordered in (site_pages, list(reversed(site_pages))):
+                with self.subTest(label=label, reversed=ordered[0] is site_pages[-1]):
+                    res = lint.parity(ordered)
+                    self.assertEqual(len(res), 1)
+                    self.assertEqual(
+                        {v for k, v in res[0].items() if k != "findings"},
+                        {"https://atlas.invalid" + p for p in site_map.values()},
+                    )
+                    self.assertEqual(res[0]["findings"], [])
+
+        # Markdown parity heading must include expanded languages beyond language_pair.
+        md_text = lint.markdown(
+            {
+                "generated_utc": "2026-01-01T00:00:00Z",
+                "summary": {"error": 0, "warning": 0, "info": 0},
+                "notes": [],
+                "pages": [],
+                "pairs": [
+                    {
+                        "en": "https://atlas.invalid/en/guide",
+                        "es": "https://atlas.invalid/es/guide",
+                        "fr": "https://atlas.invalid/fr/guide",
+                        "findings": [],
+                    }
+                ],
+                "robots": {},
+                "language_pair": ("en", "es"),
+            }
+        )
+        self.assertIn("## EN/ES/FR parity", md_text)
+        self.assertIn("https://atlas.invalid/fr/guide", md_text)
+
+        # Multi-route sites must scope regional promotion per linked group in both page orders.
+        multi_sites = (
+            ("regional_two_routes", [{"en-us": "/", "es-mx": "/es"}, {"en-us": "/about", "es-mx": "/es/about"}]),
+            ("exact_plus_regional_route", [{"en": "/x", "es": "/es/x"}, {"en-us": "/y", "es-mx": "/es/y"}]),
+            (
+                "en_us_en_gb_two_routes",
+                [
+                    {"en-us": "/x", "en-gb": "/en-gb/x", "es": "/es/x"},
+                    {"en-us": "/y", "en-gb": "/en-gb/y", "es": "/es/y"},
+                ],
+            ),
+            (
+                "exact_two_routes",
+                [
+                    {"en": "/x", "en-gb": "/en-gb/x", "es": "/es/x"},
+                    {"en": "/y", "en-gb": "/en-gb/y", "es": "/es/y"},
+                ],
+            ),
+        )
+        for label, route_maps in multi_sites:
+            multi_pages = []
+            for rm in route_maps:
+                default_url = "https://atlas.invalid" + next(iter(rm.values()))
+                rm_hrefs = {**{k: ["https://atlas.invalid" + v] for k, v in rm.items()}, "x-default": [default_url]}
+                for code, path in rm.items():
+                    page = self.page(f"<html lang='{code}'><h1>Atlas</h1></html>")
+                    u = "https://atlas.invalid" + path
+                    page.update(url=u, final_url=u, hreflang=dict(rm_hrefs))
+                    page["schema"].update(inLanguage=[code], language_nodes=[[code]])
+                    multi_pages.append(page)
+            for ordered in (multi_pages, list(reversed(multi_pages))):
+                with self.subTest(label=label, reversed=ordered[0] is multi_pages[-1]):
+                    res = lint.parity(ordered)
+                    self.assertEqual(len(res), len(route_maps))
+                    for grp, rm in zip(
+                        sorted(res, key=lambda r: min(v for k, v in r.items() if k != "findings")),
+                        sorted(route_maps, key=lambda r: min("https://atlas.invalid" + v for v in r.values())),
+                    ):
+                        self.assertEqual(
+                            {v for k, v in grp.items() if k != "findings"},
+                            {"https://atlas.invalid" + v for v in rm.values()},
+                        )
+                        self.assertEqual(grp["findings"], [])
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(

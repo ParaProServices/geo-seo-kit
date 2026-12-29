@@ -109,13 +109,24 @@ def test_release_replay(fixtures):
     live_site = fixtures._capture_site_verify_goldens()
     added_commands = {"buyer-panel", "exa-search", "backlink-gap", "render-audit", "bing-ai", "gsc-genai", "template-uniqueness"}
     assert added_commands.issubset(live_kit["subcommands"])
-    assert_same(V110["kit"], {
+    lg_result = live_kit["engines"]["link_graph"]["result"]
+    assert isinstance(lg_result.get("unreachable_clusters"), list)
+    assert isinstance(lg_result.get("suggested_hubs"), list)
+    live_kit_v110 = {
         **live_kit,
+        "engines": {
+            **live_kit["engines"],
+            "link_graph": {
+                **live_kit["engines"]["link_graph"],
+                "result": {k: v for k, v in lg_result.items() if k not in ("unreachable_clusters", "suggested_hubs")},
+            },
+        },
         "subcommands": [s for s in live_kit["subcommands"] if s not in added_commands],
         "subcommand_count": live_kit["subcommand_count"] - len(added_commands),
-    })
+    }
+    assert_same(V110["kit"], live_kit_v110)
     kit_v070 = {
-        **live_kit,
+        **live_kit_v110,
         "subcommands": [s for s in live_kit["subcommands"] if s not in added_commands | {"credibility"}],
         "subcommand_count": live_kit["subcommand_count"] - len(added_commands) - 1,
     }

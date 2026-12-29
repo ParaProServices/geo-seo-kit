@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -1084,79 +1084,281 @@ def policy(page: Report, response: Response) -> None:
     ai_preference_policy(page, preferences, groups, path)
 
 
-def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
-    primary, secondary = languages
-    routes: dict[tuple, Report] = defaultdict(dict)
+def _expand_parity_sides(
+    sides: dict[str, Report],
+    url_index: dict[str, Report],
+    promoted: dict[int, str],
+) -> dict[str, Report]:
+    """Transitively expand a route group with any linked 3+ language alternate pages present in pages."""
+    expanded = dict(sides)
+    queue = deque(expanded.values())
+    visited = {id(p) for p in expanded.values()}
+    while queue:
+        page = queue.popleft()
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if alt_key == "x-default" or len(targets) != 1:
+                continue
+            alt_page = url_index.get(targets[0])
+            if alt_page is None or id(alt_page) in visited:
+                continue
+            mapped_key = promoted.get(id(alt_page), alt_key.lower())
+            if mapped_key in expanded:
+                continue
+            expanded[mapped_key] = alt_page
+            visited.add(id(alt_page))
+            queue.append(alt_page)
+    return expanded
+
+
+def _dedup_parity_sides(
+    sides: dict[str, Report], langs: tuple[str, ...]
+) -> list[tuple[str, Report]]:
+    """Return one (lang, page) pair per distinct page URL, preferring declared langs."""
+    ordered = [(lang, sides[lang]) for lang in langs if lang in sides] + [
+        (lang, page) for lang, page in sides.items() if lang not in langs
+    ]
+    seen_ids: set[int] = set()
+    unique: list[tuple[str, Report]] = []
+    for lang, page in ordered:
+        if id(page) not in seen_ids:
+            seen_ids.add(id(page))
+            unique.append((lang, page))
+    return unique
+
+
+def _check_parity_group(
+    sides: dict[str, Report],
+    langs: tuple[str, ...],
+) -> Report:
+    """Validate bidirectional hreflang reciprocity, language, JSON-LD, and headings across 2+ languages."""
+    primary = langs[0]
+    unique_sides = _dedup_parity_sides(sides, langs)
+    group: Report = {lang: page["url"] for lang, page in unique_sides}
+    group["findings"] = []
+    if any("metrics" not in page for _, page in unique_sides):
+        issue(group, "V11.unavailable", "Could not compare all language pages.", "error")
+        return group
+
+    declared = {
+        (alt_key.lower(), targets[0])
+        for _, page in unique_sides
+        for alt_key, targets in (page.get("hreflang") or {}).items()
+        if alt_key != "x-default" and len(targets) == 1
+    }
+    expected: dict[str, str] = {}
+    for k, v in sides.items():
+        target_url = v["final_url"]
+        base_k = k.split("-")[0].lower()
+        has_regional = any(
+            ak.split("-")[0] == base_k and tu == target_url for ak, tu in declared
+        )
+        if any(ak == k.lower() for ak, _ in declared) or not has_regional:
+            expected[k] = target_url
+    for _, page in unique_sides:
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if alt_key != "x-default" and alt_key not in expected and len(targets) == 1:
+                expected[alt_key] = targets[0]
+    expected["x-default"] = (
+        sides[primary]["final_url"] if primary in sides else next(iter(expected.values()))
+    )
+
+    for lang, page in unique_sides:
+        lang_base = lang.split("-")[0].lower()
+        if (page.get("lang") or "").split("-")[0].lower() != lang_base:
+            issue(group, "V11.lang", f"{lang} page has missing or incorrect HTML language.", "error")
+        for key, target in expected.items():
+            if page["hreflang"].get(key) != [target]:
+                issue(
+                    group,
+                    "V11.hreflang",
+                    f"{lang} page must declare one {key} alternate targeting {target}.",
+                    "error",
+                )
+        nodes = page["schema"]["language_nodes"]
+        if not nodes or any(
+            lang_base not in {s.split("-")[0].lower() for s in values} for values in nodes
+        ):
+            issue(group, "V11.inLanguage", f"Check JSON-LD inLanguage on the {lang} page.")
+
+    ref = sides[primary] if primary in sides else unique_sides[0][1]
+    ref_in_len = len(ref["schema"]["inLanguage"])
+    ref_node_shape = sorted(map(len, ref["schema"]["language_nodes"]))
+    if any(len(p["schema"]["inLanguage"]) != ref_in_len for _, p in unique_sides):
+        issue(group, "V11.language_count", "JSON-LD language counts differ.")
+    elif any(
+        sorted(map(len, p["schema"]["language_nodes"])) != ref_node_shape for _, p in unique_sides
+    ):
+        issue(group, "V11.language_count", "JSON-LD language declarations differ by node.")
+
+    if any(
+        p["metrics"][key] != ref["metrics"][key]
+        for _, p in unique_sides
+        for key in ("headings", "document_headings")
+    ):
+        issue(group, "V11.headings", "Main or document heading counts differ by level.")
+
+    final_urls = [page["final_url"] for _, page in unique_sides]
+    if len(set(final_urls)) < len(final_urls):
+        issue(group, "V11.redirect", "Multiple language routes resolve to the same URL.", "error")
+    return group
+
+
+def _norm_parity_url(url: str) -> str:
+    sp = urlsplit(url)
+    path = sp.path.rstrip("/") or "/"
+    query = f"?{sp.query}" if sp.query else ""
+    return f"{sp.scheme.lower()}://{sp.netloc.lower()}{path}{query}"
+
+
+def _side_language(
+    page: Report,
+    path: str,
+    lang_alt: str,
+    url_index: dict[str, Report],
+    url_lang: dict[int, str],
+    langs: tuple[str, ...],
+) -> tuple[str | None, str, bool]:
+    prefix = re.match(rf"^/({lang_alt})(?=/|$)", path)
+    if prefix:
+        return prefix[1].lower(), path[prefix.end() :] or "/", True
+    self_langs = [
+        alt_key.lower()
+        for alt_key, targets in (page.get("hreflang") or {}).items()
+        if alt_key != "x-default"
+        and len(targets) == 1
+        and (url_index.get(targets[0]) is page or targets[0] in (page["url"], page.get("final_url")))
+    ]
+    if self_langs:
+        langs_lower = {item.lower() for item in langs}
+        for candidate in self_langs:
+            if candidate in langs_lower:
+                return candidate, path, False
+        return self_langs[0], path, False
+    if id(page) in url_lang:
+        return url_lang[id(page)].lower(), path, False
+    own_lang = (page.get("lang") or "").strip().lower()
+    listed_bases = {item.split("-")[0].lower() for item in langs}
+    if own_lang and own_lang.split("-")[0] not in listed_bases:
+        return own_lang, path, False
+    return None, path, False
+
+
+def _promote_regional_codes(
+    classified: list[tuple[Report, tuple, str | None, bool]],
+    langs: tuple[str, ...],
+    x_default_ids: set[int],
+    adj: dict[int, set[int]],
+) -> dict[int, str]:
+    by_id = {id(item[0]): item for item in classified}
+    by_route: dict[tuple, list[int]] = defaultdict(list)
+    for page, route_key, _, _ in classified:
+        by_route[route_key].append(id(page))
+    promoted: dict[int, str] = {}
+    seen: set[int] = set()
+    for page, _, _, _ in classified:
+        start = id(page)
+        if start in seen:
+            continue
+        comp: list[tuple[Report, tuple, str | None, bool]] = []
+        q = deque([start])
+        seen.add(start)
+        while q:
+            cur = q.popleft()
+            item = by_id[cur]
+            comp.append(item)
+            neighbors = adj.get(cur, set()) | set(by_route[item[1]])
+            for nxt in neighbors:
+                if nxt in by_id and nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        exact = {raw for _, _, raw, _ in comp if raw is not None}
+        for listed in langs:
+            listed_low = listed.lower()
+            if listed_low in exact:
+                continue
+            base = listed_low.split("-")[0]
+            cands = [(p, raw, hp) for p, _, raw, hp in comp if raw is not None and raw.split("-")[0] == base]
+            if len(cands) == 1:
+                promoted[id(cands[0][0])] = listed
+            elif len(cands) > 1:
+                eligible = [c for c in cands if (not c[2]) or (id(c[0]) in x_default_ids)]
+                if eligible:
+                    eligible.sort(key=lambda c: (c[2], id(c[0]) not in x_default_ids, c[1], c[0]["url"]))
+                    promoted[id(eligible[0][0])] = listed
+    return promoted
+
+
+def _collect_parity_routes(
+    pages: list[Report],
+    langs: tuple[str, ...],
+) -> tuple[dict[tuple, dict[str, Report]], dict[str, Report], dict[int, str]]:
+    primary = langs[0]
+    url_index: dict[str, Report] = {}
+    known_langs: set[str] = set(langs)
+    for page in pages:
+        for url_key in ("url", "final_url"):
+            if page.get(url_key):
+                url_index.setdefault(page[url_key], page)
+        known_langs.update(
+            alt_key for alt_key in (page.get("hreflang") or {}) if alt_key != "x-default"
+        )
+    url_lang: dict[int, str] = {}
+    x_default_ids: set[int] = set()
+    adj: dict[int, set[int]] = defaultdict(set)
+    for page in pages:
+        pid = id(page)
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if len(targets) != 1 or targets[0] not in url_index:
+                continue
+            target_id = id(url_index[targets[0]])
+            if alt_key == "x-default":
+                x_default_ids.add(target_id)
+            else:
+                url_lang.setdefault(target_id, alt_key)
+                adj[pid].add(target_id)
+                adj[target_id].add(pid)
+    lang_alt = "|".join(re.escape(lang) for lang in sorted(known_langs, key=len, reverse=True))
+    classified: list[tuple[Report, tuple, str | None, bool]] = []
     for page in pages:
         if not page["url"]:
             continue
         u = urlsplit(page["url"])
-        prefix = re.match(rf"^/({primary}|{secondary})(?=/|$)", u.path)
-        route = u.path[prefix.end() :] if prefix else u.path
-        routes[u.scheme, u.netloc, route or "/", u.query][
-            prefix[1] if prefix else primary
-        ] = page
+        raw_lang, route, has_prefix = _side_language(page, u.path, lang_alt, url_index, url_lang, langs)
+        classified.append((page, (u.scheme, u.netloc, route or "/", u.query), raw_lang, has_prefix))
+    promoted = _promote_regional_codes(classified, langs, x_default_ids, adj)
+    routes: dict[tuple, dict[str, Report]] = defaultdict(dict)
+    deferred: list[tuple[Report, tuple]] = []
+    for page, route_key, raw_lang, _ in classified:
+        if raw_lang is None:
+            deferred.append((page, route_key))
+            continue
+        side = promoted.get(id(page), raw_lang)
+        if side in routes[route_key] and routes[route_key][side] is not page:
+            side = raw_lang
+        if side not in routes[route_key]:
+            routes[route_key][side] = page
+    for page, route_key in deferred:
+        if primary not in routes[route_key]:
+            routes[route_key][primary] = page
+    return routes, url_index, promoted
+
+
+def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
+    langs = tuple(languages)
+    if len(langs) < 2 or len(set(langs)) != len(langs):
+        raise ValueError("parity requires at least two distinct languages")
+    routes, url_index, promoted = _collect_parity_routes(pages, langs)
     pairs = []
+    seen_groups: set[tuple[str, ...]] = set()
     for sides in routes.values():
-        if not {primary, secondary} <= sides.keys():
+        expanded = _expand_parity_sides(sides, url_index, promoted)
+        if not set(langs) <= expanded.keys():
             continue
-        pair: Report = {
-            primary: sides[primary]["url"],
-            secondary: sides[secondary]["url"],
-            "findings": [],
-        }
-        pairs.append(pair)
-        if any("metrics" not in side for side in sides.values()):
-            issue(pair, "V11.unavailable", "Could not compare both pages.", "error")
+        group_key = tuple(sorted({_norm_parity_url(p["url"]) for p in expanded.values()}))
+        if group_key in seen_groups:
             continue
-        expected = {k: v["final_url"] for k, v in sides.items()}
-        expected["x-default"] = expected[primary]
-        for lang, page in sides.items():
-            if page["lang"].split("-")[0] != lang:
-                issue(
-                    pair,
-                    "V11.lang",
-                    f"{lang} page has missing or incorrect HTML language.",
-                    "error",
-                )
-            for key, target in expected.items():
-                if page["hreflang"].get(key) != [target]:
-                    issue(
-                        pair,
-                        "V11.hreflang",
-                        f"{lang} page must declare one {key} alternate targeting {target}.",
-                        "error",
-                    )
-            nodes = page["schema"]["language_nodes"]
-            if not nodes or any(
-                lang not in {s.split("-")[0] for s in values} for values in nodes
-            ):
-                issue(
-                    pair,
-                    "V11.inLanguage",
-                    f"Check JSON-LD inLanguage on the {lang} page.",
-                )
-        if len(sides[primary]["schema"]["inLanguage"]) != len(
-            sides[secondary]["schema"]["inLanguage"]
-        ):
-            issue(pair, "V11.language_count", "JSON-LD language counts differ.")
-        elif sorted(map(len, sides[primary]["schema"]["language_nodes"])) != sorted(
-            map(len, sides[secondary]["schema"]["language_nodes"])
-        ):
-            issue(
-                pair,
-                "V11.language_count",
-                "JSON-LD language declarations differ by node.",
-            )
-        if any(
-            sides[primary]["metrics"][key] != sides[secondary]["metrics"][key]
-            for key in ("headings", "document_headings")
-        ):
-            issue(
-                pair, "V11.headings", "Main or document heading counts differ by level."
-            )
-        if expected[primary] == expected[secondary]:
-            issue(pair, "V11.redirect", "Both routes resolve to the same URL.", "error")
+        seen_groups.add(group_key)
+        pairs.append(_check_parity_group(expanded, langs))
     return pairs
 
 
@@ -1449,14 +1651,16 @@ def markdown(report: Report) -> str:
                     )
         lines.extend(["", "### Findings"])
         findings(page)
-    primary, secondary = report["language_pair"]
+    langs = report["language_pair"]
     for pair in report["pairs"]:
+        extra = [k for k in pair if k != "findings" and k not in langs]
+        present = [lang for lang in langs if lang in pair] + extra
         lines.extend(
             [
                 "",
-                f"## {primary.upper()}/{secondary.upper()} parity",
+                f"## {'/'.join(lang.upper() for lang in present)} parity",
                 "",
-                md(pair[primary]) + " ↔ " + md(pair[secondary]),
+                " ↔ ".join(md(pair[lang]) for lang in present),
             ]
         )
         findings(pair)
