@@ -50,6 +50,14 @@ geo-seo-site-verify verify-setup https://example.com/ --html-limited-bots '/GPTB
 geo-seo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2 --check-orphans --check-sitemap-urls
 ```
 
+### Reports for CI
+
+Both commands print JSON by default. Choose `--format summary` for a short console report. `--json-out` writes the full result and `--md-out` writes a Markdown overview with findings and suggested fixes. Use distinct regular files in existing directories. These CLI-only options also work when the seed fails or strict mode exits with 1.
+
+```sh
+geo-seo-site-verify crawl https://example.com/ --check-orphans --strict --format summary --json-out audit.json --md-out audit.md
+```
+
 ### Canonical and language links
 
 Both commands check HTML and HTTP `Link` alternates, including self references and reciprocal links across languages. They resolve known redirect aliases, preserve query strings, and check up to 30 distinct same-host hreflang relationships. An unavailable or unparsed target cannot establish a missing return link.
@@ -71,9 +79,9 @@ For example, `geo-seo-site-verify verify-setup https://example.com/ --max-sitema
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Seed page returned HTTP 200 without errors (and, with `--strict`, zero non-`info` findings) |
-| `1` | Seed page failed / blocked, or `--strict` was passed and a non-`info` finding is present |
-| `2` | Invalid CLI arguments or refused URL / host |
+| `0` | Seed page returned HTTP 200 without errors and any requested strict checks passed |
+| `1` | Seed page failed or was blocked, or strict mode found incomplete coverage or a non-`info` finding |
+| `2` | Invalid arguments, refused URL or host, or a report file error |
 
 ### Evaluated crawlers (`robots.allowed_at_seed`)
 

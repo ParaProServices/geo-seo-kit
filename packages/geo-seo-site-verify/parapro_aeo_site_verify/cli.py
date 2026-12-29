@@ -1,9 +1,14 @@
 """Site verification cli."""
 
 import argparse
+import html
 import json
+import re
+from collections import Counter
+from contextlib import ExitStack
 from importlib import resources
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 
@@ -72,6 +77,106 @@ def handle_tool(facade, name, arguments, *, allowed_hosts):
     }
 
 
+def _check_paths(parser, json_out, md_out):
+    try:
+        for path in (json_out, md_out):
+            if path is None:
+                continue
+            if not path.parent.is_dir() or path.is_symlink() or (path.exists() and not path.is_file()):
+                parser.error("output must be a regular file in an existing directory")
+        if json_out and md_out and (
+            json_out.resolve() == md_out.resolve()
+            or (json_out.exists() and md_out.exists() and json_out.samefile(md_out))
+        ):
+            parser.error("--json-out and --md-out must use different files")
+    except (OSError, ValueError, RuntimeError):
+        parser.error("invalid report output path")
+
+
+def _write_reports(files):
+    # Prepare both files first. Close each temporary file before replacing on Windows.
+    with ExitStack() as cleanup:
+        pending = []
+        for path, text in files:
+            with NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8", newline="\n") as tmp:
+                temporary = Path(tmp.name)
+                cleanup.callback(temporary.unlink, missing_ok=True)
+                tmp.write(text + "\n")
+            pending.append((temporary, path))
+        for temporary, path in pending:
+            temporary.replace(path)
+
+
+def _one_line(value):
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(value)).split())
+
+
+def _markdown_text(value):
+    text = html.escape(_one_line(value), quote=False)
+    return re.sub(r"([\\`*_{}\[\]#~])", r"\\\1", text)
+
+
+def _overview(command, report):
+    pages = report["pages"] if command == "crawl" else [report["page"]]
+    seed = pages[0]
+    findings = report.get("findings", [])
+    counts = Counter(item["severity"] for item in findings)
+    order = ("critical", "high", "medium", "low", "info")
+    breakdown = ", ".join(f"{counts[label]} {label}" for label in order if counts[label])
+    status = f"HTTP {seed['status']}" if seed["status"] else "no HTTP response"
+    if seed.get("error"):
+        status += f" ({seed['error']})"
+    lines = [
+        f"{command} | {report['host']}",
+        f"Seed {status} | {seed.get('requested_url') or seed['url']}",
+        f"Pages {len(pages)} | HTTP requests {report['http_requests']}",
+        f"Findings {len(findings)}" + (f" ({breakdown})" if breakdown else ""),
+    ]
+    if report.get("sitemaps_checked"):
+        lines.append(f"Sitemaps checked {len(report['sitemaps_checked'])} | URLs {report['sitemap_urls_count']}")
+    if report.get("audit_complete") is False:
+        lines.append("Incomplete audit | " + ", ".join(report.get("incomplete_reasons", [])))
+    return lines
+
+
+def _summary(command, report):
+    lines = [_one_line(line) for line in _overview(command, report)]
+    codes = Counter(f["code"] for f in report.get("findings", []))
+    lines.extend(f"  {count} x {code}" for code, count in codes.most_common(10))
+    if len(codes) > 10:
+        lines.append(f"  and {len(codes) - 10} more finding types")
+    return "\n".join(lines)
+
+
+def _markdown_report(command, report):
+    lines = ["# Site verification", ""]
+    lines.extend(f"- {_markdown_text(line)}" for line in _overview(command, report))
+    lines.extend(["", "## Findings", ""])
+    if not report.get("findings"):
+        lines.append("No findings reported.")
+    for item in report.get("findings", []):
+        lines.extend([
+            f"### {item['severity'].upper()} · `{item['code']}`", "",
+            _markdown_text(item["message"]), "",
+            f"**Suggested fix**  {_markdown_text(item['fix'])}", "",
+        ])
+    return "\n".join(lines).rstrip()
+
+
+def _emit_report(parser, command, report, output_format, json_out, md_out):
+    files = []
+    payload = json.dumps(report, indent=2) if json_out or output_format == "json" else ""
+    if json_out:
+        files.append((json_out, payload))
+    if md_out:
+        files.append((md_out, _markdown_report(command, report)))
+    try:
+        _write_reports(files)
+    except (OSError, ValueError):
+        parser.error("could not write report files")
+    print(payload if output_format == "json" else _summary(command, report))
+
+
 def main(facade, argv=None):
     parser = argparse.ArgumentParser(prog="geo-seo-site-verify", description=facade.__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -93,8 +198,11 @@ def main(facade, argv=None):
         cmd.add_argument(
             "--strict",
             action="store_true",
-            help="exit 1 if any non-info structured finding is reported",
+            help="exit 1 for a non-info finding or incomplete coverage",
         )
+        cmd.add_argument("--format", choices=("json", "summary"), default="json", help="stdout format (default json)")
+        cmd.add_argument("--json-out", type=Path, help="also save the complete UTF-8 JSON report")
+        cmd.add_argument("--md-out", type=Path, help="also save a Markdown report with findings and fixes")
         for name in ("max_sitemaps", "max_sitemap_urls"):
             option = facade.OPTIONS[name]
             cmd.add_argument(
@@ -158,11 +266,14 @@ def main(facade, argv=None):
         except facade.Refused as exc:
             parser.error(str(exc))
     strict = args.pop("strict")
+    output_format = args.pop("format")
+    json_out, md_out = args.pop("json_out"), args.pop("md_out")
+    _check_paths(parser, json_out, md_out)
     try:
         report = (facade.crawl if command == "crawl" else facade.verify_setup)(**args)
     except (facade.Refused, UnicodeError, RecursionError) as exc:
         parser.error("nesting depth exceeded" if isinstance(exc, RecursionError) else str(exc))
-    print(json.dumps(report, indent=2))
+    _emit_report(parser, command, report, output_format, json_out, md_out)
     primary = report["pages"][0] if command == "crawl" else report["page"]
     ok = primary["status"] == 200 and not primary["error"]
     if strict and (
