@@ -1235,21 +1235,15 @@ class HardeningAuditRegression(unittest.TestCase):
         blocked = [f for f in rep["findings"] if f["code"] == "robots_blocks_ai_bot"]
         self.assertTrue(any("Perplexity-User" in f["message"] for f in blocked), blocked)
 
-        # #29 AC2: every token in sibling geo-seo-kit nextjs_scaffold.AI_CRAWLERS is in AI_BOTS
-        kit_scaffold = BASE.parent / "geo-seo-kit" / "src" / "parapro_aeo" / "nextjs_scaffold.py"
-        if kit_scaffold.is_file():
-            import ast
+        # #29 AC2: every token in the kit scaffold is in AI_BOTS. Both lists live in the shared registry.
+        from parapro_aeo_site_verify import crawlers
 
-            tree = ast.parse(kit_scaffold.read_text(encoding="utf-8"))
-            kit_bots = None
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id == "AI_CRAWLERS":
-                            kit_bots = ast.literal_eval(node.value)
-            self.assertIsNotNone(kit_bots)
-            missing = set(kit_bots) - set(v.AI_BOTS)
-            self.assertEqual(missing, set(), f"AI_BOTS missing kit nextjs_scaffold tokens: {missing}")
+        self.assertIs(v.AI_BOTS, crawlers.SITE_VERIFY_TOKENS)
+        missing = set(crawlers.SCAFFOLD_TOKENS) - set(v.AI_BOTS)
+        self.assertEqual(missing, set(), f"AI_BOTS missing kit nextjs_scaffold tokens: {missing}")
+        for finding in blocked:
+            self.assertEqual(finding["purposes"], ["user-triggered"])
+            self.assertIs(finding["may_ignore_robots"], True)
 
 
 class LlmsTxtBrandSteeringTests(unittest.TestCase):

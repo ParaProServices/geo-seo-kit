@@ -23,6 +23,8 @@ jobs:
       - run: python scripts/check_v100_duplication.py
       - run: python -B -m pytest -q tests/
       - run: python scripts/stage_codex_skills.py --check
+      - name: Verify the modules shared by the kit and site-verify are identical
+        run: python scripts/sync_shared_modules.py --check
       - name: Verify editable skills entry point
         run: PYTHONDONTWRITEBYTECODE=1 geo-seo-skills-validate
       - run: python -B packages/geo-seo-skills/validate_skills.py

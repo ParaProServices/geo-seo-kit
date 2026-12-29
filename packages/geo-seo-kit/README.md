@@ -200,6 +200,8 @@ For online checks, replace synthetic URLs with public sources you have reviewed.
 | `V11.*` | error / warning | Bilingual `language_pair` mismatch (`lang`, `hreflang`, `inLanguage`, headings, redirect) | Align reciprocal `hreflang` (including `x-default`), `inLanguage`, and structure |
 | `V12.*` | warning / info | Robots policy unavailable/invalid, rule tie, search/user block, or mixed crawler policy | Review `/robots.txt` rules for search vs training crawlers |
 
+Lint, the Next.js scaffold, the log analyzers, the MCP server and geo-seo-site-verify read crawler names from one registry, `parapro_aeo/crawlers.py`. Each entry has `purposes` (`training`, `search`, `user-triggered`, `ads`, `dataset`, `control-token`, `other` or `unknown`), `may_ignore_robots` (`true`, `false` or `null` when the vendor does not say), the vendor pages and the date they were read. The lint JSON repeats these fields for each token under `policy.agents`. geo-seo-site-verify installs separately and ships a copy. After an edit, run `python scripts/sync_shared_modules.py`; CI runs it with `--check`.
+
 ### Evidence and reporting
 
 - [The tracker schema](https://github.com/ParaProServices/geo-seo-kit/blob/main/packages/geo-seo-kit/src/parapro_aeo/schema.json) defines saved state. Imports accept a single object, an array or the matching state key around an array. Tracker derives direct and newly placed citation flags. Use `import-targets --replace` or `record-run --replace` to correct an existing target or week. Each prompt and engine has one observation per Monday-based UTC week. A missing preceding week resets the transition baseline.

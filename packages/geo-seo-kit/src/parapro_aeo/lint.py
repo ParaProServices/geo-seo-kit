@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
 from .common import decode_json, emit, md, read_text, redact, report_options, restricted
+from .crawlers import CRAWLER_BY_TOKEN, LINT_POLICY_TOKENS
 from .network import Response, fetch, normalized, resolve
 from .profile import load_profile
 from .vocabulary import APPLICATIONS, DOMAINS, SCHEMA_TYPES
@@ -880,21 +881,20 @@ def claims(page, html, blocks, extra, profile):
                 )
 
 
+ROLE_LABELS = {
+    "user-triggered": "user request",
+    "control-token": "reuse policy token",
+    "unknown": "unverified",
+}
 ROLES = {
-    "Googlebot": "search",
-    "Google-Extended": "reuse policy token",
-    "OAI-SearchBot": "search",
-    "GPTBot": "training",
-    "ChatGPT-User": "user request",
-    "PerplexityBot": "search",
-    "ClaudeBot": "training",
-    "Claude-SearchBot": "search",
-    "Claude-User": "user request",
-    "Perplexity-User": "user request",
-    # The scaffold serves these two; no vendor page documenting their purpose was found (#26).
-    "GrokAgent": "unverified",
-    "xAI-Bot": "unverified",
-    "Bingbot": "search",
+    token: ROLE_LABELS.get(purpose, purpose)
+    for token in LINT_POLICY_TOKENS
+    for purpose in CRAWLER_BY_TOKEN[token.lower()].purposes[:1]
+}
+USER_BLOCK_NOTES = {
+    True: "Its vendor says robots.txt may not apply to it.",
+    False: "Its vendor says it follows robots.txt.",
+    None: "User-initiated retrieval may differ.",
 }
 
 
@@ -961,7 +961,17 @@ def policy(page: Report, response: Response) -> None:
         agents=matrix,
     )
     for name, role in ROLES.items():
-        matrix[name] = dict(role=role, decision="unknown", group=None, rules=[])
+        spec = CRAWLER_BY_TOKEN[name.lower()]
+        matrix[name] = dict(
+            role=role,
+            decision="unknown",
+            group=None,
+            rules=[],
+            purposes=list(spec.purposes),
+            may_ignore_robots=spec.may_ignore_robots,
+            sources=list(spec.sources),
+            checked=spec.checked,
+        )
     body = response.body.removeprefix("\ufeff")
     if response.status != 200 or response.error or re.match(r"\s*<", body):
         issue(
@@ -1013,7 +1023,7 @@ def policy(page: Report, response: Response) -> None:
             issue(
                 page,
                 "V12.user_block",
-                f"{name} is disallowed. User-initiated retrieval may differ.",
+                f"{name} is disallowed. {USER_BLOCK_NOTES[entry['may_ignore_robots']]}",
                 "info",
             )
     for role in ("search", "training"):

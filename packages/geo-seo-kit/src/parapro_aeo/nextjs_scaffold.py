@@ -10,20 +10,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .common import check_output_parents, distinct, emit, is_linked, publish, report_options, require
+from .crawlers import SCAFFOLD_TOKENS as _SCAFFOLD_TOKENS
 
-AI_CRAWLERS = (
-    "OAI-SearchBot",
-    "ChatGPT-User",
-    "GPTBot",
-    "PerplexityBot",
-    "Perplexity-User",
-    "Claude-SearchBot",
-    "Claude-User",
-    "ClaudeBot",
-    "Google-Extended",
-    "GrokAgent",
-    "xAI-Bot",
-)
+AI_CRAWLERS = _SCAFFOLD_TOKENS
 # Tokens are emitted unescaped inside JS regex literals (htmlLimitedBots), so keep them to the
 # character set that needs no escaping there and that the site verifier's literal check accepts.
 assert all(re.fullmatch(r"[A-Za-z0-9-]+", b) for b in AI_CRAWLERS)
