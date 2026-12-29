@@ -43,6 +43,7 @@ from . import (
     nextjs_scaffold,
     prioritize,
     profiles_audit,
+    render_audit,
     schema_audit,
     semantic_audit,
     sov,
@@ -153,6 +154,7 @@ COMMANDS = {
         md_parity,
         "Audit HTML <-> Markdown parity, Accept: text/markdown negotiation, RFC 8288 Link, tokens, signals, and cookie bypass",
     ),
+    "render-audit": (render_audit, "Check saved server HTML for hidden answers and pricing drift without JavaScript"),
     "schema-audit": (
         schema_audit,
         "Audit Schema.org JSON-LD syntax, required/recommended fields, @id graph integrity, and noindex leakage",

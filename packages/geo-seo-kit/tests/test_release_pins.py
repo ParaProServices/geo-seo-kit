@@ -80,13 +80,13 @@ class Release(unittest.TestCase):
         self.assertNotIn("license", market["metadata"])
         for item in (market["metadata"], plugin, codex, claude):
             self.assertEqual(item["version"], VERSION)
-            self.assertIn("32-tool", item["description"])
+            self.assertIn("33-tool", item["description"])
             self.assertIn("Zero third-party runtime dependencies (Python stdlib)", item["description"])
             if item is not market["metadata"]:
                 self.assertEqual(item["license"], LICENSE)
         self.assertEqual(codex["skills"], "./skills/")
         self.assertEqual(codex["mcpServers"], "./.codex-plugin/mcp.json")
-        self.assertIn("32-tool", codex["interface"]["longDescription"])
+        self.assertIn("33-tool", codex["interface"]["longDescription"])
         self.assertEqual(claude["mcpServers"]["geo_seo"],
                          {"type": "stdio", "command": "uvx", "args": ["geo-seo-kit-mcp"]})
         self.assertFalse((ROOT / ".mcp.json").exists())
@@ -94,12 +94,12 @@ class Release(unittest.TestCase):
         read(KIT + "CITATION.cff", "version: 1.3.0")
         read(KIT + "CONTRIBUTING.md", "Use Python 3.11 or newer.")
         read(KIT + "README.md", "Python 3.11+", "older than 3.11", "uv tool install --python 3.11 .",
-             "## Commands and inputs", "41 CLI commands", "Direct commands are `geo-seo-lint`",
-             *(f"| `{name}` |" for name in ("report", "ctr-audit", "cro-audit", "buyer-panel", "credibility", "cohort", "backlink-gap", "decay",
+             "## Commands and inputs", "42 CLI commands", "Direct commands are `geo-seo-lint`",
+             *(f"| `{name}` |" for name in ("report", "ctr-audit", "cro-audit", "buyer-panel", "credibility", "cohort", "backlink-gap", "render-audit", "decay",
                                               "snippet-telemetry", "pre-commit", "exa-search", "template-uniqueness")))
-        self.assertEqual(len(cli.COMMANDS), 41)
+        self.assertEqual(len(cli.COMMANDS), 42)
         read(KIT + "tests/test_cli.py", 'project["dependencies"], []', 'project["version"], __version__',
-             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 41")
+             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 42")
         read(KIT + "tests/test_fable_delta_regressions.py", "marketplace = json.loads(",
              '".claude-plugin" / "marketplace.json"', 'self.assertNotIn("license", marketplace["metadata"])',
              'marketplace["plugins"][0]["license"], "MIT AND CC-BY-SA-3.0"', "codex_plugin = json.loads(",
@@ -114,42 +114,42 @@ class Release(unittest.TestCase):
         read(SKILLS + "README.md", "local 1.3.0 interfaces", "CLI companion (Python 3.11+",
              "uv tool install --python 3.11 geo-seo-kit==1.3.0", "pip install geo-seo-kit==1.3.0",
              "geo-seo --version", "# Expected: geo-seo 1.3.0", "MCP companion (optional, Python 3.11+",
-             "pip install geo-seo-kit-mcp==1.3.0", "32 `aeo_*` tools")
-        read(SKILLS + "test_validate_skills.py", "README documents 32 MCP tools",
-             'readme = (v.ROOT / "README.md").read_text', 'self.assertIn("32 `aeo_*` tools", readme)')
+             "pip install geo-seo-kit-mcp==1.3.0", "33 `aeo_*` tools")
+        read(SKILLS + "test_validate_skills.py", "README documents 33 MCP tools",
+             'readme = (v.ROOT / "README.md").read_text', 'self.assertIn("33 `aeo_*` tools", readme)')
         read(SKILLS + "skills/aeo-audit-suite/SKILL.md", "pip install geo-seo-kit==1.3.0")
-        read("docs/playbooks/README.md", "32 read-only `geo-seo-mcp`", "32-tool read-only",
-             "OK 32 tools", "32 read-only `aeo_*` tools")
+        read("docs/playbooks/README.md", "33 read-only `geo-seo-mcp`", "33-tool read-only",
+             "OK 33 tools", "33 read-only `aeo_*` tools")
         read(SETUP + "aeo_universal_setup.py", "pip install geo-seo-kit-mcp==1.3.0", ".claude-plugin/plugin.json")
         read(SETUP + "test_aeo_universal_setup.py", 'patch.object(Path, "is_junction"', "geo-seo 1.3.0",
              "Usage: geo-seo-mcp", 'env["PYTHONPATH"] = os.pathsep.join', "geo-seo-kit-mcp==1.3.0",
              "1 files checked, 0 errors")
 
-        security = "Thirty tools analyze input in memory."
+        security = "Thirty-one tools analyze input in memory."
         read(MCP + "SECURITY.md", security)
         read(MCP + "tests/test_distribution.py", 'project["dependencies"], ["geo-seo-kit==1.3.0"]',
              'manifest["version"], __version__', 'project["version"], __version__',
              'manifest["packages"][0]["version"], __version__', security, "def test_tool_examples",
              "examples = re.findall(", "set(TOOLS)", "for name, data in examples:", "args = json.loads(data)",
              "validate(args, TOOLS[name][1])", 'if "url" not in args:', 'self.assertIn("ok", call(name, args))')
-        read(MCP + "tests/test_semantic_audit_mcp.py", "len(TOOLS), 32", 'msg, "OK 32 tools"')
-        read(MCP + "tests/test_watch_scoreboard_mcp.py", "len(TOOLS), 32")
+        read(MCP + "tests/test_semantic_audit_mcp.py", "len(TOOLS), 33", 'msg, "OK 33 tools"')
+        read(MCP + "tests/test_watch_scoreboard_mcp.py", "len(TOOLS), 33")
         read(MCP + "tests/test_tools.py", "def test_catalogue_and_arguments", "tools = catalogue()",
-             "len(tools), 32", 'call(tool["name"], args)')
+             "len(tools), 33", 'call(tool["name"], args)')
         stdio = read(MCP + "tests/test_stdio.py", "os.pathsep.join", 'ROOT.parent / "geo-seo-kit"',
-                     '("--self-test", "OK 32 tools")')
+                     '("--self-test", "OK 33 tools")')
         self.assertEqual(stdio.count('"PYTHONPATH": SOURCE'), 2)
         expected = literal(stdio, "EXPECTED")
-        self.assertEqual(len(expected), 32)
+        self.assertEqual(len(expected), 33)
         self.assertTrue({"aeo_audit_serp_ctr", "aeo_audit_conversion_readiness",
                          "aeo_analyze_cohort_retention", "aeo_audit_web_credibility", "aeo_audit_buyer_panel",
-                         "aeo_analyze_backlink_gap"} <= expected)
-        docs = read(MCP + "README.md", "Thirty-two read-only Model Context Protocol tools",
-                    "Thirty tools work offline", "OK 32 tools", "thirty-two tools",
+                         "aeo_analyze_backlink_gap", "aeo_audit_render"} <= expected)
+        docs = read(MCP + "README.md", "Thirty-three read-only Model Context Protocol tools",
+                    "Thirty-one tools work offline", "OK 33 tools", "thirty-three tools",
                     "PYTHONPATH=src:../geo-seo-kit/src", '"src;../geo-seo-kit/src"')
         self.assertCountEqual(re.findall(r"^### `(aeo_\w+)`", docs, re.M), expected)
-        read("README.md", "zero third-party runtime dependencies", "32 read-only stdio MCP tools",
-             "30 offline + 2 network", "Python 3.11+", "Python 3.12+", "geo-seo-kit==1.3.0",
+        read("README.md", "zero third-party runtime dependencies", "33 read-only stdio MCP tools",
+             "31 offline + 2 network", "Python 3.11+", "Python 3.12+", "geo-seo-kit==1.3.0",
              "pip install ./packages/geo-seo-kit", "pip install ./packages/geo-seo-mcp",
              *(f"`{name}`" for name in expected))
 
@@ -157,7 +157,7 @@ class Release(unittest.TestCase):
                         "ruff check --select E4,E7,E9,F,W packages", "python scripts/stage_codex_skills.py --check",
                         "python -B packages/geo-seo-skills/validate_plugin.py --live", "python -m build --wheel",
                         "geo-seo-kit-mcp==1.3.0 geo-seo-mcp --self-test", "geo-seo-kit==1.3.0 geo-seo --version",
-                        "OK 32 tools", "geo-seo 1.3.0", "scripts/smoke_wheels.py --wheelhouse",
+                        "OK 33 tools", "geo-seo 1.3.0", "scripts/smoke_wheels.py --wheelhouse",
                         "ag-ui-protocol==1.0.0", "@ag-ui/core@0.0.47", "playwright==1.65.3", "C901")
         self.assertEqual(re.findall(r"^  (\w+):$", workflow.split("jobs:")[1], re.M), ["lint", "test", "packaging"])
         self.assertEqual(workflow.count('python: ["~3.11.14", "~3.12.12"]'), 2)

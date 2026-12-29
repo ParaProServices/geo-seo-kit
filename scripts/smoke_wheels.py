@@ -44,6 +44,9 @@ def smoke(framed):
                                            first_touch_ts="2026-01-01")], "reference_date": "2026-02-01"}),
         request("tools/call", 6, name="aeo_audit_web_credibility",
                 arguments={"pages": [dict(url="https://example.com/", html="<main>Guide</main>")]}),
+        request("tools/call", 7, name="aeo_audit_render",
+                arguments={"html": "<dialog><p>Plan details</p></dialog>", "pricing_html": "$9",
+                           "pricing_md": "Coming soon"}),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         proc = subprocess.run(
@@ -52,7 +55,7 @@ def smoke(framed):
         )
     assert not proc.stderr, proc.stderr
     stream = io.BytesIO(proc.stdout)
-    for rid in range(1, 7):
+    for rid in range(1, 8):
         line = stream.readline()
         if framed:
             assert line.startswith(b"Content-Length: ") and stream.readline() == b"\r\n"
@@ -66,15 +69,17 @@ def smoke(framed):
             assert result["serverInfo"]["version"] == "1.3.0"
         elif rid == 2:
             tools = result["tools"]
-            assert len(tools) == len({t["name"] for t in tools}) == 32
+            assert len(tools) == len({t["name"] for t in tools}) == 33
             assert sum(t["annotations"]["openWorldHint"] for t in tools) == 2
         else:
             assert result["isError"] is False, result
             report = json.loads(result["content"][0]["text"])
-            kind = ("ctr-audit", "cro-audit", "cohort-retention", "credibility-audit")[rid - 3]
+            kind = ("ctr-audit", "cro-audit", "cohort-retention", "credibility-audit", "render-audit")[rid - 3]
             assert report["schema"] == f"geo-seo-kit.{kind}.v1"
+            if kind == "render-audit":
+                assert {f["code"] for f in report["findings"]} == {"hidden_primary_answer", "pricing_placeholder_conflict"}
     assert not stream.read()
-    print("OK 32 tools and 4 audit calls", "Content-Length" if framed else "newline")
+    print("OK 33 tools and 5 audit calls", "Content-Length" if framed else "newline")
 
 
 def check_mcp():
@@ -98,7 +103,7 @@ def check_studio():
     assert metadata.version("geo-seo-studio") == "1.3.0"
     assert not util.find_spec("ag_ui") and not shutil.which("node")
     executable = Path(sys.executable).with_name("geo-seo-studio" + (".exe" if os.name == "nt" else ""))
-    for option, expected in (("--version", "geo-seo-studio 1.3.0"), ("--self-test", "OK 30 offline tools")):
+    for option, expected in (("--version", "geo-seo-studio 1.3.0"), ("--self-test", "OK 31 offline tools")):
         assert subprocess.check_output([executable, option], text=True, timeout=40).strip() == expected
     proc = subprocess.Popen([executable, "serve", "--port", "0"], stdout=subprocess.PIPE, text=True)
     with ThreadPoolExecutor(max_workers=1) as reader:
@@ -126,7 +131,7 @@ def check_studio():
             get("/health", 401)
             health = json.loads(get("/health", Authorization="Bearer " + token))
             assert health["ok"] and health["mcp_server"]["version"] == "1.3.0"
-            assert health["tools_count"] == 32 and health["offline_tools_count"] == 30
+            assert health["tools_count"] == 33 and health["offline_tools_count"] == 31
             print("OK installed Studio CLI, assets, session token, MCP and health")
         finally:
             if os.name == "nt" and proc.poll() is None:
