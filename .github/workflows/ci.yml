@@ -57,7 +57,7 @@ jobs:
         if: matrix.python == '~3.12.12'
         working-directory: packages/geo-seo-site-verify
         run: python -B -m unittest discover -s . -v
-      - name: Run geo-seo-cron tests (HAS_LANGGRAPH=False)
+      - name: Run geo-seo-cron tests
         working-directory: packages/geo-seo-cron
         env:
           PYTHONPATH: src:../geo-seo-kit/src

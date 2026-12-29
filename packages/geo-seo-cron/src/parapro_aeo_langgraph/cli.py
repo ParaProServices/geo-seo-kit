@@ -56,10 +56,12 @@ def _parse_decimal_arg(raw: str) -> Decimal:
 
 
 def _reject_network_path(path: Path) -> None:
-    if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
+    raw, posix = str(path), path.as_posix()
+    if posix.startswith(("//", "/??/")) or raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for configuration and output")
     resolved = path.resolve()
-    if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
+    res_raw, res_posix = str(resolved), resolved.as_posix()
+    if res_posix.startswith(("//", "/??/")) or res_raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for configuration and output")
 
 
@@ -301,6 +303,8 @@ def _check_directory_ownership(out_dir: Path, monitor_id: str) -> list[str]:
         match = WEEK_FILE_RE.fullmatch(entry.name)
         if not match or not entry.is_file():
             continue
+        if _is_linked(entry):
+            raise ValueError(f"refusing to read linked snapshot {entry}")
         week_label, is_partial = match.groups()
         data = _read(entry)
         if not isinstance(data, dict) or data.get("monitor_id") != monitor_id:
@@ -323,6 +327,8 @@ def _load_baseline(
     baseline_gap = False
     direct_prior = out_dir / f"{previous}.json"
     if direct_prior.exists():
+        if _is_linked(direct_prior):
+            raise ValueError(f"refusing to read linked snapshot {direct_prior}")
         baseline = _read(direct_prior)
         state["previous"] = read_baseline(baseline, state["monitor_id"], previous)
         baseline_week = previous
@@ -330,7 +336,10 @@ def _load_baseline(
         earlier = [w for w in completed_weeks if parse_week(w) < week_key]
         if earlier:
             latest = max(earlier, key=parse_week)
-            baseline = _read(out_dir / f"{latest}.json")
+            latest_path = out_dir / f"{latest}.json"
+            if _is_linked(latest_path):
+                raise ValueError(f"refusing to read linked snapshot {latest_path}")
+            baseline = _read(latest_path)
             state["previous"] = read_baseline(baseline, state["monitor_id"], latest)
             baseline_week = latest
             baseline_gap = True
@@ -360,6 +369,8 @@ def execute(
     validate_timeout(lock_timeout)
     for path in (config, out_dir):
         _reject_network_path(path)
+    if _is_linked(config):
+        raise ValueError(f"refusing to read linked configuration {config}")
     state = initial_state(_read(config))
     if max_budget_usd is not None:
         cap_micros = usd_to_micros_floor(max_budget_usd)
@@ -424,7 +435,7 @@ def execute(
         _publish_pair(md_path, md_text, json_path, json_text)
         if not result["budget_exhausted"]:
             for stale in (out_dir / f"{week}.partial.json", out_dir / f"{week}.partial.md"):
-                if stale.resolve() != config_resolved:
+                if not _is_linked(stale) and stale.resolve() != config_resolved:
                     stale.unlink(missing_ok=True)
     print(summary)
     return code

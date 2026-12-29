@@ -48,10 +48,12 @@ def _parse_decimal_arg(raw: str) -> Decimal:
 
 
 def _reject_network_path(path: Path) -> None:
-    if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
+    raw, posix = str(path), path.as_posix()
+    if posix.startswith(("//", "/??/")) or raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for inputs and output")
     resolved = path.resolve()
-    if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
+    res_raw, res_posix = str(resolved), resolved.as_posix()
+    if res_posix.startswith(("//", "/??/")) or res_raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for inputs and output")
 
 
@@ -68,6 +70,8 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _read_json(path: Path) -> Any:
     _reject_network_path(path)
+    if _is_linked(path):
+        raise ValueError(f"refusing to read linked input {path}")
     with path.open("rb") as handle:
         raw = handle.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
@@ -279,7 +283,7 @@ def build_config(
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     _reject_network_path(path)
-    if _is_linked(path) or _is_linked(path.parent):
+    if _is_linked(path):
         raise ValueError(f"refusing to write to linked path {path}")
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_BYTES:

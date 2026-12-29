@@ -845,3 +845,79 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(leftover_backups), 1)
         self.assertEqual(leftover_backups[0].read_bytes(), orig_md)
         self.assertIn(str(leftover_backups[0]), err)
+
+    def test_linked_leaf_and_nt_unc_rejected_while_linked_ancestor_parent_allowed(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        parent = self.path.parent
+        lint_p = parent / "lint_leaf.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        collected_p = parent / "collected_parent_ok.json"
+        out_sub = parent / "out_under_linked_parent"
+
+        # 1. Windows NT device UNC paths rejected in both CLIs before I/O.
+        for unc in (r"\??\UNC\example.invalid\share\cfg.json", "/??/UNC/example.invalid/share"):
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["--config", unc, "--out-dir", str(out_sub)]), 2)
+            self.assertIn("local paths", err.getvalue())
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    collect.main(
+                        [
+                            "--monitor-id", "m1", "--week", "2026-W50",
+                            "--lint-json", unc, "--out", str(collected_p),
+                        ]
+                    ),
+                    2,
+                )
+            self.assertIn("local paths", err.getvalue())
+
+        # 2. A linked parent/ancestor (e.g. macOS /tmp -> /private/tmp) must succeed
+        #    for both collect --out and run --config/--out-dir.
+        with (
+            patch.object(collect, "_is_linked", side_effect=lambda p: p == parent),
+            patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == parent),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                collect.main(
+                    [
+                        "--monitor-id", "m1", "--week", "2026-W50",
+                        "--lint-json", str(lint_p), "--out", str(collected_p),
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(main(["--config", str(collected_p), "--out-dir", str(out_sub)]), 0)
+        self.assertTrue((out_sub / "2026-W50.json").is_file())
+
+        # 3. Linked leaf inputs/outputs and linked snapshots inside out_dir must fail.
+        snap = out_sub / "2026-W50.json"
+        for target in (collected_p, out_sub, snap):
+            with (
+                patch.object(cli_mod, "_is_linked", side_effect=lambda p, t=target: p == t),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(["--config", str(collected_p), "--out-dir", str(out_sub)]), 2)
+            self.assertIn("linked", err.getvalue().lower())
+        for target in (lint_p, collected_p):
+            with (
+                patch.object(collect, "_is_linked", side_effect=lambda p, t=target: p == t),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(
+                    collect.main(
+                        [
+                            "--monitor-id", "m1", "--week", "2026-W50",
+                            "--lint-json", str(lint_p), "--out", str(collected_p),
+                        ]
+                    ),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
