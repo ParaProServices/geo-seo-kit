@@ -5,7 +5,7 @@ Validates:
 1. NO repo-root `.mcp.json` (prevents contributor trust prompts and setup doctor conflicts).
 2. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`:
    - Exact version `"1.1.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
-   - Accurate v1.1.0 descriptions: `"30-tool read-only stdio MCP server (28 offline + 2 opt-in network)"`
+   - Accurate descriptions: `"34-tool read-only stdio MCP server (32 offline + 2 opt-in network)"`
      and `"Zero third-party runtime dependencies (Python stdlib)"`; REJECTS stale `"26-tool"`,
      `"24-tool"`, or `"Zero-runtime-dependency"`.
    - Two-root `skills`, inline `mcpServers.geo_seo` (Claude), `.codex-plugin/mcp.json` (Codex).
@@ -18,15 +18,15 @@ Validates:
 3. Exact 4 commands (`geo-audit.md`, `geo-plan.md`, `geo-ship.md`, `geo-compound.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any extra or nested `commands/<subdir>/*.md` files.
    - Read-only commands (`geo-audit`, `geo-plan`, `geo-compound`) MUST ONLY declare approved
-     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 30-tool
+     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 34-tool
      `mcp__geo_seo__aeo_*` catalog -> REJECTS `Write`, `Edit`, `Bash`, or unapproved MCP tools!
    - `geo-ship.md` must be consumer-portable (no repo-relative `scripts/pre-commit-geo-seo.py`)
-     and all MCP tools must be in the approved 30-tool catalog.
+     and all MCP tools must be in the approved 34-tool catalog.
 4. Exact 4 read-only specialist agents (`technical-seo-auditor.md`, `semantic-fanout-analyst.md`,
    `citation-accuracy-verifier.md`, `ctr-cro-reviewer.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any nested `agents/<subdir>/*.md` (e.g. `agents/x/evil.md` with `tools: Bash, Write`).
    - `tools` (and `allowed-tools` if present) MUST ONLY contain approved read-only built-ins
-     (`Read`, `Grep`, `Glob`) and exact names from the approved 30-tool `mcp__geo_seo__aeo_*`
+     (`Read`, `Grep`, `Glob`) and exact names from the approved 34-tool `mcp__geo_seo__aeo_*`
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
@@ -365,7 +365,7 @@ def _check_agents(root, errors, checks):
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
                             f"agents/{fname}: tool {t!r} in {field_name!r} is NOT in approved read-only "
-                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 30-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
+                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 34-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
                         )
             if fname == "ctr-cro-reviewer.md":
                 missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
@@ -398,7 +398,7 @@ def _check_commands(root, errors, checks):
                         errors.append(f"commands/{fname}: read-only command must NOT declare mutating/shell tool {t!r}")
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
-                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 30-tool MCP catalog"
+                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 34-tool MCP catalog"
                         )
                 if fname in READONLY_COMMANDS:
                     missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))

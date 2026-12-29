@@ -107,15 +107,17 @@ def test_release_replay(fixtures):
     live_kit = fixtures._capture_kit_goldens()
     live_mcp = fixtures._capture_mcp_goldens()
     live_site = fixtures._capture_site_verify_goldens()
+    added_commands = {"buyer-panel", "exa-search", "backlink-gap", "bing-ai", "gsc-genai", "template-uniqueness"}
+    assert added_commands.issubset(live_kit["subcommands"])
     assert_same(V110["kit"], {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s not in {"buyer-panel", "exa-search", "backlink-gap", "bing-ai", "gsc-genai"}],
-        "subcommand_count": live_kit["subcommand_count"] - 5,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in added_commands],
+        "subcommand_count": live_kit["subcommand_count"] - len(added_commands),
     })
     kit_v070 = {
         **live_kit,
-        "subcommands": [s for s in live_kit["subcommands"] if s not in {"credibility", "buyer-panel", "exa-search", "backlink-gap", "bing-ai", "gsc-genai"}],
-        "subcommand_count": live_kit["subcommand_count"] - 6,
+        "subcommands": [s for s in live_kit["subcommands"] if s not in added_commands | {"credibility"}],
+        "subcommand_count": live_kit["subcommand_count"] - len(added_commands) - 1,
     }
     assert_same(BASE["kit"], kit_v070)
     added_v120 = {"aeo_audit_buyer_panel", "aeo_analyze_backlink_gap", "aeo_analyze_bing_ai", "aeo_analyze_gsc_genai"}

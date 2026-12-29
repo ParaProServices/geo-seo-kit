@@ -94,12 +94,12 @@ class Release(unittest.TestCase):
         read(KIT + "CITATION.cff", "version: 1.3.0")
         read(KIT + "CONTRIBUTING.md", "Use Python 3.11 or newer.")
         read(KIT + "README.md", "Python 3.11+", "older than 3.11", "uv tool install --python 3.11 .",
-             "## Commands and inputs", "42 CLI commands", "Direct commands are `geo-seo-lint`",
+             "## Commands and inputs", "43 CLI commands", "Direct commands are `geo-seo-lint`",
              *(f"| `{name}` |" for name in ("report", "ctr-audit", "cro-audit", "buyer-panel", "credibility", "cohort", "backlink-gap", "bing-ai", "gsc-genai", "decay",
-                                              "snippet-telemetry", "pre-commit", "exa-search")))
-        self.assertEqual(len(cli.COMMANDS), 42)
+                                              "snippet-telemetry", "pre-commit", "exa-search", "template-uniqueness")))
+        self.assertEqual(len(cli.COMMANDS), 43)
         read(KIT + "tests/test_cli.py", 'project["dependencies"], []', 'project["version"], __version__',
-             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 42")
+             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 43")
         read(KIT + "tests/test_fable_delta_regressions.py", "marketplace = json.loads(",
              '".claude-plugin" / "marketplace.json"', 'self.assertNotIn("license", marketplace["metadata"])',
              'marketplace["plugins"][0]["license"], "MIT AND CC-BY-SA-3.0"', "codex_plugin = json.loads(",
