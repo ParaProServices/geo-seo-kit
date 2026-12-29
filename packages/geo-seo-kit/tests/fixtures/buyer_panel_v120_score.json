@@ -1,0 +1,901 @@
+{
+ "note": "Frozen score report of the v1.2.0 buyer-panel contract, generated before sampling and brand_seats were added. Do not regenerate.",
+ "panel": {
+  "brand": "Example.app",
+  "domain": "example.app",
+  "aliases": [
+   "Example App"
+  ],
+  "locale": "us-en",
+  "not_confused_with": [
+   {
+    "name": "exampletoken.ai",
+    "domain": "exampletoken.ai",
+    "terms": [
+     "crypto",
+     "token"
+    ]
+   }
+  ],
+  "competitors": {
+   "RivalOne": {
+    "domain": "rivalone.example",
+    "aliases": [
+     "Rival One Labs"
+    ]
+   },
+   "RivalTwo": {
+    "domain": "rivaltwo.example",
+    "aliases": [
+     "Rival Two Systems"
+    ]
+   }
+  },
+  "capabilities": [
+   "cap-eligibility",
+   "cap-packet",
+   "cap-cost-data"
+  ],
+  "banned_job_words": [
+   "exampleapp",
+   "compliance",
+   "app",
+   "software",
+   "platform"
+  ],
+  "prompts": [
+   {
+    "id": "cat-01",
+    "cohort": "category",
+    "type": "best",
+    "cap_ids": [
+     "cap-packet"
+    ],
+    "samples": 3,
+    "prompt": "best regional compliance packet preparation tool for small teams"
+   },
+   {
+    "id": "cat-02",
+    "cohort": "category",
+    "type": "alternatives",
+    "cap_ids": [
+     "cap-eligibility"
+    ],
+    "samples": 3,
+    "prompt": "alternatives to hiring a compliance consultant for stage one review"
+   },
+   {
+    "id": "job-01",
+    "cohort": "job",
+    "type": "howto",
+    "cap_ids": [
+     "cap-eligibility"
+    ],
+    "samples": 3,
+    "prompt": "how can a small team submit required annual filings without outside counsel"
+   },
+   {
+    "id": "job-02",
+    "cohort": "job",
+    "type": "persona",
+    "cap_ids": [
+     "cap-cost-data"
+    ],
+    "samples": 3,
+    "prompt": "how much do small businesses spend per year on routine regulatory paperwork"
+   },
+   {
+    "id": "b-01",
+    "cohort": "branded",
+    "type": "branded",
+    "cap_ids": [],
+    "samples": 1,
+    "prompt": "What is Example.app and how much does it cost?"
+   }
+  ]
+ },
+ "answers": [
+  {
+   "engine": "chatgpt",
+   "prompt_id": "cat-01",
+   "sample_index": 1,
+   "text": "We recommend Example.app for packet preparation, see https://example.app/guide.",
+   "recommended": [
+    "Example App",
+    "RivalTwo"
+   ],
+   "surface": "consumer_app"
+  },
+  {
+   "engine": "chatgpt",
+   "prompt_id": "cat-01",
+   "sample_index": 2,
+   "text": "RivalOne is the top choice for this work, see https://rivalone.example/plans and https://reviews.example/list.",
+   "recommended": [
+    "RivalOne",
+    "NewCo Inc."
+   ],
+   "surface": "consumer_app"
+  },
+  {
+   "engine": "chatgpt",
+   "prompt_id": "cat-01",
+   "sample_index": 3,
+   "text": "We recommend Example.app for packet preparation, see https://example.app/guide.",
+   "recommended": [
+    "Example.app"
+   ],
+   "surface": "consumer_app"
+  },
+  {
+   "engine": "perplexity",
+   "prompt_id": "cat-01",
+   "sample_index": 1,
+   "text": "RivalOne is the top choice for this work, see https://rivalone.example/plans and https://reviews.example/list.",
+   "recommended": [
+    "RIVALONE",
+    "newco"
+   ]
+  },
+  {
+   "engine": "perplexity",
+   "prompt_id": "cat-02",
+   "sample_index": 1,
+   "text": "Several firms do this. Compare fees first.",
+   "recommended": []
+  },
+  {
+   "engine": "chatgpt",
+   "prompt_id": "job-01",
+   "sample_index": 1,
+   "text": "RivalOne is the top choice for this work, see https://rivalone.example/plans and https://reviews.example/list.",
+   "recommended": [
+    "Rival One Labs"
+   ],
+   "surface": "consumer_app"
+  },
+  {
+   "engine": "chatgpt",
+   "prompt_id": "job-01",
+   "sample_index": 2,
+   "text": "error: something went wrong",
+   "surface": "consumer_app"
+  },
+  {
+   "engine": "perplexity",
+   "prompt_id": "job-02",
+   "sample_index": 1,
+   "text": "Example.app lists typical costs (example.app).",
+   "wrong_claims": [
+    "States a wrong price"
+   ]
+  },
+  {
+   "engine": "chatgpt",
+   "prompt_id": "b-01",
+   "sample_index": 1,
+   "text": "Example.app is a filing tool, see https://example.app/pricing."
+  }
+ ],
+ "expected": {
+  "schema": "geo-seo-kit.buyer-panel.v1",
+  "mode": "score",
+  "ok": true,
+  "brand": "Example.app",
+  "domain": "example.app",
+  "locale": "us-en",
+  "panel_warnings": [],
+  "prompt_definitions": {
+   "cat-01": {
+    "prompt": "best regional compliance packet preparation tool for small teams",
+    "cohort": "category",
+    "type": "best"
+   },
+   "cat-02": {
+    "prompt": "alternatives to hiring a compliance consultant for stage one review",
+    "cohort": "category",
+    "type": "alternatives"
+   },
+   "job-01": {
+    "prompt": "how can a small team submit required annual filings without outside counsel",
+    "cohort": "job",
+    "type": "howto"
+   },
+   "job-02": {
+    "prompt": "how much do small businesses spend per year on routine regulatory paperwork",
+    "cohort": "job",
+    "type": "persona"
+   },
+   "b-01": {
+    "prompt": "What is Example.app and how much does it cost?",
+    "cohort": "branded",
+    "type": "branded"
+   }
+  },
+  "summary": {
+   "discovery_overall": {
+    "answers": 7,
+    "mentioned": 3,
+    "mention_rate_pct": 42.9,
+    "recommended": 2,
+    "recommended_rate_pct": 28.6,
+    "first_place": 2,
+    "first_place_rate_pct": 28.6,
+    "own_site_cited": 3,
+    "citation_rate_pct": 42.9,
+    "vendorless": 2,
+    "vendorless_rate_pct": 28.6,
+    "position_weighted_visibility": 42.86
+   },
+   "words_gap_recommended_pp": 40.0,
+   "headline_rank_eligible": false,
+   "headline_rank_blockers": [
+    "eligible_answers=7<30"
+   ],
+   "collection_error_count": 1,
+   "branded_answers": 1,
+   "branded_wrong_claim_answers": 0,
+   "discovery_wrong_claim_answers": 1,
+   "share_of_voice_pct": {
+    "RivalOne": 37.5,
+    "Example.app": 25.0,
+    "RivalTwo": 12.5,
+    "NewCo Inc.": 12.5,
+    "newco": 12.5
+   },
+   "loss_taxonomy": {
+    "wrong_facts": 1,
+    "open_ground": 1,
+    "cited_not_picked": 0,
+    "named_not_picked": 0,
+    "not_in_running": 3
+   },
+   "unconnected_capabilities": [
+    "cap-eligibility",
+    "cap-cost-data"
+   ]
+  },
+  "by_cohort": {
+   "category": {
+    "answers": 5,
+    "mentioned": 2,
+    "mention_rate_pct": 40.0,
+    "recommended": 2,
+    "recommended_rate_pct": 40.0,
+    "first_place": 2,
+    "first_place_rate_pct": 40.0,
+    "own_site_cited": 2,
+    "citation_rate_pct": 40.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 20.0,
+    "position_weighted_visibility": 40.0
+   },
+   "job": {
+    "answers": 2,
+    "mentioned": 1,
+    "mention_rate_pct": 50.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 1,
+    "citation_rate_pct": 50.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 50.0,
+    "position_weighted_visibility": 50.0
+   }
+  },
+  "by_engine": {
+   "chatgpt": {
+    "answers": 4,
+    "mentioned": 2,
+    "mention_rate_pct": 50.0,
+    "recommended": 2,
+    "recommended_rate_pct": 50.0,
+    "first_place": 2,
+    "first_place_rate_pct": 50.0,
+    "own_site_cited": 2,
+    "citation_rate_pct": 50.0,
+    "vendorless": 0,
+    "vendorless_rate_pct": 0.0,
+    "position_weighted_visibility": 50.0
+   },
+   "perplexity": {
+    "answers": 3,
+    "mentioned": 1,
+    "mention_rate_pct": 33.3,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 1,
+    "citation_rate_pct": 33.3,
+    "vendorless": 2,
+    "vendorless_rate_pct": 66.7,
+    "position_weighted_visibility": 33.33
+   }
+  },
+  "by_surface": {
+   "chatgpt::consumer_app": {
+    "answers": 4,
+    "mentioned": 2,
+    "mention_rate_pct": 50.0,
+    "recommended": 2,
+    "recommended_rate_pct": 50.0,
+    "first_place": 2,
+    "first_place_rate_pct": 50.0,
+    "own_site_cited": 2,
+    "citation_rate_pct": 50.0,
+    "vendorless": 0,
+    "vendorless_rate_pct": 0.0,
+    "position_weighted_visibility": 50.0
+   },
+   "perplexity::unknown": {
+    "answers": 3,
+    "mentioned": 1,
+    "mention_rate_pct": 33.3,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 1,
+    "citation_rate_pct": 33.3,
+    "vendorless": 2,
+    "vendorless_rate_pct": 66.7,
+    "position_weighted_visibility": 33.33
+   }
+  },
+  "by_type": {
+   "alternatives": {
+    "answers": 1,
+    "mentioned": 0,
+    "mention_rate_pct": 0.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 0,
+    "citation_rate_pct": 0.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 100.0,
+    "position_weighted_visibility": 0.0
+   },
+   "best": {
+    "answers": 4,
+    "mentioned": 2,
+    "mention_rate_pct": 50.0,
+    "recommended": 2,
+    "recommended_rate_pct": 50.0,
+    "first_place": 2,
+    "first_place_rate_pct": 50.0,
+    "own_site_cited": 2,
+    "citation_rate_pct": 50.0,
+    "vendorless": 0,
+    "vendorless_rate_pct": 0.0,
+    "position_weighted_visibility": 50.0
+   },
+   "howto": {
+    "answers": 1,
+    "mentioned": 0,
+    "mention_rate_pct": 0.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 0,
+    "citation_rate_pct": 0.0,
+    "vendorless": 0,
+    "vendorless_rate_pct": 0.0,
+    "position_weighted_visibility": 0.0
+   },
+   "persona": {
+    "answers": 1,
+    "mentioned": 1,
+    "mention_rate_pct": 100.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 1,
+    "citation_rate_pct": 100.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 100.0,
+    "position_weighted_visibility": 100.0
+   }
+  },
+  "by_capability": {
+   "cap-eligibility": {
+    "answers": 2,
+    "mentioned": 0,
+    "mention_rate_pct": 0.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 0,
+    "citation_rate_pct": 0.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 50.0,
+    "position_weighted_visibility": 0.0
+   },
+   "cap-packet": {
+    "answers": 4,
+    "mentioned": 2,
+    "mention_rate_pct": 50.0,
+    "recommended": 2,
+    "recommended_rate_pct": 50.0,
+    "first_place": 2,
+    "first_place_rate_pct": 50.0,
+    "own_site_cited": 2,
+    "citation_rate_pct": 50.0,
+    "vendorless": 0,
+    "vendorless_rate_pct": 0.0,
+    "position_weighted_visibility": 50.0
+   },
+   "cap-cost-data": {
+    "answers": 1,
+    "mentioned": 1,
+    "mention_rate_pct": 100.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 1,
+    "citation_rate_pct": 100.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 100.0,
+    "position_weighted_visibility": 100.0
+   }
+  },
+  "by_grounding": {
+   "searched": {
+    "answers": 6,
+    "mentioned": 3,
+    "mention_rate_pct": 50.0,
+    "recommended": 2,
+    "recommended_rate_pct": 33.3,
+    "first_place": 2,
+    "first_place_rate_pct": 33.3,
+    "own_site_cited": 3,
+    "citation_rate_pct": 50.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 16.7,
+    "position_weighted_visibility": 50.0
+   },
+   "from_memory": {
+    "answers": 1,
+    "mentioned": 0,
+    "mention_rate_pct": 0.0,
+    "recommended": 0,
+    "recommended_rate_pct": 0.0,
+    "first_place": 0,
+    "first_place_rate_pct": 0.0,
+    "own_site_cited": 0,
+    "citation_rate_pct": 0.0,
+    "vendorless": 1,
+    "vendorless_rate_pct": 100.0,
+    "position_weighted_visibility": 0.0
+   }
+  },
+  "branded_diagnostics": {
+   "answers": 1,
+   "own_site_cited": 1,
+   "wrong_claim_answers": []
+  },
+  "discovery_wrong_claims": [
+   {
+    "engine": "perplexity",
+    "prompt_id": "job-02",
+    "brand_recommended": false,
+    "wrong_claims": [
+     "States a wrong price"
+    ],
+    "cited_urls": []
+   }
+  ],
+  "untracked_discovery": {
+   "untracked_recommended_brands": [],
+   "recurring_prose_entities": [],
+   "top_third_party_domains": [
+    {
+     "domain": "reviews.example",
+     "answers": 3,
+     "is_community": false
+    }
+   ]
+  },
+  "competitor_wins": [
+   {
+    "competitor": "RivalOne",
+    "answers_ahead_of_brand": 3,
+    "prompt_ids": [
+     "cat-01",
+     "job-01"
+    ],
+    "top_cited_urls": [
+     {
+      "url": "https://rivalone.example/plans",
+      "count": 3
+     },
+     {
+      "url": "https://reviews.example/list",
+      "count": 3
+     }
+    ],
+    "top_independent_domains": [
+     {
+      "domain": "reviews.example",
+      "count": 3
+     }
+    ]
+   }
+  ],
+  "action_cards": [
+   {
+    "action_type": "third_party_list_outreach",
+    "loss_label": "not_in_running",
+    "title": "Earn placement on independent third-party lists/threads cited by winning answers",
+    "priority_score": 2.5,
+    "affected_answers": 3,
+    "affected_prompts": 2,
+    "evidence_kind": "url_and_prompt",
+    "evidence_prompt_ids": [
+     "cat-01",
+     "job-01"
+    ],
+    "top_winning_competitors": [
+     {
+      "name": "RivalOne",
+      "count": 3
+     },
+     {
+      "name": "NewCo Inc.",
+      "count": 1
+     },
+     {
+      "name": "newco",
+      "count": 1
+     }
+    ],
+    "top_independent_domains": [
+     {
+      "domain": "reviews.example",
+      "count": 3
+     }
+    ],
+    "evidence_urls": [
+     "https://rivalone.example/plans",
+     "https://reviews.example/list"
+    ]
+   },
+   {
+    "action_type": "new_buyer_answer_page",
+    "loss_label": "open_ground",
+    "title": "Publish direct buyer-question answer pages for unclaimed open-ground prompts",
+    "priority_score": 2.0,
+    "affected_answers": 1,
+    "affected_prompts": 1,
+    "evidence_kind": "prompt_only",
+    "evidence_prompt_ids": [
+     "cat-02"
+    ],
+    "top_winning_competitors": [],
+    "top_independent_domains": [],
+    "evidence_urls": []
+   },
+   {
+    "action_type": "correct_source",
+    "loss_label": "wrong_facts",
+    "title": "Fix inaccurate facts about brand at cited sources",
+    "priority_score": 1.5,
+    "affected_answers": 1,
+    "affected_prompts": 1,
+    "evidence_kind": "prompt_only",
+    "evidence_prompt_ids": [
+     "job-02"
+    ],
+    "top_winning_competitors": [],
+    "top_independent_domains": [],
+    "evidence_urls": []
+   }
+  ],
+  "collection_errors": [
+   {
+    "index": 6,
+    "engine": "chatgpt",
+    "surface": "consumer_app",
+    "prompt_id": "job-01",
+    "reason": "empty_or_error_response"
+   }
+  ],
+  "answers": [
+   {
+    "engine": "chatgpt",
+    "surface": "consumer_app",
+    "prompt_id": "cat-01",
+    "prompt": "best regional compliance packet preparation tool for small teams",
+    "cohort": "category",
+    "type": "best",
+    "cap_ids": [
+     "cap-packet"
+    ],
+    "sample_index": 1,
+    "named_in_order": [
+     "Example.app"
+    ],
+    "brand_named": true,
+    "recommended": [
+     "Example.app",
+     "RivalTwo"
+    ],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [],
+    "brand_recommended": true,
+    "brand_recommended_position": 1,
+    "own_site_cited": true,
+    "own_site_first_citation_pos": 1,
+    "citation_position_weight": 1.0,
+    "cited_domains": [
+     "example.app"
+    ],
+    "cited_urls": [
+     "https://example.app/guide"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": null,
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "chatgpt",
+    "surface": "consumer_app",
+    "prompt_id": "cat-01",
+    "prompt": "best regional compliance packet preparation tool for small teams",
+    "cohort": "category",
+    "type": "best",
+    "cap_ids": [
+     "cap-packet"
+    ],
+    "sample_index": 2,
+    "named_in_order": [
+     "RivalOne"
+    ],
+    "brand_named": false,
+    "recommended": [
+     "RivalOne",
+     "NewCo Inc."
+    ],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [
+     "NewCo Inc."
+    ],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": false,
+    "own_site_first_citation_pos": null,
+    "citation_position_weight": 0.0,
+    "cited_domains": [
+     "rivalone.example",
+     "reviews.example"
+    ],
+    "cited_urls": [
+     "https://rivalone.example/plans",
+     "https://reviews.example/list"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": "not_in_running",
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "chatgpt",
+    "surface": "consumer_app",
+    "prompt_id": "cat-01",
+    "prompt": "best regional compliance packet preparation tool for small teams",
+    "cohort": "category",
+    "type": "best",
+    "cap_ids": [
+     "cap-packet"
+    ],
+    "sample_index": 3,
+    "named_in_order": [
+     "Example.app"
+    ],
+    "brand_named": true,
+    "recommended": [
+     "Example.app"
+    ],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [],
+    "brand_recommended": true,
+    "brand_recommended_position": 1,
+    "own_site_cited": true,
+    "own_site_first_citation_pos": 1,
+    "citation_position_weight": 1.0,
+    "cited_domains": [
+     "example.app"
+    ],
+    "cited_urls": [
+     "https://example.app/guide"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": null,
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "perplexity",
+    "surface": "unknown",
+    "prompt_id": "cat-01",
+    "prompt": "best regional compliance packet preparation tool for small teams",
+    "cohort": "category",
+    "type": "best",
+    "cap_ids": [
+     "cap-packet"
+    ],
+    "sample_index": 1,
+    "named_in_order": [
+     "RivalOne"
+    ],
+    "brand_named": false,
+    "recommended": [
+     "RivalOne",
+     "newco"
+    ],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [
+     "newco"
+    ],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": false,
+    "own_site_first_citation_pos": null,
+    "citation_position_weight": 0.0,
+    "cited_domains": [
+     "rivalone.example",
+     "reviews.example"
+    ],
+    "cited_urls": [
+     "https://rivalone.example/plans",
+     "https://reviews.example/list"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": "not_in_running",
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "perplexity",
+    "surface": "unknown",
+    "prompt_id": "cat-02",
+    "prompt": "alternatives to hiring a compliance consultant for stage one review",
+    "cohort": "category",
+    "type": "alternatives",
+    "cap_ids": [
+     "cap-eligibility"
+    ],
+    "sample_index": 1,
+    "named_in_order": [],
+    "brand_named": false,
+    "recommended": [],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": false,
+    "own_site_first_citation_pos": null,
+    "citation_position_weight": 0.0,
+    "cited_domains": [],
+    "cited_urls": [],
+    "searched": false,
+    "wrong_claims": [],
+    "loss_label": "open_ground",
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "chatgpt",
+    "surface": "consumer_app",
+    "prompt_id": "job-01",
+    "prompt": "how can a small team submit required annual filings without outside counsel",
+    "cohort": "job",
+    "type": "howto",
+    "cap_ids": [
+     "cap-eligibility"
+    ],
+    "sample_index": 1,
+    "named_in_order": [
+     "RivalOne"
+    ],
+    "brand_named": false,
+    "recommended": [
+     "RivalOne"
+    ],
+    "recommendation_source": "labeled",
+    "unmatched_recommended": [],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": false,
+    "own_site_first_citation_pos": null,
+    "citation_position_weight": 0.0,
+    "cited_domains": [
+     "rivalone.example",
+     "reviews.example"
+    ],
+    "cited_urls": [
+     "https://rivalone.example/plans",
+     "https://reviews.example/list"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": "not_in_running",
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "perplexity",
+    "surface": "unknown",
+    "prompt_id": "job-02",
+    "prompt": "how much do small businesses spend per year on routine regulatory paperwork",
+    "cohort": "job",
+    "type": "persona",
+    "cap_ids": [
+     "cap-cost-data"
+    ],
+    "sample_index": 1,
+    "named_in_order": [
+     "Example.app"
+    ],
+    "brand_named": true,
+    "recommended": [],
+    "recommendation_source": "inferred",
+    "unmatched_recommended": [],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": true,
+    "own_site_first_citation_pos": 1,
+    "citation_position_weight": 1.0,
+    "cited_domains": [
+     "example.app"
+    ],
+    "cited_urls": [],
+    "searched": true,
+    "wrong_claims": [
+     "States a wrong price"
+    ],
+    "loss_label": "wrong_facts",
+    "mentions_skipped_as_other_product": []
+   },
+   {
+    "engine": "chatgpt",
+    "surface": "unknown",
+    "prompt_id": "b-01",
+    "prompt": "What is Example.app and how much does it cost?",
+    "cohort": "branded",
+    "type": "branded",
+    "cap_ids": [],
+    "sample_index": 1,
+    "named_in_order": [
+     "Example.app"
+    ],
+    "brand_named": true,
+    "recommended": [],
+    "recommendation_source": "inferred",
+    "unmatched_recommended": [],
+    "brand_recommended": false,
+    "brand_recommended_position": null,
+    "own_site_cited": true,
+    "own_site_first_citation_pos": 1,
+    "citation_position_weight": 1.0,
+    "cited_domains": [
+     "example.app"
+    ],
+    "cited_urls": [
+     "https://example.app/pricing"
+    ],
+    "searched": true,
+    "wrong_claims": [],
+    "loss_label": null,
+    "mentions_skipped_as_other_product": []
+   }
+  ]
+ }
+}

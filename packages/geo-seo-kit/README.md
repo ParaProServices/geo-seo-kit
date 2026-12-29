@@ -96,7 +96,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
-| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
+| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy, repeated-run citation shares with 95% intervals & distinct brand seats per query cluster ([method](docs/buyer-panel-sampling.md)), and diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
 | `template-uniqueness` | `--pages pages.json` with a distinct `url` and `text` or `html` for each page | Scores landing pages against their closest match and flags [near-duplicate copy](#check-landing-pages-for-near-duplicates) offline |
