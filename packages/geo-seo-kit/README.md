@@ -198,7 +198,11 @@ For online checks, replace synthetic URLs with public sources you have reviewed.
 | `V05.heading_scope` | info | Full-document heading count differs from visible `<main>` | Verify important headings are inside visible `<main>` |
 | `V05.jsonld_*` / `V05.type_*` / `V05.schema_domain` | error / warning | Missing/invalid JSON-LD, unknown Schema.org `@type`, or out-of-domain property | Fix JSON syntax and use valid Schema.org types and property domains |
 | `V11.*` | error / warning | Bilingual `language_pair` mismatch (`lang`, `hreflang`, `inLanguage`, headings, redirect) | Align reciprocal `hreflang` (including `x-default`), `inLanguage`, and structure |
-| `V12.*` | warning / info | Robots policy unavailable/invalid, rule tie, search/user block, or mixed crawler policy | Review `/robots.txt` rules for search vs training crawlers |
+| `V12.*` | warning / info | Robots policy unavailable/invalid, rule tie, search/user block, mixed crawler policy, or a preference against search or AI answers | Review `/robots.txt` rules for search vs training crawlers |
+
+Lint, the Next.js scaffold, the log analyzers, the MCP server and geo-seo-site-verify read crawler names from one registry, `parapro_aeo/crawlers.py`. Each entry has `purposes` (`training`, `search`, `user-triggered`, `ads`, `dataset`, `control-token`, `other` or `unknown`), `may_ignore_robots` (`true`, `false` or `null` when the vendor does not say), the vendor pages and the date they were read. The lint JSON repeats these fields for each token under `policy.agents`. geo-seo-site-verify installs separately and ships a copy. After an edit, run `python scripts/sync_shared_modules.py`; CI runs it with `--check`.
+
+When robots.txt states AI-use preferences, `policy.ai_preferences` gives one answer for each class of use: `search`, `ai_use` (input to AI answers) and `training`. It reads `Content-Signal`, the IETF drafts for `Content-Usage` (`draft-ietf-aipref-vocab-09` and `draft-ietf-aipref-attach-05`) and the shared `__usage_ai-training` group, for the path of the page. `default` is `allow`, `disallow`, `unknown` or `not_crawlable` for crawlers without their own group. `stated_by` names the lines behind it, and `exceptions` lists the registry crawlers whose own group gives another answer. If two sources disagree, `disallow` wins. A preference does not block a crawler, and the drafts can still change.
 
 ### Evidence and reporting
 

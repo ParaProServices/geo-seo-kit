@@ -6,6 +6,7 @@ from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import urlsplit
 
 from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS, indexnow, llms
+from .crawlers import CRAWLER_BY_TOKEN
 
 
 def _google_noindex(page):
@@ -403,10 +404,13 @@ def _crawl_findings(facade, report, *, is_setup=False):
     allowed = report.get("robots", {}).get("allowed_at_seed") or {}
     for bot in facade.AI_BOTS:
         if allowed.get(bot) is False:
+            spec = CRAWLER_BY_TOKEN[bot.lower()]
             findings.append(
                 {
                     "code": "robots_blocks_ai_bot",
                     "severity": "high",
+                    "purposes": list(spec.purposes),
+                    "may_ignore_robots": spec.may_ignore_robots,
                     "message": f"{bot} is disallowed at the seed path by robots.txt.",
                     "fix": f"Remove the Disallow rule or add an explicit Allow for {bot} if public indexing is intended.",
                 }

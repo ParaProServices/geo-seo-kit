@@ -929,6 +929,34 @@ class HardeningAuditRegression(unittest.TestCase):
         self.assertFalse(r_cd.allows("/", "GPTBot"))
         self.assertFalse(r_cd.allows("/", "ClaudeBot"))
 
+    def test_ai_preferences_per_path_and_absent_when_not_stated(self):
+        robots = "User-agent: *\nContent-Signal: search=yes, ai-input=yes\nContent-Usage: /orphan ai-use=n\nAllow: /\n"
+        routes = {
+            ROBOTS: plain(robots),
+            SEED: html('<head><title>T</title></head><body><h1>T</h1><a href="/orphan">Next</a></body>'),
+            ROOT + "/orphan": html("<body><h1>Orphan</h1></body>", "/orphan"),
+        }
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=2, max_depth=1)
+        self.assertEqual(rep["robots"]["ai_preferences"]["ai_use"]["default"], "allow")
+        pages = {p["url"]: p["ai_preferences"]["ai_use"] for p in rep["pages"]}
+        self.assertEqual(pages[SEED]["default"], "allow")
+        self.assertEqual(pages[ROOT + "/orphan"]["default"], "disallow")
+        self.assertEqual(
+            pages[ROOT + "/orphan"]["stated_by"], {"content-signal": "allow", "content-usage": "disallow"}
+        )
+
+        routes[ROBOTS] = plain("User-agent: *\nAllow: /\n")
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=1, max_depth=0)
+        self.assertNotIn("ai_preferences", rep["robots"])
+        self.assertNotIn("ai_preferences", rep["pages"][0])
+
+    def test_crawler_with_its_own_group_does_not_use_the_default_signals(self):
+        r = v.Robots("User-agent: *\nContent-Signal: ai-input=no\n\nUser-agent: GPTBot\nAllow: /\n")
+        self.assertEqual(r.signals_for("/", "GPTBot"), {})
+        self.assertEqual(r.signals_for("/", "ClaudeBot"), {"ai-input": "no"})
+
     def test_slow_drip_header_respects_wall_clock_deadline(self):
         import threading
 
@@ -1235,21 +1263,15 @@ class HardeningAuditRegression(unittest.TestCase):
         blocked = [f for f in rep["findings"] if f["code"] == "robots_blocks_ai_bot"]
         self.assertTrue(any("Perplexity-User" in f["message"] for f in blocked), blocked)
 
-        # #29 AC2: every token in sibling geo-seo-kit nextjs_scaffold.AI_CRAWLERS is in AI_BOTS
-        kit_scaffold = BASE.parent / "geo-seo-kit" / "src" / "parapro_aeo" / "nextjs_scaffold.py"
-        if kit_scaffold.is_file():
-            import ast
+        # #29 AC2: every token in the kit scaffold is in AI_BOTS. Both lists live in the shared registry.
+        from parapro_aeo_site_verify import crawlers
 
-            tree = ast.parse(kit_scaffold.read_text(encoding="utf-8"))
-            kit_bots = None
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id == "AI_CRAWLERS":
-                            kit_bots = ast.literal_eval(node.value)
-            self.assertIsNotNone(kit_bots)
-            missing = set(kit_bots) - set(v.AI_BOTS)
-            self.assertEqual(missing, set(), f"AI_BOTS missing kit nextjs_scaffold tokens: {missing}")
+        self.assertIs(v.AI_BOTS, crawlers.SITE_VERIFY_TOKENS)
+        missing = set(crawlers.SCAFFOLD_TOKENS) - set(v.AI_BOTS)
+        self.assertEqual(missing, set(), f"AI_BOTS missing kit nextjs_scaffold tokens: {missing}")
+        for finding in blocked:
+            self.assertEqual(finding["purposes"], ["user-triggered"])
+            self.assertIs(finding["may_ignore_robots"], True)
 
 
 class LlmsTxtBrandSteeringTests(unittest.TestCase):

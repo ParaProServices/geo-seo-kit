@@ -697,6 +697,7 @@ class Site:
     def robot_report(self):
         policy = self.policy
         seed_path = self.facade._url_path_query(self.seed)
+        preferences = policy.ai_preferences(seed_path) if policy else {}
         return {
             **self.robots.summary(),
             "sitemap_directives": policy.sitemaps if policy else None,
@@ -707,6 +708,7 @@ class Site:
             },
             "content_signals": policy.signals_for(seed_path, "*") if policy else {},
             "content_usage": policy.usage_for(seed_path, "*") if policy else {},
+            **({"ai_preferences": preferences} if preferences else {}),
             "note": (
                 "Evaluated robots.txt rules under AEOSiteVerifier; "
                 "network, WAF, and CDN rules are not tested."

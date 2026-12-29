@@ -101,7 +101,13 @@ For example, `geo-seo-site-verify verify-setup https://example.com/ --max-sitema
 
 ### Evaluated crawlers (`robots.allowed_at_seed`)
 
-`robots.txt` access is evaluated at the seed path for `AEOSiteVerifier` plus `GPTBot`, `OAI-SearchBot`, `ChatGPT-User`, `ClaudeBot`, `Claude-SearchBot`, `Claude-User`, `PerplexityBot`, `Perplexity-User`, `Google-Extended`, `Bingbot`, `xAI-Bot`, `GrokAgent`, and `Twitterbot`. `Twitterbot` is retained intentionally for link-preview compatibility with existing `allowed_at_seed` consumers.
+`robots.txt` access is evaluated at the seed path for `AEOSiteVerifier` plus the `SITE_VERIFY_TOKENS` in `parapro_aeo_site_verify/crawlers.py`. `Twitterbot` is retained intentionally for link-preview compatibility with existing `allowed_at_seed` consumers.
+
+That file is the same dated registry that geo-seo-kit uses. Each entry gives the crawler's purposes, whether its vendor says it may ignore robots.txt, the vendor page and the date it was read. `unknown` and `null` mean that no vendor statement was found. A `robots_blocks_ai_bot` finding repeats `purposes` and `may_ignore_robots`, so a deliberate training opt-out can be told apart from a blocked search crawler.
+
+### AI-use preferences (`ai_preferences`)
+
+When robots.txt states AI-use preferences, `robots.ai_preferences` (seed path) and `ai_preferences` on each crawled page give one answer for `search`, `ai_use` and `training`. They combine `Content-Signal`, `Content-Usage` (`draft-ietf-aipref-vocab-09`, `draft-ietf-aipref-attach-05`) and the shared `__usage_ai-training` group. `default` applies to crawlers without their own group, and `exceptions` lists known crawlers whose group gives another answer. The answers are `allow`, `disallow`, `unknown` and `not_crawlable`. The key is absent when nothing is stated. `content_signals` and `content_usage` still hold the raw values for `*`. Preference headers on a page are reported separately and are not part of this summary.
 
 ### MCP adapter contract (`handle_tool`)
 

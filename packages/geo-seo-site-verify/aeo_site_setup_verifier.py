@@ -43,6 +43,7 @@ from parapro_aeo_site_verify import (
 from parapro_aeo_site_verify import (
     TIMEOUT as TIMEOUT,
 )
+from parapro_aeo_site_verify.crawlers import SITE_VERIFY_TOKENS as _SITE_VERIFY_TOKENS
 
 
 def _live_module():
@@ -62,31 +63,7 @@ _facade = _live_module()
 
 _ORIG_SOCKET = socket.socket
 
-AI_BOTS = (
-    "GPTBot",
-    "OAI-SearchBot",
-    "OAI-AdsBot",
-    "ChatGPT-User",
-    "ClaudeBot",
-    "Claude-SearchBot",
-    "Claude-User",
-    "Claude-Code",
-    "Claude-Agent",
-    "PerplexityBot",
-    "Perplexity-User",
-    "Google-GeminiNotebook",
-    "Google-Extended",
-    "Bingbot",
-    "Applebot-Extended",
-    "Meta-ExternalFetcher",
-    "DuckAssistBot",
-    "Amzn-SearchBot",
-    "Amzn-User",
-    "xAI-Bot",
-    "GrokAgent",
-    "Twitterbot",
-    "__usage_ai-training",
-)
+AI_BOTS = _SITE_VERIFY_TOKENS
 
 AI_REACHABILITY_UAS = (
     ("OAI-SearchBot", "OAI-SearchBot/1.0"),

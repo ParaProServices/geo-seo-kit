@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from urllib.parse import quote
 
+from .ai_preferences import read_robots_preferences, summarize_ai_preferences
 from . import BOT, DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS
 
 
@@ -73,6 +74,8 @@ class Robots:
         self._signal_entries = []
         self._usage_entries = []
         agents, rules = [], []
+        # A preference line ends an agent list too, but only for the preferences themselves.
+        preference_agents, preference_list_closed = [], False
         self.sitemaps = 0
         self.sitemap_urls = []
         self.sitemap_urls_truncated = False
@@ -82,12 +85,17 @@ class Robots:
             key, value = key.strip().lower(), value.strip()
             if not sep:
                 continue
+            if key in ("allow", "disallow", "content-signal", "content-usage"):
+                preference_list_closed = True
             if key == "user-agent" and value:
                 # RFC 9309 §2.2.4: only allow/disallow rules terminate a group's agent list.
                 if rules:
                     self.groups.append((agents, rules))
                     agents, rules = [], []
                 agents.append(value.lower())
+                if preference_list_closed:
+                    preference_agents, preference_list_closed = [], False
+                preference_agents.append(value.lower())
             elif key in ("allow", "disallow") and agents:
                 rules.append((key, self.facade.normalized(value)))
             elif key == "crawl-delay" and agents:
@@ -95,11 +103,11 @@ class Robots:
             elif key == "content-signal" and value:
                 prefix, kv = self.facade._parse_policy_directive(value)
                 if kv:
-                    self._signal_entries.append((agents if agents else ["*"], prefix, kv))
+                    self._signal_entries.append((preference_agents or ["*"], prefix, kv))
             elif key == "content-usage" and value:
                 prefix, kv = self.facade._parse_policy_directive(value)
                 if kv:
-                    self._usage_entries.append((agents if agents else ["*"], prefix, kv))
+                    self._usage_entries.append((preference_agents or ["*"], prefix, kv))
             elif key == "sitemap" and value:
                 self.sitemaps += 1
                 if host is not None:
@@ -118,6 +126,7 @@ class Robots:
                     except self.facade.Refused:
                         self.rejected_sitemap_declarations += 1
         self.groups.append((agents, rules))
+        self._preferences = read_robots_preferences(body)
         self.content_signals = self.signals_for("/", "*")
         self.content_usage = self.usage_for("/", "*")
 
@@ -132,7 +141,8 @@ class Robots:
     def _resolve_policy_entries(self, entries, path, bot):
         norm_path = self.facade.normalized(path or "/")
         name = bot.lower()
-        has_specific = any(name in agents for agents, _, _ in entries)
+        # A crawler with its own group never uses the * group, even when its group has no signals.
+        has_specific = any(name in agents for agents, _ in self.groups)
         target_agent = name if has_specific else "*"
         matched = [
             (prefix, kv)
@@ -155,6 +165,19 @@ class Robots:
 
     def usage_for(self, path="/", bot="*"):
         return self._resolve_policy_entries(self._usage_entries, path, bot)
+
+    def ai_preferences(self, path="/"):
+        """One answer per class of AI use at this path, or {} when the file states none."""
+        target = self.facade.normalized(path)
+
+        def rank(pattern):
+            encoded = self.facade.normalized(pattern)
+            rooted = "/" + encoded if encoded.startswith("*") else encoded
+            return len(encoded) if self.facade.matches(rooted, target) else -1
+
+        return summarize_ai_preferences(
+            self._preferences, rank, lambda bot: self.allows(path, bot)
+        )
 
     def allows(self, path, bot=BOT):
         path = self.facade.normalized(path)
@@ -853,6 +876,10 @@ def crawl(facade,
     sitemap_probes.extend(info for url, info in checks.documents.items() if url not in crawled)
     for info in pages + sitemap_probes:
         facade._indexing_context(info, site.policy, listed_urls)
+        if site.policy is not None:
+            preferences = site.policy.ai_preferences(facade._url_path_query(info["url"]))
+            if preferences:
+                info["ai_preferences"] = preferences
     report["findings"] = facade._crawl_findings(report)
     for probe in sitemap_probes:
         report["findings"].extend(facade._noindex_contradictions(probe))
