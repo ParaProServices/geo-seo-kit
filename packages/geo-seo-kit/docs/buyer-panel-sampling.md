@@ -38,6 +38,8 @@ Runs of one prompt are not independent prompts. Ten prompts run three times are 
 
 Using `m` is the cautious end of the usual correction for clustered samples. [Kish's design effect](https://en.wikipedia.org/wiki/Design_effect) is `1 + (r - 1) ρ` for `r` runs per prompt with intraclass correlation `ρ`. At `ρ = 1`, repeated runs add nothing and the effective sample size is `m`. It cannot understate the sampling variance for independent prompts: a value between 0 and 1 with mean `p` has a variance of at most `p (1 - p)`. More runs per prompt therefore make each prompt share more reliable but do not narrow the group interval. More prompts do.
 
+A Student-t interval over the runs (one panel share for each run number) or an interval built only from the variance within prompts is not reported. Both describe the same fixed prompts again, not other prompts buyers may ask. Both also shrink to zero width when all runs agree, which with two or three runs happens easily and proves little.
+
 The group mean can differ from the existing `citation_rate_pct`, which pools answers. They agree when every prompt has the same number of runs on every engine.
 
 ## When there is no interval
