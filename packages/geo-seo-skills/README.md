@@ -24,7 +24,7 @@ Review how answer engines and generative search systems read, describe and cite 
 With Python 3.11+ and the release wheel in the current directory, install and validate the pack offline.
 
 ```sh
-python -m pip install --no-index ./geo_seo_skills-1.3.0-py3-none-any.whl
+python -m pip install --no-index ./geo_seo_skills-1.4.0-py3-none-any.whl
 geo-seo-skills-validate
 geo-seo-skills-install codex /path/to/your/project
 ```
@@ -65,16 +65,16 @@ Open a fresh session in your project and check for the selected skill or all 14 
 
 ## Install the companions
 
-The skills install independently of the companion tools and target the local 1.3.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
+The skills install independently of the companion tools and target the local 1.4.0 interfaces of `geo-seo-kit` (CLI `geo-seo`, legacy alias `aeo-kit`) and `geo-seo-mcp` (stdio MCP server, legacy alias `parapro-aeo-mcp`). Do not install an unrelated package named `aeo-kit`.
 
 ```sh
-# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==1.3.0`)
-pip install geo-seo-kit==1.3.0
+# CLI companion (Python 3.11+; or use `uv tool install --python 3.11 geo-seo-kit==1.4.0`)
+pip install geo-seo-kit==1.4.0
 geo-seo --version
-# Expected: geo-seo 1.3.0
+# Expected: geo-seo 1.4.0
 
 # MCP companion (optional, Python 3.11+; PyPI distribution `geo-seo-kit-mcp`, installs `geo-seo-mcp`)
-pip install geo-seo-kit-mcp==1.3.0
+pip install geo-seo-kit-mcp==1.4.0
 ```
 
 ### Register `geo-seo-mcp` per client

@@ -4,13 +4,13 @@
 Validates:
 1. NO repo-root `.mcp.json` (prevents contributor trust prompts and setup doctor conflicts).
 2. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`:
-   - Exact version `"1.3.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
+   - Exact version `"1.4.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
    - Current tool and Agent Skills counts, including the committed Codex mirror,
      and `"Zero third-party runtime dependencies (Python stdlib)"`; REJECTS stale `"26-tool"`,
      `"24-tool"`, or `"Zero-runtime-dependency"`.
    - Two-root `skills`, inline `mcpServers.geo_seo` (Claude), `.codex-plugin/mcp.json` (Codex).
    - Strict `mcpServers.geo_seo` command, args & env contract:
-     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.3.0"]` OR direct
+     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.4.0"]` OR direct
        `geo-seo-kit-mcp` with `args: []` -> REJECTS `"geo-seo-mcp"` (404 typosquattable name on PyPI)
        and tampered commands like `bash -c ...` or `evil-mcp`!
      - REJECTS any non-empty `env` dict (`UV_INDEX_URL`, `PIP_INDEX_URL`, `PYTHONPATH`, `LD_PRELOAD`, etc.):
@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-EXPECTED_VERSION = "1.3.0"
+EXPECTED_VERSION = "1.4.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
 EXPECTED_SKILL_COUNT = 19
 REQUIRED_TOOL_PHRASE = "36-tool read-only stdio MCP server (34 offline + 2 opt-in network)"
@@ -766,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 36-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.4.0, 36-tool allowlist, 4 commands, 4 read-only agents)")
             if counts := result["checks"].get("skill_examples"):
                 print(f"[validate_plugin] Checked {counts['CLI']} CLI and {counts['MCP']} MCP examples offline")
         else:
