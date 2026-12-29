@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import urlsplit
 
-from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS
+from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS, llms
 
 
 def _google_noindex(page):
@@ -673,51 +673,7 @@ def _setup_findings(facade, report):
                 "fix": "Emit Vary: Accept on content-negotiated responses to prevent CDN cache poisoning.",
             }
         )
-    llms = report.get("llms.txt", {})
-    if llms.get("error") or llms.get("status") != 200:
-        findings.append(
-            {
-                "code": "llms_txt_missing",
-                "severity": "low",
-                "message": f"/llms.txt returned status={llms.get('status')} error={llms.get('error')}.",
-                "fix": "Publish a plain-text Markdown /llms.txt summary of public pages.",
-            }
-        )
-    else:
-        llms_struct = llms.get("structure")
-        if isinstance(llms_struct, dict) and not llms_struct.get("valid"):
-            findings.append(
-                {
-                    "code": "llms_txt_structure_invalid",
-                    "severity": "low",
-                    "message": (
-                        f"/llms.txt structure incomplete (has_h1={llms_struct.get('has_h1')}, "
-                        f"link_count={llms_struct.get('link_count', 0)})."
-                    ),
-                    "fix": "Start /llms.txt with a Markdown H1 ('# Site Name') and include a Markdown link list of key docs/pages.",
-                }
-            )
-        md_check = llms.get("md_links_check") or {}
-        for broken_md in md_check.get("broken_links") or []:
-            findings.append(
-                {
-                    "code": "llms_txt_broken_md_link",
-                    "severity": "medium",
-                    "url": broken_md.get("url"),
-                    "message": f"/llms.txt links to {broken_md.get('url')} which returned status={broken_md.get('status')} error={broken_md.get('error')}.",
-                    "fix": "Ensure every linked .md document in /llms.txt returns HTTP 200 without errors.",
-                }
-            )
-        for noindex_md in md_check.get("noindex_links") or []:
-            findings.append(
-                {
-                    "code": "llms_txt_noindex_md_link",
-                    "severity": "medium",
-                    "url": noindex_md.get("url"),
-                    "message": f"/llms.txt links to {noindex_md.get('url')} which sends a noindex directive.",
-                    "fix": "Remove noindex from public .md pages referenced by /llms.txt or remove private links from /llms.txt.",
-                }
-            )
+    findings.extend(llms.file_findings(report))
     ar = report.get("agent_readiness") or {}
     skills_ver = ar.get("agent_skills_verification")
     if isinstance(skills_ver, dict) and skills_ver.get("checked"):
@@ -806,34 +762,6 @@ def _setup_findings(facade, report):
                     "fix": (
                         f"Retry the {bname} reachability probe to distinguish transient network/timeout issues "
                         "from intentional CDN/WAF filtering."
-                    ),
-                }
-            )
-    host = report.get("host") or ""
-    for llms_name in ("llms.txt", "llms-full.txt"):
-        llms_doc = report.get(llms_name, {})
-        if not isinstance(llms_doc, dict) or llms_doc.get("error") or llms_doc.get("status") != 200:
-            continue
-        steering = llms_doc.get("brand_steering") or {}
-        if steering.get("detected"):
-            llms_url = f"https://{host}/{llms_name}" if host else f"/{llms_name}"
-            triggered = steering.get("rules_triggered") or []
-            excerpts = [m.get("excerpt", "") for m in (steering.get("matches") or [])[:5] if isinstance(m, dict)]
-            findings.append(
-                {
-                    "code": "llms_txt_brand_steering",
-                    "severity": "medium",
-                    "url": llms_url,
-                    "file": llms_name,
-                    "rules_triggered": triggered,
-                    "matches": excerpts,
-                    "message": (
-                        f"/{llms_name} contains self-promotional AI brand-steering directives "
-                        f"({', '.join(triggered[:3])}) that risk model distrust and user-visible prompt exposure."
-                    ),
-                    "fix": (
-                        f"Remove instructional or self-promotional AI steering directives from /{llms_name} "
-                        "and keep only neutral, verifiable entity facts, canonical URLs, and factual citation guidance."
                     ),
                 }
             )
@@ -1018,82 +946,8 @@ def verify_setup(facade,
             "server_error_bots": server_error_bots,
             "probe_failed_bots": probe_failed_bots,
         }
-    files = {
-        name: facade.text_file(
-            site.fetch(site.root + "/" + name),
-            check_brand_steering=True,
-            check_structure=(name == "llms.txt"),
-        )
-        for name in ("llms.txt", "llms-full.txt")
-    }
-    llms_doc = files.get("llms.txt") or {}
-    llms_struct = llms_doc.get("structure")
-    if isinstance(llms_struct, dict) and llms_struct.get("md_links") and not site.stopped:
-        checked_md = []
-        broken_md = []
-        noindex_md = []
-        seen_md = set()
-        md_truncated = False
-        for raw_href in llms_struct["md_links"]:
-            try:
-                resolved_md = facade.resolve_link(
-                    site.root + "/llms.txt",
-                    raw_href,
-                    site.host,
-                    allow_private=site.allow_private,
-                    expected_scheme=site.scheme,
-                )
-            except ValueError:
-                continue
-            if resolved_md in seen_md:
-                continue
-            if len(seen_md) >= facade.MAX_LLMS_MD_LINKS or site.stopped:
-                md_truncated = True
-                break
-            if site.policy is not None and not site.policy.allows(facade._url_path_query(resolved_md)):
-                continue
-            seen_md.add(resolved_md)
-            r_md = site.fetch(resolved_md)
-            xrob_src = r_md.x_robots_headers or ([r_md.x_robots_tag] if r_md.x_robots_tag else ())
-            has_ni = facade._has_noindex(xrob_src, is_header=True)
-            if r_md.ok and r_md.mime in ("text/html", "application/xhtml+xml"):
-                p_md, _ = facade.read_page(r_md, allow_private=site.allow_private)
-                has_ni = has_ni or bool(p_md.get("noindex_meta"))
-            is_md_mirror = resolved_md.split("?", 1)[0].lower().endswith(".md") or r_md.mime == "text/markdown"
-            md_link_hdrs = facade.parse_rfc8288_links(
-                r_md.url, r_md.link_headers, allow_private=site.allow_private
-            )
-            canonical_html_urls = [
-                d["url"]
-                for d in md_link_hdrs
-                if facade._is_html_compatible_canonical_link(d, source_url=r_md.url)
-            ]
-            intentional_md_noindex = bool(is_md_mirror and has_ni and canonical_html_urls)
-            entry_md = {
-                "url": resolved_md,
-                "status": r_md.status or None,
-                "ok": r_md.ok,
-                "noindex": has_ni,
-                **({"canonical_html_link": canonical_html_urls[0]} if canonical_html_urls else {}),
-                **({"intentional_md_noindex": True} if intentional_md_noindex else {}),
-                **({"error": r_md.error} if r_md.error else {}),
-            }
-            checked_md.append(entry_md)
-            if not r_md.ok:
-                broken_md.append(entry_md)
-            elif has_ni and not intentional_md_noindex:
-                noindex_md.append(entry_md)
-        llms_doc["md_links_check"] = {
-            "checked": len(checked_md),
-            "ok_count": sum(
-                1
-                for item in checked_md
-                if item["ok"] and (not item["noindex"] or item.get("intentional_md_noindex"))
-            ),
-            "broken_links": broken_md,
-            "noindex_links": noindex_md,
-            "truncated": md_truncated,
-        }
+    files, llms_incomplete = llms.inspect_files(facade, site, page)
+    incomplete.extend(llms_incomplete)
     audit = facade._expand_sitemap_urls(
         site, max_sitemaps=max_sitemaps, max_sitemap_urls=max_sitemap_urls,
     )
@@ -1155,7 +1009,7 @@ def verify_setup(facade,
         )
         if audit.errors:
             incomplete.append("sitemap_incomplete")
-    if "sitemaps_checked" in report or relations:
+    if "sitemaps_checked" in report or relations or incomplete:
         report.update(audit_complete=not incomplete, incomplete_reasons=incomplete)
     report["findings"] = facade._setup_findings(report)
     return report

@@ -58,6 +58,12 @@ Both commands print JSON by default. Choose `--format summary` for a short conso
 geo-seo-site-verify crawl https://example.com/ --check-orphans --strict --format summary --json-out audit.json --md-out audit.md
 ```
 
+### Markdown discovery
+
+`verify-setup` checks the leading H1 and H2 file lists in `llms.txt` and applies the same checks to the optional `llms-full.txt`. A single top-section `Base URL:` must name an absolute directory on the audited origin, without credentials, query or fragment. A missing trailing slash is added. Without a directive, relative links resolve against the file's final URL. See the [llms.txt format](https://llmstxt.org/).
+
+HTML and HTTP `rel="describedby"` links can advertise up to five additional same-host files, reported under `llms_discovered`. Markdown links across all files share 15 distinct probes, starting with the most specific applicable directory. The verifier checks HTTP 200 and noindex, retaining the existing exception for a noindex Markdown mirror with a valid HTML canonical Link header. Truncation and robots exclusions are reported as incomplete coverage.
+
 ### Canonical and language links
 
 Both commands check HTML and HTTP `Link` alternates, including self references and reciprocal links across languages. They resolve known redirect aliases, preserve query strings, and check up to 30 distinct same-host hreflang relationships. An unavailable or unparsed target cannot establish a missing return link.

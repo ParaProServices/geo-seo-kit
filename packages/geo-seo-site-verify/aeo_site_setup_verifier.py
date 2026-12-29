@@ -112,6 +112,7 @@ AGENT_SKILLS_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 MAX_AGENT_SKILLS_TO_VERIFY = 10
 
 MAX_LLMS_MD_LINKS = 15
+MAX_LLMS_DISCOVERED = 5
 
 BING_ROBOTS_SCOPES = frozenset({"bingbot", "all", "*"})
 
@@ -171,10 +172,10 @@ _NON_HTML_CANONICAL_EXTS = frozenset(
     }
 )
 
-_LLMS_MD_LINK_RE = re.compile(r"\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)")
+_LLMS_MD_LINK_RE = re.compile(r"(?<!!)\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)")
 
 _LLMS_LIST_LINK_RE = re.compile(
-    r"^[ \t]*+[-*+][ \t]++\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)", re.M
+    r"^[ \t]*+(?:[-*+]|\d{1,9}[.)])[ \t]++" + _LLMS_MD_LINK_RE.pattern, re.M
 )
 
 MAX_BYTES = 2_097_152
