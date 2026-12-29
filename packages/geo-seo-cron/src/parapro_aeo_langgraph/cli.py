@@ -1,7 +1,6 @@
 """Scheduled, offline audit with versioned local weekly reports."""
 
 import argparse
-from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -10,9 +9,10 @@ import stat
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Iterator
+from typing import Any
 
 from .graph import run_audit
+from .locking import MAX_TIMEOUT, dir_lock as _dir_lock, validate_timeout
 from .state import (
     AeoAuditState,
     initial_state,
@@ -283,26 +283,6 @@ def _publish_pair(md_path: Path, md_contents: str, json_path: Path, json_content
             md_backup.unlink(missing_ok=True)
 
 
-@contextmanager
-def _dir_lock(out_dir: Path) -> Iterator[None]:
-    lock_path = out_dir / ".aeo-cron.lock"
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    try:
-        fd = os.open(lock_path, flags, 0o600)
-    except FileExistsError:
-        raise OSError(
-            f"lock file {lock_path} is held by another run; wait for it to finish or remove stale lock"
-        ) from None
-    try:
-        try:
-            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-        finally:
-            os.close(fd)
-        yield
-    finally:
-        lock_path.unlink(missing_ok=True)
-
-
 def _check_directory_ownership(out_dir: Path, monitor_id: str) -> list[str]:
     """Ensure every existing week snapshot in out_dir belongs to monitor_id; return completed weeks."""
     completed_weeks: list[str] = []
@@ -356,7 +336,10 @@ def execute(
     *,
     max_budget_usd: Decimal | str | int | float | None = None,
     dry_run: bool = False,
+    lock_timeout: float = 0,
+    force_stale_lock: bool = False,
 ) -> int:
+    validate_timeout(lock_timeout)
     for path in (config, out_dir):
         _reject_network_path(path)
     state = initial_state(_read(config))
@@ -399,7 +382,7 @@ def execute(
     if _is_linked(out_dir):
         raise ValueError(f"refusing to use linked output directory {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    with _dir_lock(out_dir):
+    with _dir_lock(out_dir, lock_timeout=lock_timeout, force_stale_lock=force_stale_lock):
         baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
         result = run_audit(state)
         suffix = ".partial" if result["budget_exhausted"] else ""
@@ -453,6 +436,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="run audit and evaluate budget/regression gates without writing output files",
     )
+    parser.add_argument(
+        "--lock-timeout", type=float, default=0, metavar="SECONDS",
+        help=f"wait up to this many seconds for the directory lock (0-{MAX_TIMEOUT}, default 0)",
+    )
+    parser.add_argument(
+        "--force-stale-lock", action="store_true",
+        help="recover only a valid lock whose local owner is confirmed dead",
+    )
     args = parser.parse_args(argv)
     try:
         return execute(
@@ -460,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
             args.out_dir,
             max_budget_usd=args.max_budget_usd,
             dry_run=args.dry_run,
+            lock_timeout=args.lock_timeout,
+            force_stale_lock=args.force_stale_lock,
         )
     except (OSError, ValueError, OverflowError, RecursionError) as exc:
         print(f"geo-seo-cron-run: {exc}", file=sys.stderr)

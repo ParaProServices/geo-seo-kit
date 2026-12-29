@@ -63,6 +63,8 @@ geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 
 Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule **one invocation per monitor per week** after that export succeeds. Use a stable, private local directory per monitor (the runner verifies directory-wide `monitor_id` ownership and takes an exclusive `.aeo-cron.lock` lockfile to prevent concurrent overlap). Keep the same run ID and input for retries. The executable runs once and does not install a scheduler.
 
+The lock records `pid`, `hostname`, and `created_utc` as JSON. Contention exits 1 immediately by default. Set `--lock-timeout 30` to wait up to 30 seconds (finite range 0–3600). After a process is killed, retry with `--force-stale-lock` to recover a valid local lock only when the OS confirms its PID is gone. Time alone never permits takeover. Live, foreign, future-dated, malformed, linked, and legacy PID-only locks require investigation. Dry runs never acquire or recover locks.
+
 | Field | Contract |
 | --- | --- |
 | `monitor_id`, `run_id` | Required nonempty single-line strings. Keep the monitor stable and use a unique run ID per audit. |
