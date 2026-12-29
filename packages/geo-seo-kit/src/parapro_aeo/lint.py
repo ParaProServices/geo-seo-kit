@@ -1121,28 +1121,39 @@ def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
     if len(langs) < 2 or len(set(langs)) != len(langs):
         raise ValueError("parity requires at least two distinct languages")
     primary = langs[0]
-    lang_alt = "|".join(re.escape(lang) for lang in langs)
     routes: dict[tuple, dict[str, Report]] = defaultdict(dict)
     url_index: dict[str, Report] = {}
+    known_langs: set[str] = set(langs)
     for page in pages:
         for url_key in ("url", "final_url"):
             if page.get(url_key):
                 url_index.setdefault(page[url_key], page)
+        known_langs.update(
+            alt_key for alt_key in (page.get("hreflang") or {}) if alt_key != "x-default"
+        )
+    url_lang: dict[int, str] = {}
+    for page in pages:
+        for alt_key, targets in (page.get("hreflang") or {}).items():
+            if alt_key != "x-default" and len(targets) == 1:
+                target_page = url_index.get(targets[0])
+                if target_page is not None:
+                    url_lang.setdefault(id(target_page), alt_key)
+    lang_alt = "|".join(re.escape(lang) for lang in sorted(known_langs, key=len, reverse=True))
+    for page in pages:
         if not page["url"]:
             continue
         u = urlsplit(page["url"])
         prefix = re.match(rf"^/({lang_alt})(?=/|$)", u.path)
         route = u.path[prefix.end() :] if prefix else u.path
-        routes[u.scheme, u.netloc, route or "/", u.query][
-            prefix[1] if prefix else primary
-        ] = page
+        side_lang = prefix[1] if prefix else url_lang.get(id(page), primary)
+        routes[u.scheme, u.netloc, route or "/", u.query][side_lang] = page
     pairs = []
-    seen_groups: set[tuple[str, ...]] = set()
+    seen_groups: set[tuple[tuple[str, str], ...]] = set()
     for sides in routes.values():
         expanded = _expand_parity_sides(sides, url_index)
         if not set(langs) <= expanded.keys():
             continue
-        group_key = tuple(sorted(p["url"] for p in expanded.values()))
+        group_key = tuple(sorted((lang, p["url"]) for lang, p in expanded.items()))
         if group_key in seen_groups:
             continue
         seen_groups.add(group_key)
