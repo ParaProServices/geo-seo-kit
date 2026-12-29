@@ -35,7 +35,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 33)
+        self.assertEqual(len(tools), 35)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -46,15 +46,19 @@ class Offline(unittest.TestCase):
                     call(tool["name"], args)
 
     def test_thin_adapters(self):
-        from parapro_aeo import backlink_gap, buyer_panel, cohort_retention, credibility_audit, cro_audit, ctr_audit
+        from parapro_aeo import (
+            backlink_gap, bing_ai, buyer_panel, cohort_retention, credibility_audit, cro_audit, ctr_audit, gsc_genai,
+        )
 
-        self.assertEqual(31, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
+        self.assertEqual(33, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
         for module, name in ((ctr_audit, "audit_serp_ctr"),
                              (cro_audit, "audit_conversion_readiness"),
                              (buyer_panel, "audit_buyer_panel"),
                              (credibility_audit, "audit_web_credibility"),
                              (cohort_retention, "analyze_cohort_retention"),
-                             (backlink_gap, "analyze_backlink_gap")):
+                             (backlink_gap, "analyze_backlink_gap"),
+                             (bing_ai, "analyze_bing_ai"),
+                             (gsc_genai, "analyze_gsc_genai")):
             with self.subTest(name=name):
                 _, schema, handler = tools.TOOLS["aeo_" + name]
                 self.assertIs(schema, getattr(module, "MCP_" + name.upper() + "_INPUT_SCHEMA"))

@@ -18,7 +18,9 @@
     "bot-logs": "bot-logs",
     "watch": "watch",
     "attribution": "attribution",
-    "prioritize": "prioritize"
+    "prioritize": "prioritize",
+    "bing-ai": "bing-ai",
+    "gsc-genai": "gsc-genai"
   },
   "compact": {
     "ctr": {
@@ -231,6 +233,34 @@
           ]
         }
       ]
+    },
+    "bing_ai": {
+      "exports": {
+        "queries": "Grounding Query,Intent,Topic,Citations,Citation Share\nexample compliance guide,Research,Compliance,120,12.5%\nacme pricing,Commercial,,30,-\n",
+        "pages": "Page,Citations\nhttps://example.com/guide,110\nhttps://example.com/pricing,25\n",
+        "citations": "Date,Citations,Cited Pages\n2026-12-01,20,3\n2026-12-02,30,4\n",
+        "topics": "Topic,Topic Size,Sites Cited,Queries\nCompliance,10K - 50K,100+,1K\n"
+      }
+    },
+    "gsc_genai": {
+      "genai": [
+        {
+          "content": "Page,Clicks,Impressions,CTR\nhttps://example.com/guide,5,100,5%\nhttps://example.com/pricing,0,80,0%\nhttps://example.com/new,0,10,0%\n",
+          "property": "https://example.com/"
+        }
+      ],
+      "organic": [
+        {
+          "content": "Page,Clicks,Impressions\nhttps://example.com/guide,50,1000\nhttps://example.com/pricing,0,400\nhttps://example.com/faq,70,900\n",
+          "property": "https://example.com/"
+        },
+        {
+          "content": "brandedClassification,Clicks,Impressions\nBRANDED,30,100\nNON_BRANDED,90,2200\n",
+          "property": "https://example.com/"
+        }
+      ],
+      "bing_pages_csv": "Page,Citations\nhttps://example.com/guide,110\nhttps://example.com/pricing,25\n",
+      "query_groups_csv": "Query group,Impressions,Impression share\nexample compliance,500,0-20%\nacme pricing,150,\n"
     }
   },
   "expanded": {
@@ -680,6 +710,27 @@
           "meta_description": "Archiving historical workflow snapshots cleanly so quarterly trend comparisons remain comparable."
         }
       ]
+    },
+    "bing_ai": {
+      "exports": {
+        "pages": "Cited URL,Total Citations\nhttps://example.com/a,\"1,200\"\nhttps://example.com/b,7\n"
+      },
+      "column_map": [
+        {
+          "dataset": "pages",
+          "field": "page",
+          "header": "Cited URL"
+        }
+      ],
+      "top": 1
+    },
+    "gsc_genai": {
+      "genai": [
+        {
+          "content": "{\"siteUrl\": \"sc-creator-profile:tiktok.com/user/xyz\", \"request\": {\"startDate\": \"2026-11-01\", \"endDate\": \"2026-11-30\", \"type\": \"web\", \"scope\": \"generativeAi\", \"dimensions\": [\"date\", \"page\"]}, \"response\": {\"rows\": [{\"keys\": [\"2026-11-02\", \"https://www.tiktok.com/@xyz/video/1\"], \"clicks\": 2, \"impressions\": 40, \"ctr\": 0.05}]}}"
+        }
+      ],
+      "sites_json": "{\"siteEntry\": [{\"siteUrl\": \"sc-creator-profile:tiktok.com/user/xyz\", \"permissionLevel\": \"siteOwner\", \"platformProperty\": {\"platform\": \"tiktok\", \"handle\": \"@xyz\"}}]}"
     }
   }
 }

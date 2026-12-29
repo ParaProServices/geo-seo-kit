@@ -6,6 +6,7 @@ from typing import Any
 
 from parapro_aeo import (
     backlink_gap,
+    bing_ai,
     buyer_panel,
     cohort_retention,
     credibility_audit,
@@ -13,6 +14,7 @@ from parapro_aeo import (
     ctr_audit,
     fanout,
     freshness_integrity,
+    gsc_genai,
     profiles_audit,
     render_audit,
 )
@@ -348,6 +350,58 @@ def handle_analyze_backlink_gap(
     )
 
 
+def handle_analyze_bing_ai(
+    *,
+    queries_csv: str | None = None,
+    pages_csv: str | None = None,
+    citations_csv: str | None = None,
+    topics_csv: str | None = None,
+    column_map: list[dict[str, str]] | None = None,
+    citation_share_unit: str | None = None,
+    date_format: str = "%Y-%m-%d",
+    top: int = 50,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return bing_ai.analyze_bing_ai_mcp(
+        queries_csv=queries_csv,
+        pages_csv=pages_csv,
+        citations_csv=citations_csv,
+        topics_csv=topics_csv,
+        column_map=column_map,
+        citation_share_unit=citation_share_unit,
+        date_format=date_format,
+        top=top,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def handle_analyze_gsc_genai(
+    *,
+    genai: list[dict[str, Any]],
+    organic: list[dict[str, Any]] | None = None,
+    bing_pages_csv: str | None = None,
+    query_groups_csv: str | None = None,
+    sites_json: str | None = None,
+    column_map: list[dict[str, str]] | None = None,
+    max_clicks: int = 0,
+    date_format: str = "%Y-%m-%d",
+    top: int = 50,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return gsc_genai.analyze_gsc_genai_mcp(
+        genai=genai,
+        organic=organic,
+        bing_pages_csv=bing_pages_csv,
+        query_groups_csv=query_groups_csv,
+        sites_json=sites_json,
+        column_map=column_map,
+        max_clicks=max_clicks,
+        date_format=date_format,
+        top=top,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def handle_analyze_cohort_retention(
     *, events: list[dict[str, Any]], reference_date: str, timeout_seconds: float = DEFAULT_DEADLINE_S,
 ) -> dict[str, Any]:
@@ -431,6 +485,16 @@ TOOLS = {
         "Check raw server HTML for hidden answers and compare pricing across supplied pages, Markdown, llms.txt and JSON-LD offline.",
         schemas.MCP_AUDIT_RENDER_INPUT_SCHEMA,
         handle_audit_render,
+    ),
+    bing_ai.MCP_BING_AI_TOOL_NAME: (
+        "Normalize offline Bing Webmaster Tools AI Performance CSV exports: grounding queries, cited pages, citations over time and Topics Portfolio.",
+        schemas.MCP_ANALYZE_BING_AI_INPUT_SCHEMA,
+        handle_analyze_bing_ai,
+    ),
+    gsc_genai.MCP_GSC_GENAI_TOOL_NAME: (
+        "Analyze offline Search Console generative AI data and join AI citations with organic clicks to separate cited-but-unclicked pages from uncited pages.",
+        schemas.MCP_ANALYZE_GSC_GENAI_INPUT_SCHEMA,
+        handle_analyze_gsc_genai,
     ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",

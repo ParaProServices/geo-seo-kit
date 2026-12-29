@@ -17,8 +17,10 @@ REVIEWED = frozenset(
     {
         "aeo_analyze_bot_logs",
         "aeo_analyze_backlink_gap",
+        "aeo_analyze_bing_ai",
         "aeo_analyze_cohort_retention",
         "aeo_analyze_fanout",
+        "aeo_analyze_gsc_genai",
         "aeo_analyze_link_graph",
         "aeo_attribute_ai_traffic",
         "aeo_audit_conversion_readiness",

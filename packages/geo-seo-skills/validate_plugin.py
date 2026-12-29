@@ -18,15 +18,15 @@ Validates:
 3. Exact 4 commands (`geo-audit.md`, `geo-plan.md`, `geo-ship.md`, `geo-compound.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any extra or nested `commands/<subdir>/*.md` files.
    - Read-only commands (`geo-audit`, `geo-plan`, `geo-compound`) MUST ONLY declare approved
-     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 32-tool
+     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 35-tool
      `mcp__geo_seo__aeo_*` catalog -> REJECTS `Write`, `Edit`, `Bash`, or unapproved MCP tools!
    - `geo-ship.md` must be consumer-portable (no repo-relative `scripts/pre-commit-geo-seo.py`)
-     and all MCP tools must be in the approved 32-tool catalog.
+     and all MCP tools must be in the approved 35-tool catalog.
 4. Exact 4 read-only specialist agents (`technical-seo-auditor.md`, `semantic-fanout-analyst.md`,
    `citation-accuracy-verifier.md`, `ctr-cro-reviewer.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any nested `agents/<subdir>/*.md` (e.g. `agents/x/evil.md` with `tools: Bash, Write`).
    - `tools` (and `allowed-tools` if present) MUST ONLY contain approved read-only built-ins
-     (`Read`, `Grep`, `Glob`) and exact names from the approved 32-tool `mcp__geo_seo__aeo_*`
+     (`Read`, `Grep`, `Glob`) and exact names from the approved 35-tool `mcp__geo_seo__aeo_*`
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
@@ -56,7 +56,7 @@ from typing import Any
 EXPECTED_VERSION = "1.3.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
 EXPECTED_SKILL_COUNT = 19
-REQUIRED_TOOL_PHRASE = "33-tool read-only stdio MCP server (31 offline + 2 opt-in network)"
+REQUIRED_TOOL_PHRASE = "35-tool read-only stdio MCP server (33 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
 FORBIDDEN_STALE_PHRASES = ("32-tool", "31-tool", "30-tool", "26-tool", "24-tool", "Zero-runtime-dependency")
 
@@ -127,9 +127,12 @@ APPROVED_MCP_TOOLS = frozenset(
         # Bing Webmaster Tools competitor backlink-gap CSV analyzer (offline)
         "aeo_analyze_backlink_gap",
         "aeo_audit_render",
+        # Bing AI Performance and Search Console generative AI exports (offline)
+        "aeo_analyze_bing_ai",
+        "aeo_analyze_gsc_genai",
     }
 )
-assert len(APPROVED_MCP_TOOLS) == 33
+assert len(APPROVED_MCP_TOOLS) == 35
 
 APPROVED_QUALIFIED_MCP_TOOLS = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS)
 APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS
@@ -761,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 33-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 35-tool allowlist, 4 commands, 4 read-only agents)")
             if counts := result["checks"].get("skill_examples"):
                 print(f"[validate_plugin] Checked {counts['CLI']} CLI and {counts['MCP']} MCP examples offline")
         else:

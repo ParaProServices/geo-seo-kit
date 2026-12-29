@@ -203,6 +203,45 @@ def _sanitize_local_path_value(val: str) -> str:
     return out
 
 
+def _pick(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {key: row[key] for key in keys}
+
+
+def _project_bing_ai(data):
+    return {
+        "summary": dict(data["summary"]),
+        "queries": [_pick(r, "query", "citations", "intent", "topic", "citation_share_pct") for r in data["queries"]],
+        "pages": [_pick(r, "page", "citations") for r in data["pages"]],
+        "daily": [_pick(r, "date", "citations", "cited_pages") for r in data["daily"]],
+        "topic_portfolio": [_pick(r, "topic", "topic_size", "sites_cited", "queries") for r in data["topic_portfolio"]],
+        "warnings": list(data["warnings"]),
+        "notes": list(data["notes"]),
+    }
+
+
+def _project_gsc_genai(data):
+    metrics = ("clicks", "impressions", "ctr_pct")
+    groups = data["query_groups"]
+    return {
+        "datasets": [_pick(d, "property", "platform", "search_type", "dimensions", *metrics) for d in data["datasets"]],
+        "query_groups": groups and {
+            "ranges": [_pick(r, "range", "groups", "impressions") for r in groups["ranges"]],
+            "groups": [_pick(g, "group", "impressions", "impression_share_range") for g in groups["groups"]],
+        },
+        "branded": [_pick(b, "classification", *metrics) for b in data["branded"]],
+        "gap": {
+            "ran": data["gap"]["ran"],
+            "summary": dict(data["gap"]["summary"]),
+            "pages": [
+                _pick(p, "page", "status", "action", "bing_citations", "ai_impressions", "organic_clicks", "organic_impressions")
+                for p in data["gap"]["pages"]
+            ],
+        },
+        "warnings": list(data["warnings"]),
+        "notes": list(data["notes"]),
+    }
+
+
 def _project_decay(data):
     sm = data.get("summary")
     if not isinstance(sm, dict):
@@ -747,6 +786,12 @@ def _project_for_dashboard(family: str, data: dict[str, Any]) -> dict[str, Any]:
     if family == "content-decay":
         return _project_decay(data)
 
+    if family == "bing-ai":
+        return _project_bing_ai(data)
+
+    if family == "gsc-genai":
+        return _project_gsc_genai(data)
+
     raise ReportLoadError(f"Unsupported report family for dashboard projection: {family!r}")
 
 
@@ -1178,6 +1223,18 @@ DASHBOARD_JS = """
 
   function fmtNum(v) {
     return isFiniteNum(v) ? String(v) : "-";
+  }
+
+  function fmtPct(v) {
+    return isFiniteNum(v) ? (String(v) + "%") : "-";
+  }
+
+  function appendTable(sec, headers, items, toRow) {
+    if (items.length) sec.appendChild(buildTable(headers, items.map(toRow)));
+  }
+
+  function appendNotes(sec, d) {
+    d.warnings.concat(d.notes).forEach(function (text) { sec.appendChild(el("p", "note", text)); });
   }
 
   function fmtUsd(v) {
@@ -1666,6 +1723,43 @@ DASHBOARD_JS = """
       }
       sec.appendChild(buildBarChart(decItems, "target", "drop", "#ef4444", "Content Decay Click Drop (%)"));
       if (decRows.length) sec.appendChild(buildTable(["Target", "Status", "Baseline Clicks", "Latest Clicks", "Change (%)"], decRows));
+    } else if (type === "bing-ai") {
+      var bsum = d.summary;
+      sec.appendChild(el("p", "note", "Grounding queries: " + fmtNum(bsum.grounding_queries) + " | Cited pages: " + fmtNum(bsum.cited_pages) + " | Page citations: " + fmtNum(bsum.page_citations) + " | Daily citations: " + fmtNum(bsum.daily_citations) + " | Portfolio topics: " + fmtNum(bsum.topics)));
+      if (d.daily.length) {
+        sec.appendChild(buildLineChart(d.daily.map(function (r) { return { label: r.date, y: r.citations }; }), "Bing AI Citations by Day"));
+      }
+      appendTable(sec, ["Grounding Query", "Citations", "Intent", "Topic", "Citation Share"], d.queries, function (r) {
+        return [r.query, fmtNum(r.citations), r.intent || "-", r.topic || "-", fmtPct(r.citation_share_pct)];
+      });
+      appendTable(sec, ["Page", "Citations"], d.pages, function (r) { return [r.page, fmtNum(r.citations)]; });
+      appendTable(sec, ["Portfolio Topic", "Topic Size", "Sites Cited", "Queries"], d.topic_portfolio, function (r) {
+        return [r.topic, r.topic_size || "-", r.sites_cited || "-", r.queries || "-"];
+      });
+      appendNotes(sec, d);
+    } else if (type === "gsc-genai") {
+      appendTable(sec, ["Property", "Platform", "Search Type", "Dimensions", "Clicks", "Impressions", "CTR"], d.datasets, function (r) {
+        return [r.property || "-", r.platform || "-", r.search_type, r.dimensions.join(", "), fmtNum(r.clicks), fmtNum(r.impressions), fmtPct(r.ctr_pct)];
+      });
+      if (d.gap.ran) {
+        var statusRows = Object.keys(d.gap.summary).map(function (s) { return { status: s, pages: d.gap.summary[s] }; });
+        sec.appendChild(buildBarChart(statusRows, "status", "pages", "#38bdf8", "Cited Versus Clicked Pages"));
+        appendTable(sec, ["Page", "Status", "Next Step", "Bing Citations", "AI Impressions", "Organic Clicks", "Organic Impressions"], d.gap.pages, function (r) {
+          return [r.page, r.status, r.action, fmtNum(r.bing_citations), fmtNum(r.ai_impressions), fmtNum(r.organic_clicks), fmtNum(r.organic_impressions)];
+        });
+      }
+      if (d.query_groups) {
+        appendTable(sec, ["Impression Share", "Query Groups", "Impressions"], d.query_groups.ranges, function (r) {
+          return [r.range, fmtNum(r.groups), fmtNum(r.impressions)];
+        });
+        appendTable(sec, ["Query Group", "Impressions", "Impression Share"], d.query_groups.groups, function (r) {
+          return [r.group, fmtNum(r.impressions), r.impression_share_range || "-"];
+        });
+      }
+      appendTable(sec, ["Class (Overall Search)", "Clicks", "Impressions", "CTR"], d.branded, function (r) {
+        return [r.classification, fmtNum(r.clicks), fmtNum(r.impressions), fmtPct(r.ctr_pct)];
+      });
+      appendNotes(sec, d);
     }
     return sec;
   }

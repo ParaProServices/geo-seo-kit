@@ -318,7 +318,7 @@ def _resolve_online_tool(
         detail, reason = _missing_online_notice(not api_key, max_budget_usd is None, max_budget_usd)
         print(
             f"geo-seo-mcp: --online enabled, but {detail}; "
-            "aeo_web_search_exa is off (31 default tools active).",
+            "aeo_web_search_exa is off (35 default tools active).",
             file=err_stream,
         )
         return None, reason
