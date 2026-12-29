@@ -57,6 +57,8 @@ def handle_tool(facade, name, arguments, *, allowed_hosts):
         for key, value in arguments.items():
             if props[key].get("type") == "boolean" and not isinstance(value, bool):
                 raise facade.Refused(f"{key} must be a boolean")
+            if props[key].get("type") == "string" and not isinstance(value, str):
+                raise facade.Refused(f"{key} must be a string")
         result = (facade.crawl if name == "crawl" else facade.verify_setup)(**arguments)
     except (facade.Refused, TypeError, UnicodeError, RecursionError) as exc:
         return {
@@ -136,6 +138,16 @@ def _overview(command, report):
         lines.append(f"Sitemaps checked {len(report['sitemaps_checked'])} | URLs {report['sitemap_urls_count']}")
     if report.get("audit_complete") is False:
         lines.append("Incomplete audit | " + ", ".join(report.get("incomplete_reasons", [])))
+    indexnow = report.get("indexnow", {})
+    if indexnow.get("checked"):
+        lines.append(
+            f"IndexNow option {indexnow['option']} | Key matches {indexnow['matches']} "
+            f"| Seed in scope {indexnow['in_scope']}"
+        )
+    preview = indexnow.get("dry_run")
+    if preview:
+        lines.append(f"IndexNow dry run | No submission sent | Ready {preview['ready']}")
+        lines.extend(f"HTTP {code} | {meaning}" for code, meaning in preview["status_codes"].items())
     return lines
 
 
@@ -235,7 +247,15 @@ def main(facade, argv=None):
                 help="compare a local Next.js regex literal such as '/GPTBot|ClaudeBot/i' against bot tokens",
             )
             cmd.add_argument(
-                "--indexnow-key", help="check the root key file without submitting URLs"
+                "--indexnow-key", help="check an IndexNow key file without submitting URLs"
+            )
+            cmd.add_argument(
+                "--indexnow-key-location", metavar="URL",
+                help="absolute same-origin option 2 keyLocation (requires --indexnow-key)",
+            )
+            cmd.add_argument(
+                "--indexnow-dry-run", action="store_true",
+                help="preview a redacted submission and explain HTTP 200/202/403/422 without sending it",
             )
             cmd.add_argument(
                 "--check-markdown",

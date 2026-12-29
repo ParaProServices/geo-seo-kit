@@ -58,6 +58,16 @@ Both commands print JSON by default. Choose `--format summary` for a short conso
 geo-seo-site-verify crawl https://example.com/ --check-orphans --strict --format summary --json-out audit.json --md-out audit.md
 ```
 
+### IndexNow ownership and submission preview
+
+`verify-setup --indexnow-key` checks the UTF-8 root key file by default. For [IndexNow option 2](https://www.indexnow.org/documentation), provide an absolute same-origin file URL without a query or fragment. The verifier uses a GET without redirects. It checks the file contents (`matches`) and whether the seed falls under the key file's directory (`in_scope`) separately.
+
+```sh
+geo-seo-site-verify verify-setup https://example.com/catalog/item --indexnow-key "$INDEXNOW_KEY" --indexnow-key-location "$INDEXNOW_KEY_LOCATION" --indexnow-dry-run --format summary
+```
+
+`--indexnow-dry-run` adds a redacted POST preview and explains HTTP 200, 202, 403 and 422. The statuses describe possible responses. The verifier never sends the submission. Without a key, the preview reports `ready: false` and skips the key-file GET. Normal site checks still run. The MCP arguments are `indexnow_key`, `indexnow_key_location`, and `indexnow_dry_run`. On shared runners, call `verify_setup` in process to keep key arguments out of command logs.
+
 ### Markdown discovery
 
 `verify-setup` checks the leading H1 and H2 file lists in `llms.txt` and applies the same checks to the optional `llms-full.txt`. A single top-section `Base URL:` must name an absolute directory on the audited origin, without credentials, query or fragment. A missing trailing slash is added. Without a directive, relative links resolve against the file's final URL. See the [llms.txt format](https://llmstxt.org/).

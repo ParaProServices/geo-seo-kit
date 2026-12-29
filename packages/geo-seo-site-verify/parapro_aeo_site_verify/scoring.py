@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import urlsplit
 
-from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS, llms
+from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS, indexnow, llms
 
 
 def _google_noindex(page):
@@ -771,10 +771,16 @@ def _setup_findings(facade, report):
             {
                 "code": "indexnow_key_mismatch",
                 "severity": "high",
-                "message": "IndexNow root key file is missing or does not match the supplied key.",
-                "fix": "Host UTF-8 /<key>.txt at the domain root returning HTTP 200 without redirect.",
+                "message": "The IndexNow file did not verify the supplied key.",
+                "fix": "Serve only the UTF-8 key at the configured file URL with HTTP 200 and no redirect.",
             }
         )
+    if idx.get("in_scope") is False:
+        findings.append({
+            "code": "indexnow_key_out_of_scope", "severity": "high",
+            "message": "The seed URL is outside the IndexNow keyLocation directory.",
+            "fix": "Host the key in a parent directory of the seed URL or use a root key file.",
+        })
     dns = report.get("dns") or {}
     spf = dns.get("spf", {})
     if spf.get("permissive"):
@@ -857,6 +863,8 @@ def verify_setup(facade,
     delay=1.0,
     *,
     dns_fixtures=None,
+    indexnow_key_location=None,
+    indexnow_dry_run=False,
     html_limited_bots=None,
     max_duration=DEFAULT_BUDGET_SECONDS,
     max_sitemaps=DEFAULT_MAX_SITEMAPS,
@@ -867,10 +875,9 @@ def verify_setup(facade,
     allow_private=False,
 ):
     facade._validate_sitemap_limits(max_sitemaps, max_sitemap_urls)
-    if indexnow_key is not None and (
-        not isinstance(indexnow_key, str) or not re.fullmatch(facade.KEY, indexnow_key)
-    ):
-        raise facade.Refused("invalid IndexNow key format")
+    key_location = indexnow.validate(
+        facade, url, indexnow_key, indexnow_key_location, indexnow_dry_run, allow_private=allow_private,
+    )
     bots = facade.check_html_limited_bots(html_limited_bots)
     site = facade.Site(url, delay, max_duration=max_duration, allow_private=allow_private)
     page, relations, incomplete = facade._check_setup_page(site)
@@ -958,16 +965,7 @@ def verify_setup(facade,
         pages=[page],
         sitemap_lastmod_by_url=audit.lastmod_by_url,
     )
-    indexnow = {"checked": False}
-    if indexnow_key:
-        key_file = site.fetch(site.root + "/" + indexnow_key + ".txt", redirects=0)
-        indexnow = {
-            **key_file.summary(),
-            "checked": True,
-            "matches": key_file.ok
-            and key_file.body.removeprefix(b"\xef\xbb\xbf").strip()
-            == indexnow_key.encode("ascii"),
-        }
+    key_check = indexnow.check(facade, site, indexnow_key, key_location, indexnow_dry_run)
     dns_host = urlsplit(site.seed).hostname or site.host
     dns_applicable = True
     if site.allow_private:
@@ -996,7 +994,7 @@ def verify_setup(facade,
         "markdown_negotiation": markdown_negotiation,
         "agent_readiness": agent_readiness,
         "ai_reachability": ai_reachability,
-        "indexnow": indexnow,
+        "indexnow": key_check,
         "htmlLimitedBots": bots,
         "dns": dns,
         "http_requests": site.requests,

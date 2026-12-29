@@ -470,6 +470,14 @@ OPTIONS = {
         "description": "Total same-host URL entries to collect across all sitemaps",
     },
     "indexnow_key": {"type": "string", "pattern": "^" + KEY + "$"},
+    "indexnow_key_location": {
+        "type": "string", "maxLength": 2048,
+        "description": "Absolute same-host HTTPS keyLocation for IndexNow option 2, requires indexnow_key",
+    },
+    "indexnow_dry_run": {
+        "type": "boolean", "default": False,
+        "description": "Preview a redacted IndexNow request and explain HTTP results without submitting any URLs",
+    },
     "html_limited_bots": {
         "type": "string",
         "maxLength": 4096,
@@ -532,6 +540,8 @@ TOOLS = [
                 "max_sitemaps",
                 "max_sitemap_urls",
                 "indexnow_key",
+                "indexnow_key_location",
+                "indexnow_dry_run",
                 "html_limited_bots",
                 "check_markdown",
                 "check_agent_ready",
