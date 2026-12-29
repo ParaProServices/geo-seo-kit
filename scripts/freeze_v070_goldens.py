@@ -204,6 +204,12 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
             "genai": [{"content": "Page,Clicks,Impressions\nhttps://example.com/guide,0,80\n"}],
             "organic": [{"content": "Page,Clicks\nhttps://example.com/guide,0\n"}],
         },
+        "aeo_analyze_template_uniqueness": {
+            "pages": [
+                {"url": "/city/a", "text": "Book a wheel alignment in Cedar"},
+                {"url": "/city/b", "text": "Book a wheel alignment in Birch"},
+            ],
+        },
         "aeo_audit_conversion_readiness": {
             "pages": [
                 {"url": "https://example.com/guide", "html": SAMPLE_HTML, "page_type": "landing"},

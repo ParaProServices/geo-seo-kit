@@ -14,10 +14,24 @@ from pathlib import Path
 from struct import Struct
 from typing import Any
 
-from .common import emit, md, read_json, report_options, require, string, validate_no_linked_ancestors
+from .common import (
+    DEFAULT_DEADLINE_S,
+    MAX_DEADLINE_S,
+    MIN_DEADLINE_S,
+    DeadlineBudget,
+    emit,
+    md,
+    read_json,
+    report_options,
+    require,
+    string,
+    validate_no_linked_ancestors,
+)
 from .lint import Document, extract
 from .semantic_audit import prescreen_html_markup
 
+TEMPLATE_UNIQUENESS_SCHEMA = "geo-seo-kit.template-uniqueness.v1"
+MCP_TEMPLATE_UNIQUENESS_TOOL_NAME = "aeo_analyze_template_uniqueness"
 DEFAULT_THRESHOLD = 0.8
 DEFAULT_SHINGLE_SIZE = 3
 DEFAULT_SEED = 42
@@ -30,6 +44,35 @@ SIGNATURE_SIZE = 128
 _RANKS = Struct(f">{SIGNATURE_SIZE}Q")
 _BAND_SIZE = 4
 
+_COPY_INPUT = {"type": "string", "minLength": 1, "maxLength": MAX_PAGE_CHARS, "pattern": r"\S"}
+MCP_ANALYZE_TEMPLATE_UNIQUENESS_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "pages": {
+            "type": "array",
+            "description": "Pages to compare. Give each a distinct url label and its text or static html. Nothing is fetched.",
+            "minItems": 2,
+            "maxItems": MAX_PAGES,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "minLength": 1, "maxLength": MAX_URL_CHARS, "pattern": r"\S"},
+                    "text": _COPY_INPUT,
+                    "html": _COPY_INPUT,
+                },
+                "required": ["url"],
+                "additionalProperties": False,
+            },
+        },
+        "threshold": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "shingle_size": {"type": "integer", "minimum": 1, "maximum": 10},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 2**32 - 1},
+        "timeout_seconds": {"type": "number", "minimum": MIN_DEADLINE_S, "maximum": MAX_DEADLINE_S},
+    },
+    "required": ["pages"],
+    "additionalProperties": False,
+}
+
 
 @dataclass
 class _Page:
@@ -41,11 +84,17 @@ class _Page:
     postings: list[list[int]] = field(default_factory=list)
 
 
-def _minhash(shingles: set[str], seed: int) -> tuple[int, ...]:
+def _check(budget: DeadlineBudget | None) -> None:
+    if budget is not None:
+        budget.check("Template uniqueness")
+
+
+def _minhash(shingles: set[str], seed: int, budget: DeadlineBudget | None = None) -> tuple[int, ...]:
     """Take column minima over 128 seeded, byte-order-independent hash ranks."""
     prefix = seed.to_bytes(4, "big")
     minima = [2**64] * SIGNATURE_SIZE
     for shingle in shingles:
+        _check(budget)
         # One SHAKE stream per shingle supplies a separate 64-bit rank per column.
         ranks = hashlib.shake_128(prefix + shingle.encode("utf-8")).digest(_RANKS.size)
         for i, rank in enumerate(_RANKS.unpack(ranks)):
@@ -69,7 +118,9 @@ def _page_words(page: dict[str, Any], label: str) -> list[str]:
     return words
 
 
-def _prepare_pages(pages: list[dict[str, Any]], shingle_size: int, seed: int) -> list[_Page]:
+def _prepare_pages(
+    pages: list[dict[str, Any]], shingle_size: int, seed: int, budget: DeadlineBudget | None = None
+) -> list[_Page]:
     """Assign IDs in URL order and index the distinct, literal word shingles."""
     require(
         isinstance(pages, list) and 2 <= len(pages) <= MAX_PAGES,
@@ -91,6 +142,7 @@ def _prepare_pages(pages: list[dict[str, Any]], shingle_size: int, seed: int) ->
     total_words = 0
     postings: dict[str, list[int]] = defaultdict(list)
     for i, url in enumerate(sorted(by_url)):
+        _check(budget)
         page, label = by_url[url]
         words = _page_words(page, label)
         total_words += len(words)
@@ -98,13 +150,14 @@ def _prepare_pages(pages: list[dict[str, Any]], shingle_size: int, seed: int) ->
         # A short page still has one shingle, so identical short copies match.
         width = min(shingle_size, len(words))
         shingles = {" ".join(words[j : j + width]) for j in range(len(words) - width + 1)}
-        prepared.append(_Page(url, len(words), len(shingles), _minhash(shingles, seed)))
+        prepared.append(_Page(url, len(words), len(shingles), _minhash(shingles, seed, budget)))
         for shingle in shingles:
             postings[shingle].append(i)
 
     # One bit per distinct shared shingle makes even dense intersections cheap.
     # Single-page shingles only contribute to the union via the full set sizes.
     for bit, members in enumerate(group for group in postings.values() if len(group) > 1):
+        _check(budget)
         mask = 1 << bit
         for i in members:
             prepared[i].shared_mask |= mask
@@ -122,7 +175,9 @@ def _jaccard(a: _Page, b: _Page) -> float:
     return shared / (a.shingle_count + b.shingle_count - shared)
 
 
-def _neighbor_scores(pages: list[_Page], threshold: float) -> Iterator[tuple[int, dict[int, float]]]:
+def _neighbor_scores(
+    pages: list[_Page], threshold: float, budget: DeadlineBudget | None = None
+) -> Iterator[tuple[int, dict[int, float]]]:
     """Verify MinHash hits first, then recover any possible misses exactly."""
     bands: dict[tuple[int, tuple[int, ...]], list[int]] = defaultdict(list)
     for i, page in enumerate(pages):
@@ -130,6 +185,7 @@ def _neighbor_scores(pages: list[_Page], threshold: float) -> Iterator[tuple[int
             bands[band].append(i)
 
     for i, page in enumerate(pages):
+        _check(budget)
         likely = {j for band in _bands(page) for j in bands[band] if i != j}
         scores = {j: _jaccard(page, pages[j]) for j in likely}
         # A match with Jaccard >= s must contain at least s * n of this
@@ -164,6 +220,7 @@ def analyze_template_uniqueness(
     threshold: float = DEFAULT_THRESHOLD,
     shingle_size: int = DEFAULT_SHINGLE_SIZE,
     seed: int = DEFAULT_SEED,
+    budget: DeadlineBudget | None = None,
 ) -> dict[str, Any]:
     """Score each page against its closest peer and report verified pairs."""
     require(type(threshold) in (int, float) and 0 < threshold <= 1, "threshold must be in (0, 1]")
@@ -171,11 +228,11 @@ def analyze_template_uniqueness(
         type(shingle_size) is int and 1 <= shingle_size <= 10, "shingle_size must be an integer from 1 to 10"
     )
     require(type(seed) is int and 0 <= seed < 2**32, "seed must be an unsigned 32-bit integer")
-    docs = _prepare_pages(pages, shingle_size, seed)
+    docs = _prepare_pages(pages, shingle_size, seed, budget)
     rows = []
     top: list[tuple[float, int, int]] = []
     pair_count = 0
-    for i, scores in _neighbor_scores(docs, threshold):
+    for i, scores in _neighbor_scores(docs, threshold, budget):
         page = docs[i]
         best = max(scores.values(), default=0.0)
         nearest = min((j for j, score in scores.items() if score == best), default=None)
@@ -200,7 +257,7 @@ def analyze_template_uniqueness(
                     heapq.heappushpop(top, (score, -i, -j))
 
     return {
-        "schema": "geo-seo-kit.template-uniqueness.v1",
+        "schema": TEMPLATE_UNIQUENESS_SCHEMA,
         "ok": pair_count == 0,
         "settings": {
             "shingle_size": shingle_size,
@@ -219,6 +276,21 @@ def analyze_template_uniqueness(
             _pair(docs[-i], docs[-j], score) for score, i, j in sorted(top, reverse=True)
         ],
     }
+
+
+def analyze_template_uniqueness_mcp(
+    *,
+    pages: list[dict[str, Any]],
+    threshold: float = DEFAULT_THRESHOLD,
+    shingle_size: int = DEFAULT_SHINGLE_SIZE,
+    seed: int = DEFAULT_SEED,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    """Bounded offline MCP entry point."""
+    budget = DeadlineBudget.from_seconds(timeout_seconds)
+    return analyze_template_uniqueness(
+        pages, threshold=threshold, shingle_size=shingle_size, seed=seed, budget=budget
+    )
 
 
 def render_markdown(report: dict[str, Any]) -> str:

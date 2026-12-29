@@ -120,7 +120,7 @@ def test_release_replay(fixtures):
         "subcommand_count": live_kit["subcommand_count"] - len(added_commands) - 1,
     }
     assert_same(BASE["kit"], kit_v070)
-    added_v120 = {"aeo_audit_buyer_panel", "aeo_analyze_backlink_gap", "aeo_audit_render", "aeo_analyze_bing_ai", "aeo_analyze_gsc_genai"}
+    added_v120 = {"aeo_audit_buyer_panel", "aeo_analyze_backlink_gap", "aeo_audit_render", "aeo_analyze_bing_ai", "aeo_analyze_gsc_genai", "aeo_analyze_template_uniqueness"}
     for added_name in sorted(added_v120):
         assert live_mcp["tools"][added_name]["success"]["raised"] is None
     mcp_v110 = {
