@@ -98,7 +98,9 @@ def _check_links(facade, site, file_url, structure, cache):
 
 def _scope_length(file_url, page_path):
     directory = urlsplit(file_url).path.rpartition("/")[0] + "/"
-    return len(directory) if page_path.startswith(directory) else 0
+    if page_path.startswith(directory) or (directory != "/" and page_path == directory.rstrip("/")):
+        return len(directory)
+    return 0
 
 
 def inspect_files(facade, site, page):

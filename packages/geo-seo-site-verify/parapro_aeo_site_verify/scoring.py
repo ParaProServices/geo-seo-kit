@@ -398,7 +398,7 @@ def _relation_findings(report):
     return findings
 
 
-def _crawl_findings(facade, report):
+def _crawl_findings(facade, report, *, is_setup=False):
     findings = []
     allowed = report.get("robots", {}).get("allowed_at_seed") or {}
     for bot in facade.AI_BOTS:
@@ -563,16 +563,29 @@ def _crawl_findings(facade, report):
         r for r in (report.get("incomplete_reasons") or []) if r != "robots_disallowed_paths"
     ]
     if non_robots_incomplete:
+        if is_setup:
+            incomplete_msg = (
+                f"Setup audit coverage was incomplete ({', '.join(non_robots_incomplete)}); "
+                "unchecked sitemaps, files, or declarations cannot be assumed clean."
+            )
+            incomplete_fix = (
+                "Raise sitemap or duration limits, or resolve sitemap/discovery errors so setup checks complete."
+            )
+        else:
+            incomplete_msg = (
+                f"Crawl coverage was incomplete ({', '.join(non_robots_incomplete)}); "
+                "unvisited URLs or unchecked declarations cannot be assumed clean."
+            )
+            incomplete_fix = (
+                "Increase crawl limits or resolve sitemap/discovery errors so the full site is audited."
+            )
         findings.append(
             {
                 "code": "audit_incomplete",
                 "severity": "medium",
                 "reasons": non_robots_incomplete,
-                "message": (
-                    f"Crawl coverage was incomplete ({', '.join(non_robots_incomplete)}); "
-                    "unvisited URLs or unchecked declarations cannot be assumed clean."
-                ),
-                "fix": "Increase crawl limits or resolve sitemap/discovery errors so the full site is audited.",
+                "message": incomplete_msg,
+                "fix": incomplete_fix,
             }
         )
     freshness = report.get("freshness_integrity")
@@ -613,7 +626,7 @@ def _setup_findings(facade, report):
             error for error in report.get("sitemap_errors", [])
             if not primary_failed or error["url"] != sm.get("url")
         ],
-    })
+    }, is_setup=True)
     if primary_failed:
         findings.append(
             {

@@ -203,3 +203,12 @@ class LlmsDiscovery(OfflineSite):
                  mime="text/html")
         self.add("/guide/llms.txt", "# Docs")
         self.assertEqual(v.verify_setup(SEED)["llms_discovered"][0]["url"], ROOT + "/guide/llms.txt")
+
+    def test_scoped_llms_covers_directory_url_without_trailing_slash(self):
+        self.add("/docs", '<link rel="describedby" href="/docs/llms.txt">', mime="text/html")
+        self.add("/llms.txt", status=404)
+        self.add("/docs/llms.txt", "# Docs\n- [Intro](intro.md)")
+        self.add("/docs/intro.md", "# Intro")
+        report = v.verify_setup(ROOT + "/docs")
+        self.assertNotIn("llms_txt_missing", codes(report))
+        self.assertEqual(report["llms_discovered"][0]["md_links_check"]["ok_count"], 1)

@@ -169,6 +169,11 @@ def _write_reports(files):
             for temporary, abs_path, backup in pending:
                 if _is_linked_entry(abs_path):
                     raise ValueError("refusing linked report output path")
+                try:
+                    if any(abs_path.samefile(prev) for prev, _ in replaced):
+                        raise ValueError("--json-out and --md-out must use different files")
+                except FileNotFoundError:
+                    pass
                 temporary.replace(abs_path)
                 replaced.append((abs_path, backup))
         except (OSError, ValueError):

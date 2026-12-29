@@ -187,6 +187,17 @@ class CliReports(OfflineSite):
         self.assertEqual(self.json.read_text("utf-8"), "previous")
         self.assertEqual(list(self.directory.iterdir()), [self.json])
 
+        # Case-variant collision on case-insensitive POSIX filesystems rolls back the first write.
+        self.json.unlink()
+        with (
+            patch.object(Path, "samefile", return_value=True),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as exc,
+        ):
+            self.cli("verify-setup", SEED, *self.outputs)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
     def test_mcp_never_accepts_files_or_cli_formats(self):
         for command in ("crawl", "verify-setup"):
             for key in ("format", "md_out", "json_out"):

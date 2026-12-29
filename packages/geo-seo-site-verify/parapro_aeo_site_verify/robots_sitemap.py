@@ -442,6 +442,7 @@ def _probe_sitemap(
                 st = status_by_url[sm_u]
                 err = error_by_url.get(sm_u, "")
                 if err == "robots denied":
+                    sitemap_robots_disallowed.append(sm_u)
                     continue
                 if (400 <= st < 600) or err:
                     broken_sitemap_urls.append(
@@ -606,18 +607,37 @@ class _LinkedPages:
                 canonical_probes += 1
                 self._probe(target, pending)
         # Evaluate after all probes so later redirects can resolve earlier aliases.
-        return {**self._hreflang_report(), **self._canonical_report()}
+        report = self._hreflang_report()
+        if follow_canonicals:
+            report.update(self._canonical_report())
+        return report
+
+    def _has_unresolved_same_site_alternate(self, page):
+        for url, _ in _hreflang_links(page):
+            target = self._same_site(url)
+            if target is None or target == page["url"] or target in self.aliases:
+                continue
+            # An unprobed, robots-denied, or transport-errored same-site URL could still be a redirect alias.
+            if target not in self.status or self.errors.get(target):
+                return True
+        return False
 
     def _hreflang_report(self):
         declared = {}
+        unresolved = {}
         missing_self, broken, missing_return = [], [], []
         for source, page in self.documents.items():
             if page.get("alternate_truncated"):
                 continue
             targets = {self.aliases.get(url, url) for url, _ in _hreflang_links(page)}
             declared[source] = targets
+            has_unresolved = self._has_unresolved_same_site_alternate(page)
+            unresolved[source] = has_unresolved
             if targets and source not in targets:
-                missing_self.append(source)
+                if has_unresolved:
+                    self.incomplete.add("hreflang_target_unverified")
+                else:
+                    missing_self.append(source)
         for target, lang, source in self.alternates:
             status = self.status.get(target)
             error = self.errors.get(target)
@@ -634,7 +654,10 @@ class _LinkedPages:
             elif final not in declared:
                 self.incomplete.add("hreflang_target_unverified")
             elif final != source and source not in declared[final]:
-                missing_return.append({"source": source, "target": target, "hreflang": lang})
+                if unresolved.get(final):
+                    self.incomplete.add("hreflang_target_unverified")
+                else:
+                    missing_return.append({"source": source, "target": target, "hreflang": lang})
         return {
             "broken_hreflang_links": broken,
             "non_reciprocal_hreflang": missing_return,

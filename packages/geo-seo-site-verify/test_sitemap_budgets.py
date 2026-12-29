@@ -139,3 +139,12 @@ class SitemapBudgets(OfflineSite):
         self.assertFalse(report["audit_complete"])
         self.assertNotIn(ROOT + "/next.xml", self.requests)
         self.assertEqual(report["sitemap_errors"][0]["error"], "HTTP 429")
+
+    def test_sitemap_url_redirecting_to_robots_denied_path_keeps_disallowed_finding(self):
+        self.add("/robots.txt", "User-agent: *\nDisallow: /private\n")
+        self.add("/", '<a href="/go">Go</a>', mime="text/html")
+        self.add("/go", status=301, location="/private")
+        self.add("/sitemap.xml", urlset("/", "/go"))
+        report = v.crawl(SEED, check_sitemap_urls=True)
+        self.assertIn(ROOT + "/go", report["sitemap_robots_disallowed"])
+        self.assertIn("robots_disallowed_in_sitemap", {f["code"] for f in report["findings"]})

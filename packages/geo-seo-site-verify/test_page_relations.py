@@ -173,3 +173,30 @@ class PageRelations(OfflineSite):
         self.assertEqual(len(findings(report, "robots_noindex_contradiction")), 1)
         self.assertEqual(report["non_reciprocal_hreflang"], [])
         self.assertEqual(report["hreflang_missing_self"], [])
+
+    def test_verify_setup_does_not_emit_incidental_canonical_relations(self):
+        self.page("/", alternate("en", "/") + alternate("es", "/es") + canonical("/es"))
+        self.page("/es", alternate("es", "/es") + alternate("en", "/"), x_robots_tag="noindex")
+        setup_report = v.verify_setup(SEED)
+        for key in ("canonical_chains", "canonical_loops", "canonical_to_noindex"):
+            self.assertNotIn(key, setup_report)
+        self.assertEqual(findings(setup_report, "canonical_to_noindex"), [])
+
+    def test_unresolved_hreflang_aliases_after_budget_do_not_claim_missing_self_or_return(self):
+        # 30 alternates exhaust the relation budget before /en-self and /es-return can be resolved.
+        extras = "".join(alternate(f"x-{i}", f"/p{i}") for i in range(30))
+        self.page("/", extras + alternate("en", "/en-self"))
+        for i in range(30):
+            self.page(f"/p{i}", alternate(f"x-{i}", f"/p{i}") + alternate("en", "/en-self"))
+        self.add("/en-self", status=301, location="/")
+        report = v.verify_setup(SEED)
+        self.assertIn("hreflang_limit_reached", report["incomplete_reasons"])
+        self.assertIn("hreflang_target_unverified", report["incomplete_reasons"])
+        self.assertEqual(report["hreflang_missing_self"], [])
+        self.assertEqual(report["non_reciprocal_hreflang"], [])
+        self.assertEqual(findings(report, "hreflang_missing_self"), [])
+        self.assertEqual(findings(report, "hreflang_missing_return_link"), [])
+        incomplete = findings(report, "audit_incomplete")
+        self.assertEqual(len(incomplete), 1)
+        self.assertIn("Setup audit coverage was incomplete", incomplete[0]["message"])
+        self.assertNotIn("Crawl coverage", incomplete[0]["message"])
