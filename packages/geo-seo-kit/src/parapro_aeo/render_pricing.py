@@ -18,6 +18,10 @@ _MONEY = re.compile(
     r"(?:\s*(?:(?:/|per\b)\s*)?(month(?:ly)?|mo|year(?:ly)?|yr|annually|week(?:ly)?|day|daily)\b)?",
     re.I,
 )
+_PERIOD_ONLY = re.compile(
+    r"^\s*(?:(?:/|per\b)\s*)?(?:month(?:ly)?|mo|year(?:ly)?|yr|annually|week(?:ly)?|day|daily)\s*$",
+    re.I,
+)
 _PLACEHOLDER = re.compile(r"\b(?:coming\s+soon|available\s+soon|to\s+be\s+announced|tbd|tba)\b", re.I)
 _PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|plans?|rates?|costs?|tiers?|subscriptions?)\b", re.I)
 _FREE = re.compile(r"\W*(?:(?:price|pricing)\W+)?free(?:\s+(?:plan|tier))?\W*", re.I)
@@ -135,6 +139,14 @@ def _subset(prices, other):
     return all(any(_compatible(price, candidate) for candidate in other) for price in prices)
 
 
+def _cadence_or_currency_conflict(left, right):
+    for price in left:
+        same_amount = [other for other in right if other[0] == price[0]]
+        if same_amount and not any(_compatible(price, other) for other in same_amount):
+            return True
+    return False
+
+
 def _conflict(data, baseline, reference, summaries):
     if not _subset(data.prices, baseline.prices):
         # A pricing page listing precise amounts takes precedence over a summary.
@@ -142,11 +154,13 @@ def _conflict(data, baseline, reference, summaries):
             return reference
         if not _subset(baseline.prices, data.prices):
             return reference
-    elif len(baseline.prices) == 1:
-        # A bare "$9" can agree separately with "$9/mo" and "$9/yr". Check
-        # those more specific snapshots against one another too.
+    elif any(not currency or not period for _, currency, period in baseline.prices):
+        # Bare amounts (missing currency or period) can agree separately with
+        # monthly and yearly snapshots. Compare those specific snapshots too.
         for path, prices in summaries.items():
-            if not _subset(data.prices, prices) and not _subset(prices, data.prices):
+            if _cadence_or_currency_conflict(data.prices, prices) or _cadence_or_currency_conflict(
+                prices, data.prices
+            ):
                 return path
     return None
 
@@ -202,8 +216,16 @@ def compare_pricing(texts: dict[str, str], scripts: dict[str, list[str]], budget
     sources = {}
     for path, text in texts.items():
         evidence = sources[path] = _Evidence()
-        for line in text.splitlines():
+        raw_lines = [line.strip() for line in text.splitlines() if line.strip()]
+        idx = 0
+        while idx < len(raw_lines):
             budget.check("Reading pricing text")
+            line = raw_lines[idx]
+            if idx + 1 < len(raw_lines) and _PERIOD_ONLY.fullmatch(raw_lines[idx + 1]) and _MONEY.search(line):
+                line = f"{line} {raw_lines[idx + 1]}"
+                idx += 2
+            else:
+                idx += 1
             evidence.text(line)
     for path, blocks in scripts.items():
         evidence = _Evidence()

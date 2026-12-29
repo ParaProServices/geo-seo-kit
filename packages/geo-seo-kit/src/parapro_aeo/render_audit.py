@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 from typing import NamedTuple
@@ -58,6 +59,8 @@ _BLOCKS = set(
     "article aside br div dl dt dd footer header h1 h2 h3 h4 h5 h6 li main p section table tr noscript".split()
 )
 _IGNORE = set("script style title svg canvas nav button select textarea del s".split())
+_CONTROL_IGNORE = _IGNORE - {"button"}
+_GENERIC_MIN_WORDS = 3
 _LOADING = re.compile(r"(?:loading|please wait|loading (?:content|data))[\s.…!]*", re.I)
 
 
@@ -67,6 +70,7 @@ class _Gate:
     reason: str
     panel: str = ""
     content: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    explicit: set[tuple[str, str]] = field(default_factory=set)
 
 
 class _Frame(NamedTuple):
@@ -76,6 +80,7 @@ class _Frame(NamedTuple):
     widget: str = ""
     kind: str = ""
     ignore: bool = False
+    button: bool = False
 
 
 def _widget(tag, attrs, hint):
@@ -85,7 +90,7 @@ def _widget(tag, attrs, hint):
         return "suspense"
     if (
         tag == "dialog"
-        or attrs.get("aria-modal") == "true"
+        or attrs.get("aria-modal", "").lower() == "true"
         or re.search(r"\b(modal|dialog|alertdialog)\b", hint)
     ):
         return "modal"
@@ -97,7 +102,7 @@ def _widget(tag, attrs, hint):
 
 
 def _kind(tag, attrs, hint, parent):
-    if tag == "table" or attrs.get("role") in {"grid", "table"} or "comparison-table" in hint:
+    if tag == "table" or attrs.get("role", "").lower() in {"grid", "table"} or "comparison-table" in hint:
         return "comparison_table"
     if parent == "comparison_table":
         return parent
@@ -118,10 +123,13 @@ def _kind(tag, attrs, hint, parent):
 
 def _hidden_reason(tag, attrs, widget, controlled):
     classes = set(attrs.get("class", "").lower().split())
+    aria_hidden = attrs.get("aria-hidden", "").lower()
+    aria_expanded = attrs.get("aria-expanded", "").lower()
+    data_state = attrs.get("data-state", "").lower()
     if _is_hidden_element(attrs):
         if "hidden" in attrs:
             return "hidden"
-        if attrs.get("aria-hidden", "").lower() == "true":
+        if aria_hidden == "true":
             return "aria-hidden"
         return "inline style"
     if tag == "template":
@@ -130,15 +138,15 @@ def _hidden_reason(tag, attrs, widget, controlled):
         return "closed dialog"
     if classes & {"hidden", "is-hidden", "d-none"}:
         return "hidden class"
-    if widget and attrs.get("data-state") in {"closed", "inactive", "collapsed"}:
+    if widget and data_state in {"closed", "inactive", "collapsed"}:
         return "data-state"
-    if widget and tag != "details" and attrs.get("aria-expanded") == "false":
+    if widget and tag != "details" and aria_expanded == "false":
         return "collapsed control"
     if (
         "open" in attrs
         or classes & {"active", "show", "open", "in"}
-        or attrs.get("data-state") in {"open", "active"}
-        or attrs.get("aria-hidden") == "false"
+        or data_state in {"open", "active"}
+        or aria_hidden == "false"
     ):
         return ""
     if classes & {"tab-pane", "collapse", "modal"}:
@@ -149,21 +157,22 @@ def _hidden_reason(tag, attrs, widget, controlled):
 
 
 def _control_kind(attrs):
-    if attrs.get("role") == "tab" and attrs.get("aria-selected") == "false":
+    if attrs.get("role", "").lower() == "tab" and attrs.get("aria-selected", "").lower() == "false":
         return "tab"
-    if attrs.get("aria-expanded") == "false":
-        return "modal" if attrs.get("aria-haspopup") == "dialog" else "accordion"
+    if attrs.get("aria-expanded", "").lower() == "false":
+        return "modal" if attrs.get("aria-haspopup", "").lower() == "dialog" else "accordion"
     return ""
 
 
 def _shell(tag, attrs, hint):
+    data_suspense = attrs["data-suspense"].lower() if "data-suspense" in attrs else None
     if (tag == "template" and attrs.get("id", "").startswith("B:")) or (
-        attrs.get("data-suspense") in {"", "pending", "loading", "fallback"} or "suspense-fallback" in hint
+        data_suspense in {"", "pending", "loading", "fallback"} or "suspense-fallback" in hint
     ):
         return "suspense"
     if (
         tag == "client-only"
-        or attrs.get("data-ssr") == "false"
+        or attrs.get("data-ssr", "").lower() == "false"
         or "client-only" in hint
         or ("data-client-only" in attrs and attrs["data-client-only"].lower() != "false")
         or attrs.get("data-dgst") == "BAILOUT_TO_CLIENT_SIDE_RENDERING"
@@ -176,18 +185,56 @@ def _normalized(text):
     return " ".join(text.casefold().split())
 
 
+class _ControlCollector(HTMLParser):
+    def __init__(self, budget: DeadlineBudget):
+        super().__init__()
+        self.budget = budget
+        self.controls: dict[str, tuple[str, int]] = {}
+        self.ignore_stack: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.budget.check("Scanning HTML controls")
+        if self.ignore_stack or tag in _CONTROL_IGNORE:
+            if tag not in HTML_VOID_TAGS:
+                self.ignore_stack.append(tag)
+            return
+        a = {k: (v or "").strip() for k, v in attrs}
+        control = _control_kind(a)
+        if control:
+            line = self.getpos()[0]
+            for target in a.get("aria-controls", "").split():
+                self.controls[target] = (control, line)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.ignore_stack) - 1, -1, -1):
+            if self.ignore_stack[index] == tag:
+                del self.ignore_stack[index:]
+                break
+
+
+def _collect_controls(html: str, budget: DeadlineBudget) -> dict[str, tuple[str, int]]:
+    collector = _ControlCollector(budget)
+    try:
+        collector.feed(html)
+        collector.close()
+    except (AssertionError, RecursionError) as exc:
+        raise ValueError("Malformed HTML in render audit") from exc
+    return collector.controls
+
+
 class _Document(JsonLdHtmlParser):
     def __init__(self, html: str, budget: DeadlineBudget):
         super().__init__()
         self.budget = budget
         self.visible: list[str] = []
+        self.pricing_extras: list[str] = []
         self.gates: list[_Gate] = []
         self.shells: list[tuple[int, str]] = []
         self.pending_template = False
-        self.controls: dict[str, tuple[str, int]] = {}
         self.targets: set[str] = set()
         self.scripts: list[str] = []
         prescreen_html_markup(html, max_chars=MAX_CHARS)
+        self.controls: dict[str, tuple[str, int]] = _collect_controls(html, budget)
         try:
             self.feed(html)
             self.close()
@@ -212,18 +259,19 @@ class _Document(JsonLdHtmlParser):
         self._begin_jsonld_if_applicable(tag, a)
         if tag in _BLOCKS or tag in {"td", "th"}:
             self.handle_data("\n" if tag in _BLOCKS else " ")
-        if not parent.ignore:
-            control = _control_kind(a)
-            if control:
-                for target in a.get("aria-controls", "").split():
-                    self.controls[target] = (control, line)
-            if a.get("id"):
-                self.targets.add(a["id"])
+        if not parent.ignore and a.get("id"):
+            self.targets.add(a["id"])
         if tag in HTML_VOID_TAGS:
             return
         require(len(self.stack) < 256, "Excessively nested server HTML")
         if parent.ignore or tag in _IGNORE:
-            self.stack.append(_Frame(tag, parent.gate, ignore=True))
+            visible_button = (
+                (tag == "button" and not parent.ignore and not parent.gate and not _is_hidden_element(a))
+                or (parent.button and tag not in _IGNORE and not _is_hidden_element(a))
+            )
+            if visible_button and (tag == "button" or tag in _BLOCKS):
+                self.pricing_extras.append("\n")
+            self.stack.append(_Frame(tag, parent.gate, ignore=True, button=visible_button))
             return
         hint = " ".join(a.get(key, "") for key in ("class", "id", "role", "itemprop", "itemtype")).lower()
         shell = _shell(tag, a, hint)
@@ -236,7 +284,7 @@ class _Document(JsonLdHtmlParser):
         gate = parent.gate
         reason = _hidden_reason(tag, a, widget, controlled)
         if reason and not gate:
-            panel = widget if controlled or a.get("role") == "tabpanel" else ""
+            panel = widget if controlled or a.get("role", "").lower() == "tabpanel" else ""
             gate = _Gate(line, reason, panel)
             self.gates.append(gate)
         if gate and not kind and widget == "accordion":
@@ -248,6 +296,8 @@ class _Document(JsonLdHtmlParser):
     def handle_endtag(self, tag):
         if tag in _BLOCKS:
             self.handle_data("\n")
+        if tag == "button" and self.stack and self.stack[-1].button:
+            self.pricing_extras.append("\n")
         if tag == "script":
             raw = self._flush_jsonld_buffer()
             if raw is not None:
@@ -262,11 +312,15 @@ class _Document(JsonLdHtmlParser):
             return
         frame = self.stack[-1] if self.stack else _Frame("")
         if frame.ignore:
+            if frame.button:
+                self.pricing_extras.append(data)
             return
         if not frame.gate:
             self.visible.append(data)
-        elif frame.kind or frame.widget:
+        else:
             key = (frame.widget or "hidden", frame.kind or "primary_answer")
+            if frame.kind or frame.widget:
+                frame.gate.explicit.add(key)
             frame.gate.content.setdefault(key, []).append(data)
 
     def findings(self, path, text):
@@ -278,6 +332,9 @@ class _Document(JsonLdHtmlParser):
                 lines = [_normalized(line) for line in "".join(parts).splitlines() if line.strip()]
                 body = " ".join(lines)
                 if not body or _LOADING.fullmatch(body):
+                    continue
+                words = len(body.split())
+                if (widget, kind) not in gate.explicit and words < _GENERIC_MIN_WORDS:
                     continue
                 has_body = True
                 if all(line in visible for line in lines):
@@ -295,7 +352,7 @@ class _Document(JsonLdHtmlParser):
                     "line": gate.line,
                     "component": widget,
                     "reason": gate.reason,
-                    "words": len(body.split()),
+                    "words": words,
                     "message": f"Check the {kind.replace('_', ' ')} in the {widget} container ({gate.reason}).",
                     "fix": "Render the answer in visible server HTML or provide an equivalent no-script fallback.",
                 }
@@ -365,7 +422,8 @@ def audit_render(
         if raw is None:
             continue
         doc = _Document(raw, budget)
-        text = texts[path] = "".join(doc.visible)
+        text = "".join(doc.visible)
+        texts[path] = text + ("\n" + "".join(doc.pricing_extras) if doc.pricing_extras else "")
         scripts[path + "#jsonld"] = doc.scripts
         pages[path] = {"visible_words": len(text.split()), "jsonld_blocks": len(doc.scripts)}
         for finding in doc.findings(path, text):

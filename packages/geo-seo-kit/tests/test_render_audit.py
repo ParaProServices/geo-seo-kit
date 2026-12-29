@@ -319,3 +319,63 @@ class RenderAudit(unittest.TestCase):
                 self.assertIn("Refusing linked", err.getvalue())
         self.assertFalse(linked_out.exists())
         self.assertFalse(linked_md.exists())
+
+    def test_generic_hidden_containers_capture_answer_text_and_skip_short_labels(self):
+        for body in (
+            "<div hidden>Switch plans anytime without cancellation fees.</div>",
+            '<section style="display:none"><span>Annual billing saves twenty percent.</span></section>',
+            "<template><li>Unlimited seats are included on every tier.</li></template>",
+        ):
+            with self.subTest(body=body):
+                report = audit_render(html=body)
+                self.assertEqual(codes(report), ["hidden_primary_answer"])
+                self.assertEqual(report["summary"]["high"], 1)
+        self.assertEqual(codes(audit_render(html="<div hidden>Close</div><div hidden>Beta badge</div>")), [])
+
+    def test_block_split_billing_period_and_multi_tier_bare_reference_drift(self):
+        report = audit_render(
+            html="<div>$9</div><div>per month</div>",
+            pricing_md="$9/year",
+        )
+        self.assertEqual(codes(report), ["pricing_mismatch"])
+        self.assertEqual(
+            report["pricing"]["sources"]["/"]["prices"],
+            [{"amount": "9", "currency": "USD", "period": "month"}],
+        )
+        drift = audit_render(
+            html="$9/mo\n$49/mo",
+            pricing_html="<p>$9</p><p>$49</p>",
+            pricing_md="$9/year\n$49/year",
+        )
+        self.assertEqual(codes(drift), ["pricing_mismatch"])
+        self.assertEqual(drift["findings"][0]["reference"], "/")
+
+    def test_panel_before_controlling_button_and_uppercase_aria_states(self):
+        earlier = audit_render(
+            html='<div id="later-panel">This answer precedes its toggle button.</div>'
+            '<button aria-expanded="false" aria-controls="later-panel">Show</button>'
+        )
+        self.assertEqual(codes(earlier), ["hidden_faq_body"])
+        self.assertEqual(earlier["pages"]["/"]["visible_words"], 0)
+        upper = audit_render(
+            html='<div role="TABPANEL" data-state="CLOSED"><p>Hidden tab answer.</p></div>'
+            '<button role="TAB" aria-selected="FALSE" aria-controls="t1">Tab</button>'
+            '<div id="t1"><p>Second hidden tab answer.</p></div>'
+            '<div data-ssr="FALSE"></div>'
+        )
+        self.assertCountEqual(
+            codes(upper),
+            ["hidden_primary_answer", "hidden_primary_answer", "client_only_shell"],
+        )
+
+    def test_button_only_prices_participate_in_parity_without_counting_as_visible_prose(self):
+        report = audit_render(
+            html="<main><p>Choose a tier.</p><button>Start Pro for $29/mo</button></main>",
+            pricing_md="Pro $19/mo",
+        )
+        self.assertEqual(report["pages"]["/"]["visible_words"], 3)
+        self.assertEqual(codes(report), ["pricing_mismatch"])
+        self.assertEqual(
+            report["pricing"]["sources"]["/"]["prices"],
+            [{"amount": "29", "currency": "USD", "period": "month"}],
+        )
