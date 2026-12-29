@@ -173,7 +173,10 @@ class CopyTests(unittest.TestCase):
     def test_install_all_clients_and_repeat(self):
         for client, location in (("claude", ".claude"), ("grok", ".grok"),
                                  ("codex", ".agents"), ("cursor", ".agents"),
-                                 ("antigravity", ".agents"), ("kimi", ".kimi-code")):
+                                 ("antigravity", ".agents"), ("kimi", ".kimi-code"),
+                                 ("copilot", ".github"), ("windsurf", ".windsurf"),
+                                 ("gemini", ".gemini"), ("opencode", ".opencode"),
+                                 ("kiro", ".kiro"), ("hermes", ".hermes")):
             with self.subTest(client=client):
                 result = self.run_script("install.py", client, str(self.project))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -183,6 +186,82 @@ class CopyTests(unittest.TestCase):
                     relative = Path(name) / "SKILL.md"
                     self.assertEqual((folder / relative).read_bytes(),
                                      (self.pack / "skills" / relative).read_bytes())
+
+    def test_preview_and_select_one_skill(self):
+        (self.project / ".git").rmdir()
+        (self.project / ".github").mkdir()
+        folder = self.project / ".github" / "skills"
+        name = "aeo-claim-consistency"
+        args = ("install.py", "copilot", str(self.project), "--skill", name)
+        preview = self.run_script(*args, "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn(name, preview.stdout)
+        self.assertNotIn(v.SUITE, preview.stdout)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertEqual(list(folder.iterdir()), [folder / name])
+        target = folder / name / "SKILL.md"
+        original = target.read_bytes()
+        self.assertIn("0 change", self.run_script(*args, "--dry-run").stdout)
+        self.assertIn("remove", self.run_script(*args, "--uninstall", "--dry-run").stdout)
+        self.assertEqual(target.read_bytes(), original)
+        target.write_bytes(b"local")
+        self.assertEqual(self.run_script(*args, "--dry-run").returncode, 1)
+        self.assertIn("backup", self.run_script(*args, "--upgrade", "--dry-run").stdout)
+        self.assertEqual(target.read_bytes(), b"local")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_invalid_selection_and_incompatible_options(self):
+        for flags in (("--skill", "../outside"), ("--uninstall", "--upgrade")):
+            result = self.run_script("install.py", "kiro", str(self.project), *flags)
+            self.assertEqual(result.returncode, 2)
+        with self.assertRaises(ValueError):
+            installer.install("kiro", self.project, skill="../outside", root=self.pack)
+        self.assertFalse((self.project / ".kiro").exists())
+
+    def test_uninstall_guards_local_files_and_shared_clients(self):
+        args = ("install.py", "cursor", str(self.project), "--uninstall")
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertFalse((self.project / ".agents").exists())
+        folder = installer.install("codex", self.project, root=self.pack)
+        target = folder / v.SKILLS[-1] / "SKILL.md"
+        target.write_bytes(b"my changes")
+        for flags in ((), ("--force",), ("--dry-run",)):
+            result = self.run_script(*args, *flags)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("modified", result.stderr)
+            self.assertTrue((folder / v.SUITE / "SKILL.md").exists())
+            self.assertEqual(target.read_bytes(), b"my changes")
+        installer.install("cursor", self.project, root=self.pack, upgrade=True)
+        note = target.with_name("local.txt")
+        note.write_bytes(b"keep")
+        self.assertEqual(self.run_script(*args, "--skill", v.SUITE).returncode, 0)
+        self.assertFalse((folder / v.SUITE).exists())
+        self.assertTrue(target.exists())
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertEqual(list(folder.iterdir()), [target.parent])
+        self.assertEqual(note.read_bytes(), b"keep")
+        self.assertEqual(target.with_name("SKILL.md.bak").read_bytes(), b"my changes")
+        self.assertFalse(target.exists())
+
+    def test_uninstall_refuses_links_and_rolls_back_failed_removals(self):
+        folder = installer.install("gemini", self.project, root=self.pack)
+        linked = folder / v.SKILLS[-1]
+        with patch.object(installer, "is_linked", side_effect=lambda path: path == linked), self.assertRaises(ValueError):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        original_unlink = Path.unlink
+
+        def fail_second(path, **kwargs):
+            if path == folder / v.SKILLS[1] / "SKILL.md":
+                raise OSError("locked file")
+            return original_unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", fail_second), self.assertRaises(OSError):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        for name in v.SKILLS:
+            target = folder / name / "SKILL.md"
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), (self.pack / "skills" / name / "SKILL.md").read_bytes())
 
     def test_project_root_guard_and_force(self):
         # S6: non-project directory is refused unless --force is passed

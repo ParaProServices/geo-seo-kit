@@ -33,10 +33,27 @@ The [source installer](install.py) accepts the same arguments as `geo-seo-skills
 | Cursor | `python install.py cursor /path/to/your/project` | `.agents/skills/` |
 | Antigravity | `python install.py antigravity /path/to/your/project` | `.agents/skills/` |
 | Kimi Code | `python install.py kimi /path/to/your/project` | `.kimi-code/skills/` |
+| GitHub Copilot | `python install.py copilot /path/to/your/project` | `.github/skills/` |
+| Windsurf | `python install.py windsurf /path/to/your/project` | `.windsurf/skills/` |
+| Gemini CLI | `python install.py gemini /path/to/your/project` | `.gemini/skills/` |
+| OpenCode | `python install.py opencode /path/to/your/project` | `.opencode/skills/` |
+| Kiro | `python install.py kiro /path/to/your/project` | `.kiro/skills/` |
+| Hermes | `python install.py hermes /path/to/your/project` | `.hermes/skills/` |
 
-Codex, Cursor and Antigravity share `.agents/skills/` (which Grok CLI also scans as a compatibility directory). The [installer](install.py) checks the shipped files first, refuses directories that do not look like a project root unless `--force` is passed, accepts identical files, and stops before overwriting differing local edits unless `--upgrade` is passed (which writes a `SKILL.md.bak` backup first). Keep all eight sibling folders together so the suite can follow its links.
+The installer only writes under the supplied project. For Hermes, add the absolute path of the project's `.hermes/skills` to `skills.external_dirs` in your Hermes configuration for discovery. Codex, Cursor and Antigravity share `.agents/skills/`, so changes affect all three.
 
-**Manual install fallback (no Python required):** copy all eight folders under `skills/` directly into `<project>/<Project directory>/` from the table above.
+```sh
+geo-seo-skills-install cursor . --dry-run
+geo-seo-skills-install cursor . --skill aeo-claim-consistency
+geo-seo-skills-install cursor . --uninstall --skill aeo-claim-consistency --dry-run
+```
+
+- `--dry-run` checks for conflicts and previews changes without writing. Omit `--skill` to operate on the entire pack. Keep the full pack together when using the suite's relative links.
+- `--upgrade` backs up differing files to `SKILL.md.bak` before replacement. Identical files are left alone.
+- `--uninstall` skips missing files and refuses the whole operation if any selected file differs from the shipped copy. Backups and unrelated files stay in place. Only empty skill directories are removed.
+- `--force` bypasses the project marker check only. It cannot override a local edit.
+
+For manual installation, copy the folders under `skills/` into the project directory listed above.
 
 **Verify loading:** open a fresh session in your project and list skills (for example, check that `aeo-audit-suite`, `aeo-extractability-audit`, `aeo-claim-consistency`, `aeo-llm-hallucination-audit`, `aeo-source-freshness-watch`, `aeo-citation-outreach-ops` `aeo-web-credibility-trust` and `aeo-recursive-buyer-panel` appear in the client's skill list or slash-command menu).
 
