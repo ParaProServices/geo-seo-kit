@@ -22,8 +22,6 @@ SOV_FIELDS = [
     "engine",
     "runs",
     "previous_runs",
-    "common_prompt_count",
-    "excluded_unmatched_prompts",
     *(
         f"{metric}_{suffix}"
         for metric in SOV_METRICS
@@ -31,6 +29,8 @@ SOV_FIELDS = [
     ),
     "top_third_party_domains",
     "brand_top_third_party_domains",
+    "common_prompt_count",
+    "excluded_unmatched_prompts",
 ]
 
 
@@ -89,7 +89,9 @@ def sov_report(changes, hosts, engines):
         "Each percentage uses observed answers for that brand and engine. "
         "Placed includes repeat citations to same-brand placements live on the run date.",
         "Parentheses show change in percentage points from the preceding UTC week. "
-        "n/a means missing evidence. Prompt mix can change.",
+        "n/a means missing evidence. "
+        "Week-over-week delta_pp compares common prompts shared across both adjacent weeks, "
+        "while each week's rate reflects all prompts observed that week.",
         "Top five external hosts by answers citing each, counted once per answer. "
         "All tracked domains and their subdomains are excluded.",
         "",

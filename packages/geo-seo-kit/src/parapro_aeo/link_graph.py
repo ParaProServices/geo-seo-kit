@@ -116,18 +116,66 @@ def _collect_graph_links(pages, nodes, ordered_urls, noindex, canonicals, outbou
                 anchors[anchor].add(t)
 
 
-def _path_proximity(hub: str, targets: list[str]) -> int:
-    hub_parts = [p for p in urlsplit(hub).path.split("/") if p]
-    best = 0
-    for target in targets:
-        target_parts = [p for p in urlsplit(target).path.split("/") if p]
-        shared = 0
-        for left, right in zip(hub_parts, target_parts):
-            if left != right:
-                break
-            shared += 1
-        best = max(best, shared)
-    return best
+def _shared_prefix_len(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    shared = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        shared += 1
+    return shared
+
+
+def _build_hub_index(
+    sorted_nodes: list[str],
+    depth: dict[str, int],
+    outbound: dict[str, set[str]],
+    inbound: dict[str, set[str]],
+    noindex_nodes: set[str],
+) -> tuple[list[str], dict[str, tuple[str, ...]], dict[tuple[str, ...], list[str]]]:
+    reachable_hubs = sorted(
+        (u for u in sorted_nodes if u in depth and u not in noindex_nodes),
+        key=lambda u: (-(len(inbound.get(u, ())) + len(outbound.get(u, ()))), depth[u], u),
+    )
+    hub_parts = {h: tuple(p for p in urlsplit(h).path.split("/") if p) for h in reachable_hubs}
+    prefix_index: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for h in reachable_hubs:
+        parts = hub_parts[h]
+        for end in range(len(parts) + 1):
+            bucket = prefix_index[parts[:end]]
+            if len(bucket) < 8:
+                bucket.append(h)
+    return reachable_hubs, hub_parts, prefix_index
+
+
+def _rank_cluster_hubs(
+    targets: list[str],
+    outbound: dict[str, set[str]],
+    depth: dict[str, int],
+    inbound: dict[str, set[str]],
+    hub_parts: dict[str, tuple[str, ...]],
+    prefix_index: dict[tuple[str, ...], list[str]],
+) -> list[str]:
+    if not targets or () not in prefix_index:
+        return []
+    target_parts = [tuple(p for p in urlsplit(t).path.split("/") if p) for t in targets]
+    candidates: list[str] = []
+    seen_cands: set[str] = set()
+    for parts in target_parts:
+        for end in range(len(parts), -1, -1):
+            for h in prefix_index.get(parts[:end], ()):
+                if h not in seen_cands:
+                    seen_cands.add(h)
+                    candidates.append(h)
+    filtered = [h for h in candidates if any(p not in outbound.get(h, ()) for p in targets)]
+    filtered.sort(
+        key=lambda h: (
+            -max(_shared_prefix_len(hub_parts[h], tp) for tp in target_parts),
+            -(len(inbound.get(h, ())) + len(outbound.get(h, ()))),
+            depth[h],
+            h,
+        )
+    )
+    return filtered[:3]
 
 
 def _cluster_unreachable(
@@ -138,9 +186,8 @@ def _cluster_unreachable(
     noindex_nodes: set[str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Group unreachable pages into connected components and rank reachable hubs to link from."""
-    reachable_hubs = sorted(
-        (u for u in sorted_nodes if u in depth and u not in noindex_nodes),
-        key=lambda u: (-(len(inbound.get(u, ())) + len(outbound.get(u, ()))), depth[u], u),
+    reachable_hubs, hub_parts, prefix_index = _build_hub_index(
+        sorted_nodes, depth, outbound, inbound, noindex_nodes
     )
     unreachable = {u for u in sorted_nodes if u not in depth}
     seen: set[str] = set()
@@ -161,14 +208,9 @@ def _cluster_unreachable(
                     queue.append(nxt)
         comp.sort()
         comp_set = set(comp)
-        hubs = sorted(
-            (h for h in reachable_hubs if any(p not in outbound.get(h, ()) for p in comp)),
-            key=lambda h: (
-                -_path_proximity(h, comp),
-                -(len(inbound.get(h, ())) + len(outbound.get(h, ()))),
-                depth[h],
-                h,
-            ),
+        indexable_targets = [p for p in comp if p not in noindex_nodes]
+        hubs = _rank_cluster_hubs(
+            indexable_targets, outbound, depth, inbound, hub_parts, prefix_index
         )
         entries = [u for u in comp if not (inbound.get(u, set()) & comp_set)]
         clusters.append(
@@ -176,7 +218,7 @@ def _cluster_unreachable(
                 "pages": comp,
                 "size": len(comp),
                 "entry_points": entries or comp[:1],
-                "suggested_hubs": hubs[:3],
+                "suggested_hubs": hubs,
             }
         )
     clusters.sort(key=lambda c: (-c["size"], c["pages"][0]))

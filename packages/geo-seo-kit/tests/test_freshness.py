@@ -259,6 +259,10 @@ class FreshnessTests(unittest.TestCase):
             rich_err = freshness.capture(self.sources, rich_base)["diff"][0]
             self.assertEqual(rich_err["state"], "error")
             self.assertEqual(rich_err["change_reasons"], ["status_changed"])
+        with patch.object(freshness, "get", side_effect=OSError("connection refused")):
+            net_err = freshness.capture(self.sources, rich_base)["diff"][0]
+            self.assertEqual(net_err["state"], "error")
+            self.assertEqual(net_err["change_reasons"], ["fetch_failed"])
         base["sources"][0]["sha256"] = "invalid"
         with self.assertRaises(ValueError):
             capture(base)

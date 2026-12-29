@@ -167,6 +167,37 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(groups), 1)
         self.assertIn("V11.hreflang", [f["code"] for f in groups[0]["findings"]])
 
+        # Multiple hreflang codes pointing to the same URL (e.g. en + en-us -> /en/guide) must pass cleanly.
+        alias_hrefs = {
+            "en": [urls["en"]],
+            "en-us": [urls["en"]],
+            "es": [urls["es"]],
+            "x-default": [urls["en"]],
+        }
+        alias_sides = []
+        for lang in ("en", "es"):
+            p = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            p.update(url=urls[lang], final_url=urls[lang], hreflang=dict(alias_hrefs))
+            p["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            alias_sides.append(p)
+        self.assertEqual(lint.parity(alias_sides)[0]["findings"], [])
+
+        # Regional subtags (pt-br) with matching html lang="pt-br" and reciprocal hreflang="pt-br" must pass cleanly.
+        pt_urls = {
+            "en": "https://atlas.invalid/en/guide",
+            "es": "https://atlas.invalid/es/guide",
+            "pt-br": "https://atlas.invalid/pt-br/guide",
+        }
+        pt_hrefs = {k: [v] for k, v in {**pt_urls, "x-default": pt_urls["en"]}.items()}
+        pt_sides = []
+        for lang, url in pt_urls.items():
+            p = self.page(f"<html lang='{lang}'><h1>Atlas</h1></html>")
+            p.update(url=url, final_url=url, hreflang=dict(pt_hrefs))
+            p["schema"].update(inLanguage=[lang], language_nodes=[[lang]])
+            pt_sides.append(p)
+        self.assertEqual(lint.parity(pt_sides, ("en", "es", "pt-br"))[0]["findings"], [])
+        self.assertEqual(lint.parity(pt_sides)[0]["findings"], [])
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(

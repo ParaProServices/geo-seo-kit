@@ -157,13 +157,19 @@ class LedgerTests(unittest.TestCase):
             {"run_date_utc": "2026-01-12", "brand": "atlas", "engine": "demo", "prompt_id": "p3",
              "brand_mentioned": True, "brand_recommended": True, "brand_cited_directly": False, "placed_urls": [], "cited_urls": ""},
         ]
-        rows, _, csv_text = sov.sov_report(changes, HOSTS, ENGINES)
+        rows, md_text, csv_text = sov.sov_report(changes, HOSTS, ENGINES)
         week2 = next(r for r in rows if r["week_start_utc"] == "2026-01-12")
         self.assertEqual(week2["common_prompt_count"], 2)
         self.assertEqual(week2["excluded_unmatched_prompts"], 1)
         self.assertEqual(week2["mention_rate_pct"], "66.67")
         self.assertEqual(week2["mention_delta_pp"], "0.00")
-        self.assertIn("common_prompt_count", csv_text.splitlines()[0])
+        self.assertEqual(
+            csv_text.splitlines()[0].split(",")[-2:],
+            ["common_prompt_count", "excluded_unmatched_prompts"],
+        )
+        self.assertEqual(sov.SOV_FIELDS[-2:], ["common_prompt_count", "excluded_unmatched_prompts"])
+        self.assertIn("delta_pp compares common prompts shared across both adjacent weeks", md_text)
+        self.assertNotIn("Prompt mix can change.", md_text)
 
         # Duplicate runs of one prompt in week 1 must not skew per-prompt common delta.
         dup_changes = [

@@ -706,7 +706,7 @@ def _change_reasons(state: str, before: dict | None, row: dict | None, drift: li
     if state == "removed":
         return ["removed"]
     if state == "error":
-        return ["status_changed"]
+        return ["status_changed"] if row and row.get("http_status") is not None else ["fetch_failed"]
     if before is None or row is None:
         return [state]
     reasons: list[str] = []
@@ -720,7 +720,7 @@ def _change_reasons(state: str, before: dict | None, row: dict | None, drift: li
         reasons.append("last_modified_changed")
     if row.get("content_type") != before.get("content_type"):
         reasons.append("content_type_changed")
-    if row.get("http_status") != before.get("http_status") or ("error" in row and state == "error"):
+    if row.get("http_status") != before.get("http_status"):
         reasons.append("status_changed")
     return reasons or [state]
 
