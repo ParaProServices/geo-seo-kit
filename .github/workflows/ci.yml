@@ -65,7 +65,16 @@ jobs:
         working-directory: packages/geo-seo-cron
         env:
           PYTHONPATH: src:../geo-seo-kit/src
-        run: python -B -m unittest discover -s tests -v
+        run: |
+          python -B -c "from parapro_aeo_langgraph.graph import HAS_LANGGRAPH; assert HAS_LANGGRAPH is False"
+          python -B -m unittest discover -s tests -v
+      - name: Run geo-seo-cron tests (HAS_LANGGRAPH=True)
+        run: |
+          python -m venv "$RUNNER_TEMP/cron-langgraph"
+          source "$RUNNER_TEMP/cron-langgraph/bin/activate"
+          python -m pip install -e "./packages/geo-seo-cron[langgraph]" -e ./packages/geo-seo-kit
+          python -B -c "from parapro_aeo_langgraph.graph import HAS_LANGGRAPH; assert HAS_LANGGRAPH is True"
+          python -B -m unittest discover -s packages/geo-seo-cron/tests -v
       - name: Install Studio and test-only SDKs
         run: |
           python -m pip install ./packages/geo-seo-kit ./packages/geo-seo-mcp ./packages/geo-seo-studio pytest playwright==1.65.3 ag-ui-protocol==1.0.0

@@ -1,0 +1,45 @@
+name: Weekly geo-seo audit
+
+on:
+  schedule:
+    - cron: "7 7 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: geo-seo-cron-weekly
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    # Restrict this group to the trusted workflow and a single persistent host.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on:
+      group: geo-seo-cron
+      labels: linux
+    timeout-minutes: 10
+    outputs:
+      audit_exit: ${{ steps.weekly.outputs.audit_exit }}
+    steps:
+      - name: Compare local evidence with the last completed week
+        id: weekly
+        shell: bash
+        env:
+          PYTHONNOUSERSITE: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          umask 077
+          rc=0
+          /opt/geo-seo-cron/bin/geo-seo-cron-run \
+            --config /etc/geo-seo-cron/run_config.json \
+            --out-dir /var/lib/geo-seo-cron \
+            --lock-timeout 30 --force-stale-lock || rc=$?
+          echo "audit_exit=$rc" >> "$GITHUB_OUTPUT"
+          case "$rc" in
+            0) echo "Weekly audit completed." ;;
+            3) echo "::warning::Human review required. Check pending approvals and regressions." ;;
+            4) echo "::error::Budget exhausted. Inspect the local partial digest."; exit 4 ;;
+            5) echo "::warning::Regression detected. Inspect the local weekly digest." ;;
+            *) echo "::error::Weekly audit failed with exit $rc."; exit "$rc" ;;
+          esac

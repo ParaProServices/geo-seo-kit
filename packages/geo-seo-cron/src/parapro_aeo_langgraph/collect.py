@@ -1,4 +1,4 @@
-"""Offline adapter that builds a validated run_config.json from aeo-kit outputs."""
+"""Offline adapter that builds a validated run_config.json from geo-seo outputs."""
 
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -12,7 +12,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from .state import initial_state, prior_week, usd_to_micros_floor
+from . import __version__
+from .evidence import audit_labels, lint_labels, pair_labels
+from .state import AUDIT_SOURCES, initial_state, prior_week, usd_to_micros_floor
 
 MAX_BYTES = 8 * 1024 * 1024
 _ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -46,10 +48,12 @@ def _parse_decimal_arg(raw: str) -> Decimal:
 
 
 def _reject_network_path(path: Path) -> None:
-    if path.as_posix().startswith("//") or str(path).startswith("\\\\"):
+    raw, posix = str(path), path.as_posix()
+    if posix.startswith(("//", "/??/")) or raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for inputs and output")
     resolved = path.resolve()
-    if resolved.as_posix().startswith("//") or str(resolved).startswith("\\\\"):
+    res_raw, res_posix = str(resolved), resolved.as_posix()
+    if res_posix.startswith(("//", "/??/")) or res_raw.startswith(("\\\\", "\\??\\")):
         raise ValueError("use local paths for inputs and output")
 
 
@@ -66,6 +70,8 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _read_json(path: Path) -> Any:
     _reject_network_path(path)
+    if _is_linked(path):
+        raise ValueError(f"refusing to read linked input {path}")
     with path.open("rb") as handle:
         raw = handle.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
@@ -84,16 +90,18 @@ def _first_str(*values: Any) -> str:
     return ""
 
 
-def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    """Convert an aeo-kit lint JSON report or page list into runner page records and URLs missing a claims mapping."""
+def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str], set[str]]:
+    """Return pages, URLs missing explicit claims, and normalized lint findings."""
+    findings: set[str] = set()
     if isinstance(data, dict) and isinstance(data.get("pages"), list):
         items = data["pages"]
+        findings.update(pair_labels(data))
     elif isinstance(data, list):
         items = data
     elif isinstance(data, dict):
         items = [data]
     else:
-        raise ValueError("lint-json must be an aeo-kit report object or array of page objects")
+        raise ValueError("lint-json must be a geo-seo report object or array of page objects")
     if not items:
         raise ValueError("lint-json contains no pages")
     pages: list[dict[str, Any]] = []
@@ -105,8 +113,9 @@ def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
         if not isinstance(url, str) or not url.strip():
             raise ValueError("lint-json entry is missing url/final_url")
         clean_url = url.strip()
-        metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else {}
-        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        findings.update(lint_labels(item, clean_url))
+        metrics = item["metrics"] if isinstance(item.get("metrics"), dict) else {}
+        meta = item["metadata"] if isinstance(item.get("metadata"), dict) else {}
         title = _first_str(item.get("title"), metrics.get("title"), meta.get("title"))
         description = _first_str(
             item.get("description"), metrics.get("description"), meta.get("description")
@@ -134,7 +143,7 @@ def _parse_lint_pages(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
                 "claims": claims,
             }
         )
-    return pages, missing_claims_urls
+    return pages, missing_claims_urls, findings
 
 
 def _sov_from_tracker(state: Any, brand: str, week: str) -> tuple[int, int]:
@@ -203,6 +212,7 @@ def build_config(
     week: str,
     run_id: str | None = None,
     lint_files: list[Path] | None = None,
+    audit_files: dict[str, list[Path]] | None = None,
     expected_claims_file: Path | None = None,
     tracker_state_file: Path | None = None,
     brand: str | None = None,
@@ -216,10 +226,20 @@ def build_config(
     prior_week(week)
     pages: list[dict[str, Any]] = []
     missing_claims_urls: list[str] = []
+    findings: set[str] = set()
     for path in lint_files or []:
-        parsed_pages, missing_urls = _parse_lint_pages(_read_json(path))
+        parsed_pages, missing_urls, labels = _parse_lint_pages(_read_json(path))
         pages.extend(parsed_pages)
         missing_claims_urls.extend(missing_urls)
+        findings.update(labels)
+    sources = {"lint": sorted(findings)} if findings else {}
+    for source, paths in (audit_files or {}).items():
+        if source not in AUDIT_SOURCES:
+            raise ValueError(f"unknown audit source: {source}")
+        if paths:
+            sources[source] = sorted({
+                label for path in paths for label in audit_labels(source, _read_json(path))
+            })
     expected_claims: dict[str, str] = {}
     if expected_claims_file is not None:
         raw_claims = _read_json(expected_claims_file)
@@ -254,6 +274,8 @@ def build_config(
         "max_cost_micros": max_cost_micros,
         "proposed_actions": list(proposed_actions or []),
     }
+    if sources:
+        cfg["source_findings"] = sources
     # Validate through the exact runner boundary before returning.
     initial_state(cfg)
     return cfg
@@ -261,7 +283,7 @@ def build_config(
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     _reject_network_path(path)
-    if _is_linked(path) or _is_linked(path.parent):
+    if _is_linked(path):
         raise ValueError(f"refusing to write to linked path {path}")
     raw = (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if len(raw) > MAX_BYTES:
@@ -291,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Build a validated run_config.json for geo-seo-cron-run from local geo-seo outputs.",
         allow_abbrev=False,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--monitor-id", required=True, help="Stable monitor identifier")
     parser.add_argument("--week", required=True, help="Target ISO week (YYYY-Www)")
     parser.add_argument("--run-id", help="Unique run identifier (defaults to <monitor-id>-<week>)")
@@ -301,6 +324,11 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="Path to geo-seo lint JSON output or page array (repeatable)",
     )
+    for source in AUDIT_SOURCES:
+        parser.add_argument(
+            f"--{source}-json", type=Path, action="append", default=[],
+            help=f"Optional local geo-seo {source} report (repeatable)",
+        )
     parser.add_argument("--expected-claims", type=Path, help="JSON object of expected claims")
     parser.add_argument("--tracker-state", type=Path, help="Optional geo-seo tracker state.json for SOV counts")
     parser.add_argument("--brand", help="Brand ID in tracker state.json (required with --tracker-state)")
@@ -326,17 +354,23 @@ def main(argv: list[str] | None = None) -> int:
         else:
             max_cost_micros = 0 if args.max_cost_micros is None else args.max_cost_micros
         _reject_network_path(args.out)
-        for p in (*args.lint_json, args.expected_claims, args.tracker_state):
-            if p is not None:
-                _reject_network_path(p)
-        inputs = [p.resolve() for p in (*args.lint_json, args.expected_claims, args.tracker_state) if p]
-        if args.out.resolve() in inputs:
-            raise ValueError("--out must not overwrite an input file")
+        audit_files = {
+            source: getattr(args, source.replace("-", "_") + "_json")
+            for source in AUDIT_SOURCES
+        }
+        reports = [path for paths in audit_files.values() for path in paths]
+        output = args.out.resolve()
+        for path in (*args.lint_json, *reports, args.expected_claims, args.tracker_state):
+            if path is not None:
+                _reject_network_path(path)
+                if path.resolve() == output:
+                    raise ValueError("--out must not overwrite an input file")
         cfg = build_config(
             monitor_id=args.monitor_id,
             week=args.week,
             run_id=args.run_id,
             lint_files=args.lint_json,
+            audit_files=audit_files,
             expected_claims_file=args.expected_claims,
             tracker_state_file=args.tracker_state,
             brand=args.brand,

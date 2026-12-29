@@ -28,3 +28,11 @@ aeo-cron-collect = "parapro_aeo_langgraph.collect:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.data-files]
+"share/geo-seo-cron/examples" = [
+    "examples/run_config.json",
+    "examples/geo-seo-cron.service",
+    "examples/geo-seo-cron.timer",
+    "examples/geo-seo-cron.yml",
+]

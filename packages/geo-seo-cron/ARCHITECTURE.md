@@ -9,7 +9,7 @@
 | Initial setup and choosing target pages | Operator with Claude Code, Grok CLI, Codex, Antigravity, or Cursor | The operator explains the goal and the model uses thin CLI or MCP tools to inspect the current configuration. | Confirm scope and reviewed facts. |
 | Dashboard navigation and changed web UIs | Interactive frontier model following an adaptive `SKILL.md` | Read the current screen, identify controls by meaning, and verify each result. Reinspect the UI when labels or layout change. | Stop when evidence is ambiguous or a write would be required. |
 | Investigating a regression and fixing code | Frontier model with repository tools, tests, and local diffs | Explain the evidence, prepare a local patch, and rerun checks in context. | Review the diff before a separate PR or release decision. |
-| Weekly audit from a fresh export | Scheduler invoking `aeo-cron-run` | Fixed checks, stable history, explicit ceilings, and reproducible reports. | Choose budgets and the collection scope in advance. |
+| Weekly audit from a fresh export | Scheduler invoking `geo-seo-cron-run` | Fixed checks, stable history, explicit ceilings, and reproducible reports. | Choose budgets and the collection scope in advance. |
 | Weekly regression alerts and queued actions | Optional LangGraph with an injected saver | Inspect per-stage state and pause at a real interrupt. The scheduler can distinguish a regression from an incomplete audit. | Review the local digest. Any outbound action needs separate explicit authorization. |
 
 ### Keep the interactive tools thin
@@ -47,12 +47,12 @@ Both engines share the same checks, budget guard, and review preparation. The CL
 | Stage | Evidence and decision |
 | --- | --- |
 | Freshness | SHA-256 of each normalized page record with sorted keys. Compare exact URLs to identify added, removed, changed, and unchanged pages. A change alone says nothing about accuracy. |
-| Lint | Flag missing or blank title, description, and text. |
+| Lint | Flag missing or blank title, description, and text. Include normalized kit lint codes and any brand, schema, Markdown parity, or CWV findings supplied by the collector. These labels are separate from the page fingerprints. |
 | Conflicts | Flag a claim name when pages supply different string values for it. |
 | Accuracy | Report missing or unequal values against the supplied reviewed expectations. The result depends on those expectations. |
 | Voice | Divide brand mentions by all mentions. Display whole basis points rounded down. A zero denominator means no sample. Compare ratios by integer cross multiplication before display rounding. |
 
-New lint, conflict, or accuracy findings, removed pages, lost share of voice, and a missing previously available sample count as regressions. The scheduler receives a local exit signal. The job never sends an alert itself. Use the [exit-code table](README.md#interpret-the-results) to route the result to an operator.
+New lint, audit, conflict, or accuracy findings, removed pages, lost share of voice, and a missing previously available sample count as regressions. Each optional audit is compared only with labels from the same source. Earlier version 1 digests without `audit_findings` supply an empty set. The scheduler receives a local exit signal. The job never sends an alert itself. Use the [exit-code table](README.md#interpret-the-results) to route the result to an operator.
 
 ### Fail closed
 
