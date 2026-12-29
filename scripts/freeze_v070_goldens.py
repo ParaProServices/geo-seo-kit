@@ -191,6 +191,14 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
             ],
             "own_domain": "example.com",
         },
+        "aeo_analyze_bing_ai": {
+            "queries_csv": "Grounding Query,Citations\nexample guide,12\n",
+            "pages_csv": "Page,Citations\nhttps://example.com/guide,12\n",
+        },
+        "aeo_analyze_gsc_genai": {
+            "genai": [{"content": "Page,Clicks,Impressions\nhttps://example.com/guide,0,80\n"}],
+            "organic": [{"content": "Page,Clicks\nhttps://example.com/guide,0\n"}],
+        },
         "aeo_audit_conversion_readiness": {
             "pages": [
                 {"url": "https://example.com/guide", "html": SAMPLE_HTML, "page_type": "landing"},

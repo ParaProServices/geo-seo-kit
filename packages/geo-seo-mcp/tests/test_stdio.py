@@ -26,6 +26,8 @@ EXPECTED = {
     "aeo_audit_buyer_panel",
     "aeo_analyze_cohort_retention",
     "aeo_analyze_backlink_gap",
+    "aeo_analyze_bing_ai",
+    "aeo_analyze_gsc_genai",
     "aeo_lint_html",
     "aeo_lint_url",
     "aeo_check_brand_claims",
@@ -423,7 +425,7 @@ class LivePipes(unittest.TestCase):
         for flag, expected in (
             ("--version", "geo-seo-mcp"),
             ("--help", "Usage:"),
-            ("--self-test", "OK 32 tools"),
+            ("--self-test", "OK 34 tools"),
         ):
             proc = subprocess.run(
                 [sys.executable, "-B", "-m", "parapro_aeo_mcp", flag],

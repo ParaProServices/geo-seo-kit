@@ -53,7 +53,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
         self.assertEqual(__version__, "1.3.0")
-        self.assertEqual(len(cli.COMMANDS), 40)
+        self.assertEqual(len(cli.COMMANDS), 42)
         help_text = self.invoke("--help")
         for name in (
             "lint",

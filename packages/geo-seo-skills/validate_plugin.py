@@ -54,9 +54,9 @@ from typing import Any
 
 EXPECTED_VERSION = "1.3.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
-REQUIRED_TOOL_PHRASE = "32-tool read-only stdio MCP server (30 offline + 2 opt-in network)"
+REQUIRED_TOOL_PHRASE = "34-tool read-only stdio MCP server (32 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
-FORBIDDEN_STALE_PHRASES = ("31-tool", "30-tool", "26-tool", "24-tool", "Zero-runtime-dependency")
+FORBIDDEN_STALE_PHRASES = ("32-tool", "31-tool", "30-tool", "26-tool", "24-tool", "Zero-runtime-dependency")
 
 EXPECTED_SKILL_ROOTS = [
     "./packages/geo-seo-skills/skills",
@@ -124,9 +124,12 @@ APPROVED_MCP_TOOLS = frozenset(
         "aeo_audit_buyer_panel",
         # Bing Webmaster Tools competitor backlink-gap CSV analyzer (offline)
         "aeo_analyze_backlink_gap",
+        # Bing AI Performance and Search Console generative AI exports (offline)
+        "aeo_analyze_bing_ai",
+        "aeo_analyze_gsc_genai",
     }
 )
-assert len(APPROVED_MCP_TOOLS) == 32
+assert len(APPROVED_MCP_TOOLS) == 34
 
 APPROVED_QUALIFIED_MCP_TOOLS = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS)
 APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS
@@ -727,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 32-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 34-tool allowlist, 4 commands, 4 read-only agents)")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")
