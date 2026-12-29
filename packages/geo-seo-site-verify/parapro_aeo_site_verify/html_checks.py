@@ -326,6 +326,7 @@ class Page(HTMLParser):
         self.body = False
         self.late_metadata = False
         self.noindex = False
+        self.google_noindex_meta = False
         self.noarchive_meta = False
         self.ai_grounding_meta = None
 
@@ -348,6 +349,8 @@ class Page(HTMLParser):
                     or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
                 ):
                     self.ai_grounding_meta = ag
+            elif mname == "googlebot":
+                self.google_noindex_meta |= self.facade._has_noindex(mcontent, is_header=False)
             elif mname == "bingbot":
                 na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
                 self.noarchive_meta |= na
@@ -577,6 +580,7 @@ class Page(HTMLParser):
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
             "links_truncated": self.links_truncated,
             "noindex_meta": self.noindex,
+            **({"google_noindex_meta": True} if self.google_noindex_meta else {}),
             "noarchive_meta": self.noarchive_meta,
             "ai_grounding_meta": self.ai_grounding_meta,
             "json_ld_blocks": self.blocks,

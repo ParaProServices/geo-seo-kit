@@ -9,7 +9,10 @@ from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_
 
 
 def _google_noindex(page):
-    return page.get("noindex_meta") or page.get("google_noindex_header", page.get("noindex_header"))
+    return (
+        page.get("noindex_meta") or page.get("google_noindex_meta")
+        or page.get("google_noindex_header", page.get("noindex_header"))
+    )
 
 
 def _indexing_context(facade, page, policy, listed_urls):
@@ -136,13 +139,14 @@ def _page_findings(facade, report, findings):
         if final_url:
             seen_final_urls.add(final_url)
         findings.extend(facade._noindex_contradictions(page))
-        if page.get("noindex_meta"):
+        if page.get("noindex_meta") or page.get("google_noindex_meta"):
+            agent = "robots" if page.get("noindex_meta") else "Googlebot"
             findings.append(
                 {
                     "code": "page_noindex",
                     "severity": "medium",
                     "url": final_url,
-                    "message": f"{final_url} has a robots noindex meta tag.",
+                    "message": f"{final_url} has a {agent} noindex meta tag.",
                     "fix": "Remove noindex if the page should be indexed, or confirm pre-launch hold.",
                 }
             )

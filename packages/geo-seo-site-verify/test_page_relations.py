@@ -48,6 +48,18 @@ class PageRelations(OfflineSite):
         self.assertEqual(self.requests.count(ROOT + "/b"), 1)
         self.assertEqual(self.requests.count(ROOT + "/c"), 1)
 
+    def test_canonical_target_respects_scoped_googlebot_meta(self):
+        self.page("/", canonical("/b") + '<a href="/b">Target</a>')
+        for agent, directive, expected in (("Googlebot", "NOINDEX", True), ("googlebot", "none", True),
+                                           ("bingbot", "noindex", False), ("googlebot", "index", False)):
+            with self.subTest(agent=agent, directive=directive):
+                self.page("/b", f'<meta name="{agent}" content="{directive}">')
+                report = v.crawl(SEED)
+                self.assertEqual(bool(findings(report, "canonical_to_noindex")), expected)
+                self.assertEqual(bool(findings(report, "page_noindex")), expected)
+                self.assertFalse(report["pages"][1]["noindex_meta"])
+                self.assertEqual(report["pages"][1].get("google_noindex_meta", False), expected)
+
     def test_two_page_loop_and_an_independent_chain(self):
         self.page("/", canonical("/b") + '<a href="/start">Start</a>')
         self.page("/b", canonical("/"))

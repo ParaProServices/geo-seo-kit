@@ -40,6 +40,11 @@ class LlmsDiscovery(OfflineSite):
         self.assertIn("llms_full_txt_broken_md_link", codes(report))
         self.assertIn("llms_full_txt_noindex_md_link", codes(report))
 
+    def test_googlebot_noindex_on_html_served_at_markdown_link(self):
+        self.add("/llms.txt", "# Index\n- [Guide](/guide.md)")
+        self.add("/guide.md", '<meta name="googlebot" content="none">', mime="text/html")
+        self.assertIn("llms_txt_noindex_md_link", codes(v.verify_setup(SEED)))
+
     def test_reject_bad_ambiguous_or_misplaced_bases_without_retargeting_relative_links(self):
         for directive in (
             "Base URL:", "Base URL: /relative", "Base URL: http://example.invalid/docs",

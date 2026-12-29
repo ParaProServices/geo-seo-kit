@@ -33,7 +33,7 @@ def _markdown_entry(facade, site, url):
     noindex = facade._has_noindex(headers, is_header=True)
     if response.ok and response.mime in ("text/html", "application/xhtml+xml"):
         page, _ = facade.read_page(response, allow_private=site.allow_private)
-        noindex = noindex or bool(page.get("noindex_meta"))
+        noindex = noindex or bool(facade._google_noindex(page))
     links = facade.parse_rfc8288_links(response.url, response.link_headers, allow_private=site.allow_private)
     canonical = next((
         link["url"] for link in links
