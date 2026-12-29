@@ -47,12 +47,12 @@ Both engines share the same checks, budget guard, and review preparation. The CL
 | Stage | Evidence and decision |
 | --- | --- |
 | Freshness | SHA-256 of each normalized page record with sorted keys. Compare exact URLs to identify added, removed, changed, and unchanged pages. A change alone says nothing about accuracy. |
-| Lint | Flag missing or blank title, description, and text. |
+| Lint | Flag missing or blank title, description, and text. Include normalized kit lint codes and any brand, schema, Markdown parity, or CWV findings supplied by the collector. These labels are separate from the page fingerprints. |
 | Conflicts | Flag a claim name when pages supply different string values for it. |
 | Accuracy | Report missing or unequal values against the supplied reviewed expectations. The result depends on those expectations. |
 | Voice | Divide brand mentions by all mentions. Display whole basis points rounded down. A zero denominator means no sample. Compare ratios by integer cross multiplication before display rounding. |
 
-New lint, conflict, or accuracy findings, removed pages, lost share of voice, and a missing previously available sample count as regressions. The scheduler receives a local exit signal. The job never sends an alert itself. Use the [exit-code table](README.md#interpret-the-results) to route the result to an operator.
+New lint, audit, conflict, or accuracy findings, removed pages, lost share of voice, and a missing previously available sample count as regressions. Each optional audit is compared only with labels from the same source. Earlier version 1 digests without `audit_findings` supply an empty set. The scheduler receives a local exit signal. The job never sends an alert itself. Use the [exit-code table](README.md#interpret-the-results) to route the result to an operator.
 
 ### Fail closed
 

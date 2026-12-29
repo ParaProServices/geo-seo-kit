@@ -68,6 +68,19 @@ geo-seo-cron-collect \
 geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 ```
 
+The collector preserves page and language-pair finding codes, including `V02.noindex` and `V02.canonical`. It also checks saved HTTP evidence for fetch errors (`V02.fetch`) and non-200 responses (`V02.status`). Native lint supplies `metrics.description` and `metrics.first_200`. The collector never infers claims from that text.
+
+Add any of these repeatable options to the collect step alongside `--lint-json`. Use the same sources each week.
+
+| Option | Local evidence | Weekly labels |
+| --- | --- | --- |
+| `--brand-audit-json brand.json` | `geo-seo brand-audit score`, `diff`, `trend` or `compare-surfaces` JSON | Drift and divergence categories with stable hashed references, or adverse verdicts (`REGRESSED`, `MIXED`, `INSUFFICIENT_DATA`). |
+| `--schema-audit-json schema.json` | `geo-seo schema-audit --html-file saved/home.html --url https://example.com/ --json-out schema.json` | Target and finding code. |
+| `--md-parity-json parity.json` | `geo-seo md-parity --html-file saved/home.html --md-file saved/home.md --url https://example.com/ --json-out parity.json` | Target and finding code. |
+| `--cwv-json cwv.json` | `geo-seo cwv mobile.json --template home > cwv.json` | Target, template and each metric failure. CWV exit 1 still emits a report. Exit 2 indicates invalid input. |
+
+Keep the original reports privately for investigation. The collector drops raw diagnostic messages, claim details from brand reports, and prompts. It deduplicates identical labels within each source. New labels count as regressions against a completed baseline, including when a source is added for the first time. Omitting an optional report leaves that source unmeasured for the week.
+
 ## Feed the weekly job
 
 Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule **one invocation per monitor per week** after that export succeeds. Use a stable, private local directory per monitor (the runner verifies directory-wide `monitor_id` ownership and takes an exclusive `.aeo-cron.lock` lockfile to prevent concurrent overlap). Keep the same run ID and input for retries. The executable runs once and does not install a scheduler.
@@ -79,6 +92,7 @@ The lock records `pid`, `hostname`, and `created_utc` as JSON. Contention exits 
 | `monitor_id`, `run_id` | Required nonempty single-line strings. Keep the monitor stable and use a unique run ID per audit. |
 | `week` | Required ISO week such as `2026-W50`. Determines the report names and the exact preceding week. |
 | `pages` | Required nonempty array. Each object has a unique absolute HTTP(S) `url` and optional strings `title`, `description`, `text`, plus optional `claims` mapping names to string values. Missing text fields become empty strings. |
+| `source_findings` | Optional collector-generated mapping from `lint`, `brand-audit`, `schema-audit`, `md-parity` or `cwv` to arrays of single-line labels. The lint stage merges lint labels into `lint_findings` and reports other sources under `audit_findings`. |
 | `expected_claims` | Optional string mapping of reviewed facts that every page should contain. Defaults to an empty mapping. Scope each monitor to pages that share those expectations. |
 | `mentions`, `total_mentions` | Nonnegative integer counts of brand mentions and all sampled mentions. Both default to zero. Brand mentions cannot exceed the total. |
 | `max_steps` | Nonnegative integer, default 5. Each audit stage consumes one step. |

@@ -95,12 +95,15 @@ def digest(
     omitted = {
         "previous",
         "pages",
+        "source_findings",
         "expected_claims",
         "proposed_actions",
         "mentions",
         "total_mentions",
     }
     report = {k: v for k, v in state.items() if k not in omitted}
+    if not state["audit_findings"]:
+        report.pop("audit_findings")
     if baseline_week is None and state["previous"]:
         baseline_week = prior_week(state["week"])
     report["baseline_week"] = baseline_week
@@ -195,6 +198,8 @@ def markdown(
         start=2,
     ):
         section(name, findings, "None." if completed >= index else "Not evaluated.")
+    for source, findings in state["audit_findings"].items():
+        section(source, findings)
     return "\n".join(lines)
 
 
