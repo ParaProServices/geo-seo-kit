@@ -1,12 +1,12 @@
 # ParaPro AEO weekly monitor
 
-Run a weekly answer engine optimization audit from local evidence (network collection is handled separately by `aeo-kit` and converted via `aeo-cron-collect`). The command compares weekly ISO snapshots, writes a Markdown briefing and JSON snapshot, and signals regressions or pending review through its exit code. It makes no model calls and has no outbound action executor.
+Run a weekly answer engine optimization audit from local evidence. Prepare saved reports with `geo-seo`, convert them with `geo-seo-cron-collect`, and run `geo-seo-cron-run` to compare weekly ISO snapshots. The runner writes a Markdown briefing and JSON snapshot and signals regressions or pending review through its exit code. It makes no model calls and has no outbound action executor.
 
 See [the architecture guide](ARCHITECTURE.md) for the interactive workflow, scheduler boundary, and approval model.
 
 ## Try it
 
-Use Python 3.11 or newer. From the project root, the standard-library runner needs no installation. In PowerShell, run
+Use Python 3.11 or newer. From `packages/geo-seo-cron` in the repository, the standard-library runner needs no installation. In PowerShell, run
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -25,17 +25,24 @@ To install the console command in your environment, choose one package variant.
 
 ```text
 geo-seo-cron-run --config examples/run_config.json --out-dir digests
-# Optional fail-closed invocation controls:
-geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run
+geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run --json
+geo-seo-cron-run --version
+geo-seo-cron-collect --version
 ```
-
-(`aeo-cron-run` and `aeo-cron-collect` remain supported as legacy command aliases.)
 
 The [example](examples/run_config.json) is synthetic. Expect `2026-W50 COMPLETED regressions=0`, a 40.00% share of voice, and two files, `digests/2026-W50.md` and `digests/2026-W50.json`. Its URL is a label and is never fetched.
 
+`--dry-run` evaluates the same history and budget without writing files. Add `--json` for a single object on stdout. With no earlier snapshots the example prints
+
+```json
+{"baseline_gap": false, "baseline_week": null, "estimated_cost_micros": 0, "exit_code": 0, "would_regress": false}
+```
+
+`estimated_cost_micros` counts the stages the current budget permits. `would_regress` stays true when review takes precedence over a regression. Exit 4 means comparison was incomplete even when `would_regress` is false. The process returns the reported exit code. Input and I/O failures go to stderr. Using `--json` without `--dry-run` exits 2.
+
 ## Where the input comes from (`geo-seo-cron-collect`)
 
-Use `geo-seo-cron-collect` to turn local `geo-seo` outputs into a validated `run_config.json` without hand-typing page records:
+Use `geo-seo-cron-collect` to turn local `geo-seo` outputs into a validated `run_config.json` without hand-typing page records.
 
 ```sh
 # 1. Capture extractability lint JSON with geo-seo (from saved HTML or approved URL)
@@ -59,15 +66,31 @@ geo-seo-cron-collect \
 geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 ```
 
+The collector preserves page and language-pair finding codes, including `V02.noindex` and `V02.canonical`. It also checks saved HTTP evidence for fetch errors (`V02.fetch`) and non-200 responses (`V02.status`). When a fetch, status or content-type error prevents HTML inspection, the runner skips missing-content alerts for that empty page. Native lint supplies `metrics.description` and `metrics.first_200` for inspected pages. The collector never infers claims from that text.
+
+Add any of these repeatable options to the collect step alongside `--lint-json`. Use the same sources each week.
+
+| Option | Local evidence | Weekly labels |
+| --- | --- | --- |
+| `--brand-audit-json brand.json` | `geo-seo brand-audit score`, `diff`, `trend` or `compare-surfaces` JSON | Drift and divergence categories with stable hashed references, or adverse verdicts (`REGRESSED`, `MIXED`, `INSUFFICIENT_DATA`). |
+| `--schema-audit-json schema.json` | `geo-seo schema-audit --html-file saved/home.html --url https://example.com/ --json-out schema.json` | Target and finding code. |
+| `--md-parity-json parity.json` | `geo-seo md-parity --html-file saved/home.html --md-file saved/home.md --url https://example.com/ --json-out parity.json` | Target and finding code. |
+| `--cwv-json cwv.json` | `geo-seo cwv mobile.json --template home > cwv.json` | Target, template and each metric failure. CWV exit 1 still emits a report. Exit 2 indicates invalid input. |
+
+Keep the original reports privately for investigation. The collector drops raw diagnostic messages, claim details from brand reports, and prompts. It deduplicates identical labels within each source. New labels count as regressions against a completed baseline, including when a source is added for the first time. Omitting an optional report leaves that source unmeasured for the week.
+
 ## Feed the weekly job
 
 Have the upstream collector export a fresh UTF-8 JSON file each week. Schedule **one invocation per monitor per week** after that export succeeds. Use a stable, private local directory per monitor (the runner verifies directory-wide `monitor_id` ownership and takes an exclusive `.aeo-cron.lock` lockfile to prevent concurrent overlap). Keep the same run ID and input for retries. The executable runs once and does not install a scheduler.
+
+The lock records `pid`, `hostname`, and `created_utc` as JSON. Contention exits 1 immediately by default. Set `--lock-timeout 30` to wait up to 30 seconds (finite range 0–3600). After a process is killed, retry with `--force-stale-lock` to recover a valid local lock only when the OS confirms its PID is gone. Time alone never permits takeover. Live, foreign, future-dated, malformed, linked, and legacy PID-only locks require investigation. Dry runs never acquire or recover locks.
 
 | Field | Contract |
 | --- | --- |
 | `monitor_id`, `run_id` | Required nonempty single-line strings. Keep the monitor stable and use a unique run ID per audit. |
 | `week` | Required ISO week such as `2026-W50`. Determines the report names and the exact preceding week. |
 | `pages` | Required nonempty array. Each object has a unique absolute HTTP(S) `url` and optional strings `title`, `description`, `text`, plus optional `claims` mapping names to string values. Missing text fields become empty strings. |
+| `source_findings` | Optional collector-generated mapping from `lint`, `brand-audit`, `schema-audit`, `md-parity` or `cwv` to arrays of single-line labels. The lint stage merges lint labels into `lint_findings` and reports other sources under `audit_findings`. |
 | `expected_claims` | Optional string mapping of reviewed facts that every page should contain. Defaults to an empty mapping. Scope each monitor to pages that share those expectations. |
 | `mentions`, `total_mentions` | Nonnegative integer counts of brand mentions and all sampled mentions. Both default to zero. Brand mentions cannot exceed the total. |
 | `max_steps` | Nonnegative integer, default 5. Each audit stage consumes one step. |
@@ -95,22 +118,23 @@ To exercise the comparison, run the example first. In a copy, change the week to
 
 ## Scheduling examples
 
-Map exit codes `0`, `3` (human review), and `5` (regression alert) as completed audit runs, and `1`, `2`, `4` as job failures:
+Choose one scheduler per monitor. Both examples run `/opt/geo-seo-cron/bin/geo-seo-cron-run` with a ten-minute limit, a 30-second lock wait and dead-owner recovery. Install the package into that virtual environment. Keep the executable and the weekly export at `/etc/geo-seo-cron/run_config.json` read-only for the runner. Publish the fresh export atomically before the scheduled time. Retain `/var/lib/geo-seo-cron` across runs as private, writable history for one monitor.
+
+Both templates treat 0, 3 (review) and 5 (regression) as completed audits. Exit 4 (budget exhausted) and unexpected nonzero exits fail the job. Check the local digest after each alert. Installed examples are under `share/geo-seo-cron/examples` in the virtual environment.
+
+### systemd
+
+Create a dedicated `geo-seo-cron` system user and group with read access to the configuration. Copy the [service](examples/geo-seo-cron.service) and [timer](examples/geo-seo-cron.timer) to `/etc/systemd/system/`. The service creates the private state directory and runs with network isolation and a read-only system filesystem. The timer fires Mondays at 07:00 UTC with up to five minutes of jitter and catches up after downtime.
 
 ```sh
-# Cron (Mondays 07:00 UTC)
-0 7 * * 1 /usr/local/bin/aeo-cron-run --config /srv/aeo/run_config.json --out-dir /srv/aeo/digests; rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || [ "$rc" -eq 5 ]
+sudo systemctl daemon-reload
+sudo systemctl enable --now geo-seo-cron.timer
+systemctl list-timers geo-seo-cron.timer
+journalctl -u geo-seo-cron.service
 ```
 
-```yaml
-# GitHub Actions (weekly workflow step)
-- name: Run weekly AEO monitor
-  run: |
-    set +e
-    aeo-cron-run --config run_config.json --out-dir digests
-    rc=$?
-    if [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ] || [ "$rc" -eq 4 ]; then exit "$rc"; fi
-    echo "audit_exit=$rc" >> "$GITHUB_OUTPUT"
-```
+### GitHub Actions
+
+Copy the [weekly workflow](examples/geo-seo-cron.yml) into `.github/workflows/` in a trusted repository. Restrict the `geo-seo-cron` runner group to that workflow and a single persistent Linux runner. Give its account private access to the history directory. Keep untrusted pull requests off this host. The job runs Mondays at 07:07 UTC or on manual dispatch from the default branch. It uses the preinstalled CLI, skips checkout, and leaves digests on the host. The step records `audit_exit` and emits warnings for review or regression.
 
 [MIT license](LICENSE)

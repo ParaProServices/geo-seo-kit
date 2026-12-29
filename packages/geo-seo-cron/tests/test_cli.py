@@ -7,6 +7,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from kit_cli import run_kit
+from parapro_aeo_langgraph import __version__, collect
 from parapro_aeo_langgraph.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +38,61 @@ class CliTests(unittest.TestCase):
 
     def files(self):
         return {p.name: p.read_bytes() for p in self.out.iterdir()}
+
+    def test_both_commands_expose_version_without_inputs(self):
+        for entry, name in ((main, "geo-seo-cron-run"), (collect.main, "geo-seo-cron-collect")):
+            with (
+                self.subTest(command=name),
+                redirect_stdout(io.StringIO()) as output,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                entry(["--version"])
+            self.assertEqual(stopped.exception.code, 0)
+            self.assertEqual(output.getvalue(), f"{name} {__version__}\n")
+
+    def test_dry_run_json_matches_exit_codes_and_preserves_history(self):
+        self.args.extend(["--dry-run", "--json"])
+        stdout, stderr = self.invoke(0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(json.loads(stdout), {
+            "estimated_cost_micros": 0,
+            "baseline_week": None,
+            "baseline_gap": False,
+            "would_regress": False,
+            "exit_code": 0,
+        })
+        self.assertFalse(self.out.exists())
+
+        self.args = self.args[:-2]
+        self.invoke(0)
+        before = self.files()
+        self.args.extend(["--dry-run", "--json"])
+        for week, actions, cap, expected, cost, regressed in (
+            ("2026-W51", [], 50, 5, 50, True),
+            ("2026-W52", ["publish"], 50, 3, 50, True),
+            ("2026-W52", ["publish"], 29, 4, 20, False),
+        ):
+            with self.subTest(exit_code=expected):
+                stdout, stderr = self.invoke(
+                    expected, week=week, mentions=1, proposed_actions=actions,
+                    step_cost_micros=10, max_cost_micros=cap,
+                )
+                self.assertEqual(stderr, "")
+                self.assertEqual(json.loads(stdout), {
+                    "estimated_cost_micros": cost,
+                    "baseline_week": "2026-W50",
+                    "baseline_gap": week == "2026-W52",
+                    "would_regress": regressed,
+                    "exit_code": expected,
+                })
+                self.assertEqual(self.files(), before)
+
+    def test_json_alone_never_publishes(self):
+        self.args.append("--json")
+        stdout, stderr = self.invoke(2)
+        self.assertEqual(stdout, "")
+        self.assertIn("--json requires --dry-run", stderr)
+        self.assertFalse(self.out.exists())
 
     def test_idempotent_byte_for_byte(self):
         self.invoke(0)
@@ -146,11 +203,147 @@ class CliTests(unittest.TestCase):
         self.assertIn("local paths", stderr.getvalue())
 
     @staticmethod
-    def cli_process(args):
-        # Only the running interpreter, our fixed module, and test-owned arguments.
+    def cli_process(args, *, collector=False):
+        module = (
+            "parapro_aeo_langgraph.collect"
+            if collector
+            else "parapro_aeo_langgraph.cli"
+        )
         return subprocess.run(  # noqa: S603
-            [sys.executable, "-B", "-m", "parapro_aeo_langgraph.cli", *args],
+            [sys.executable, "-B", "-m", module, *args],
             capture_output=True,
+            timeout=60,
+        )
+
+    def test_two_week_lint_collect_run_from_saved_html(self):
+        url = "https://example.invalid/guide"
+        description = "Verified public guide to store pickup hours and locations."
+        expected = self.path.parent / "expected.json"
+        expected.write_text(json.dumps({"pickup": "weekdays"}), encoding="utf-8")
+        original = f'<meta name="description" content="{description}"><link rel="canonical" href="{url}">'
+        changed = (
+            '<meta name="robots" content="noindex"><link rel="canonical" href="/wrong">'
+        )
+        for week, meta, expected_description, code in (
+            ("2026-W50", original, description, 0),
+            ("2026-W51", changed, "", 5),
+        ):
+            html = self.path.parent / f"{week}.html"
+            lint = self.path.parent / f"{week}-lint.json"
+            html.write_text(
+                '<html lang="en"><head><title>Public guide to store pickup</title>'
+                f"{meta}</head><body><main><h1>Guide</h1><p>Pickup is available on weekdays.</p>"
+                "</main></body></html>",
+                encoding="utf-8",
+            )
+            run_kit("lint", "--html-file", html, "--url", url, "--json-out", lint)
+            native = json.loads(lint.read_bytes())["pages"][0]
+            self.assertNotIn("claims", native)
+            args = ["--monitor-id", "guide", "--week", week, "--lint-json", lint]
+            invalid = self.path.parent / "invalid.json"
+            rejected = self.cli_process(
+                [*args, "--expected-claims", expected, "--out", invalid], collector=True
+            )
+            self.assertEqual(rejected.returncode, 2, rejected.stderr)
+            self.assertIn(b"claims", rejected.stderr)
+            self.assertFalse(invalid.exists())
+
+            collected = self.cli_process([*args, "--out", self.path], collector=True)
+            self.assertEqual(collected.returncode, 0, collected.stderr)
+            config = json.loads(self.path.read_bytes())
+            page = config["pages"][0]
+            self.assertEqual(page["description"], expected_description)
+            self.assertIn("Pickup is available on weekdays.", page["text"])
+            self.assertEqual(page["claims"], {})
+            self.assertEqual(config["expected_claims"], {})
+            result = self.cli_process(self.args)
+            self.assertEqual(result.returncode, code, result.stderr)
+            report = self.report(week)
+            self.assertEqual(report["accuracy_findings"], [])
+            self.assertEqual(report["claim_conflicts"], [])
+
+        first, second = self.report("2026-W50"), self.report("2026-W51")
+        self.assertNotIn(f"{url} missing description", first["lint_findings"])
+        self.assertEqual(first["regressions"], [])
+        self.assertEqual(second["baseline_week"], "2026-W50")
+        self.assertFalse(second["baseline_gap"])
+        self.assertEqual(second["freshness_diff"]["changed"], [url])
+        self.assertEqual(
+            second["regressions"],
+            [
+                f"Lint: {url} V02.canonical",
+                f"Lint: {url} V02.description_missing",
+                f"Lint: {url} V02.noindex",
+                f"Lint: {url} missing description",
+            ],
+        )
+        md = (self.out / "2026-W51.md").read_text(encoding="utf-8")
+        for label in second["regressions"]:
+            self.assertIn(f"    {label}\n", md)
+
+    def test_two_week_explicit_claims_are_compared_only_when_supplied(self):
+        root = self.path.parent
+        guide = "https://example.invalid/guide"
+        terms = "https://example.invalid/terms"
+        expected = root / "expected.json"
+        expected.write_text(json.dumps({"pickup": "weekdays"}), encoding="utf-8")
+        html, lint, enriched = (
+            root / "page.html",
+            root / "lint.json",
+            root / "pages.json",
+        )
+        html.write_text(
+            '<html lang="en"><head><title>Store pickup information</title>'
+            '<meta name="description" content="Store pickup hours and locations."></head>'
+            "<body><main><h1>Guide</h1><p>Check store hours for pickup.</p></main></body></html>",
+            encoding="utf-8",
+        )
+        for week, claim, code in (
+            ("2026-W50", "weekdays", 0),
+            ("2026-W51", "weekends", 5),
+        ):
+            run_kit("lint", "--html-file", html, "--url", guide, "--json-out", lint)
+            # The upstream collector supplies structured facts in a separate copy.
+            page = json.loads(lint.read_bytes())["pages"][0]
+            pages = [
+                page | {"claims": {"pickup": claim}},
+                {
+                    "url": terms,
+                    "title": "Terms",
+                    "description": "Terms of pickup",
+                    "text": "Weekday pickup.",
+                    "claims": {"pickup": "weekdays"},
+                },
+            ]
+            enriched.write_text(json.dumps(pages), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "claims",
+                        "--week",
+                        week,
+                        "--lint-json",
+                        str(enriched),
+                        "--expected-claims",
+                        str(expected),
+                        "--out",
+                        str(self.path),
+                    ]
+                )
+                self.assertEqual(rc, 0, err.getvalue())
+                self.assertEqual(main(self.args), code, err.getvalue())
+            self.assertEqual(
+                json.loads(self.path.read_bytes())["pages"][0]["claims"]["pickup"],
+                claim,
+            )
+        self.assertEqual(self.report()["accuracy_findings"], [])
+        self.assertEqual(
+            self.report("2026-W51")["regressions"],
+            [
+                "Conflict: pickup",
+                f"Accuracy: {guide} mismatch pickup",
+            ],
         )
 
     def test_cli_process_exit_codes(self):
@@ -183,8 +376,6 @@ class CliTests(unittest.TestCase):
         self.invoke(2, week="2026-W51", run_id="catalog-2026-W51")
 
     def test_weekly_history_collection_and_locking(self):
-        from parapro_aeo_langgraph import collect
-
         # Skipped/partial week still detects regression against latest completed snapshot
         self.invoke(0)  # 2026-W50 (4/10)
         self.invoke(4, week="2026-W51", max_steps=1)  # partial W51
@@ -235,13 +426,7 @@ class CliTests(unittest.TestCase):
         finally:
             lock.unlink(missing_ok=True)
 
-        # Real geo-seo-kit lint report envelope (pages[].metrics.title/description/first_200) -> collect -> run
-        # Fails closed if sibling geo-seo-kit source is missing (no silent fallback).
-        kit_src = ROOT.parent / "geo-seo-kit/src"
-        self.assertTrue(
-            kit_src.is_dir(),
-            f"sibling geo-seo-kit/src not found at {kit_src}; end-to-end lint test requires it",
-        )
+    def test_collect_tracker_and_explicit_claims(self):
         lint_file = self.path.parent / "lint.json"
         html_file = self.path.parent / "sample.html"
         html_file.write_text(
@@ -250,26 +435,15 @@ class CliTests(unittest.TestCase):
             "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
             encoding="utf-8",
         )
-        kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
-        res = subprocess.run(  # noqa: S603
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "parapro_aeo",
-                "lint",
-                "--html-file",
-                str(html_file),
-                "--url",
-                "https://example.invalid/guide",
-                "--json-out",
-                str(lint_file),
-            ],
-            capture_output=True,
-            text=True,
-            env=kit_env,
+        run_kit(
+            "lint",
+            "--html-file",
+            html_file,
+            "--url",
+            "https://example.invalid/guide",
+            "--json-out",
+            lint_file,
         )
-        self.assertEqual(res.returncode, 0, res.stderr)
         tracker_file = self.path.parent / "tracker.json"
         tracker_file.write_text(
             json.dumps(
@@ -467,8 +641,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual((self.out / "2026-W50.json").read_bytes(), orig_json)
 
     def test_collect_rejects_malformed_tracker_claims_and_unc_paths(self):
-        from parapro_aeo_langgraph import collect
-
         lint_p = self.path.parent / "lint_strict.json"
         lint_p.write_text(
             json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
@@ -567,7 +739,6 @@ class CliTests(unittest.TestCase):
         from unittest.mock import patch
 
         from parapro_aeo_langgraph import cli as cli_mod
-        from parapro_aeo_langgraph import collect
 
         # Compute digest size on a normal run, then run into a fresh directory with a cap
         # larger than the input config but smaller than the serialized digest.
@@ -674,3 +845,137 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(leftover_backups), 1)
         self.assertEqual(leftover_backups[0].read_bytes(), orig_md)
         self.assertIn(str(leftover_backups[0]), err)
+
+    def test_linked_leaf_and_nt_unc_rejected_while_linked_ancestor_parent_allowed(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        parent = self.path.parent
+        lint_p = parent / "lint_leaf.json"
+        lint_p.write_text(
+            json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
+            encoding="utf-8",
+        )
+        collected_p = parent / "collected_parent_ok.json"
+        out_sub = parent / "out_under_linked_parent"
+
+        # 1. Windows NT device UNC paths rejected in both CLIs before I/O.
+        for unc in (r"\??\UNC\example.invalid\share\cfg.json", "/??/UNC/example.invalid/share"):
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["--config", unc, "--out-dir", str(out_sub)]), 2)
+            self.assertIn("local paths", err.getvalue())
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    collect.main(
+                        [
+                            "--monitor-id", "m1", "--week", "2026-W50",
+                            "--lint-json", unc, "--out", str(collected_p),
+                        ]
+                    ),
+                    2,
+                )
+            self.assertIn("local paths", err.getvalue())
+
+        # 2. A linked parent/ancestor (e.g. macOS /tmp -> /private/tmp) must succeed
+        #    for both collect --out and run --config/--out-dir.
+        with (
+            patch.object(collect, "_is_linked", side_effect=lambda p: p == parent),
+            patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == parent),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                collect.main(
+                    [
+                        "--monitor-id", "m1", "--week", "2026-W50",
+                        "--lint-json", str(lint_p), "--out", str(collected_p),
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(main(["--config", str(collected_p), "--out-dir", str(out_sub)]), 0)
+        self.assertTrue((out_sub / "2026-W50.json").is_file())
+
+        # 3. Linked leaf inputs/outputs and linked snapshots inside out_dir must fail.
+        snap = out_sub / "2026-W50.json"
+        for target in (collected_p, out_sub, snap):
+            with (
+                patch.object(cli_mod, "_is_linked", side_effect=lambda p, t=target: p == t),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(main(["--config", str(collected_p), "--out-dir", str(out_sub)]), 2)
+            self.assertIn("linked", err.getvalue().lower())
+        for target in (lint_p, collected_p):
+            with (
+                patch.object(collect, "_is_linked", side_effect=lambda p, t=target: p == t),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(
+                    collect.main(
+                        [
+                            "--monitor-id", "m1", "--week", "2026-W50",
+                            "--lint-json", str(lint_p), "--out", str(collected_p),
+                        ]
+                    ),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
+
+    def test_dangling_snapshot_link_fails_closed_instead_of_falling_back(self):
+        from unittest.mock import patch
+
+        from parapro_aeo_langgraph import cli as cli_mod
+
+        # Seed an older valid week (W48) so W50 would fall back if W49 were skipped.
+        self.invoke(0, week="2026-W48")
+        self.assertTrue((self.out / "2026-W48.json").is_file())
+        self.path.write_text(json.dumps(self.original), encoding="utf-8")
+        dangling = self.out / "2026-W49.json"
+
+        # 1. Cross-platform check: direct_prior.exists() is False while _is_linked is True.
+        with (
+            patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == dangling),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(
+                main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                2,
+            )
+        self.assertIn("linked", err.getvalue().lower())
+        self.assertFalse((self.out / "2026-W50.json").exists())
+
+        # 2. Cross-platform directory-entry check: a non-file entry matching WEEK_FILE_RE
+        #    (simulating a dangling symlink in out_dir.iterdir()) fails before is_file().
+        dangling.mkdir()
+        try:
+            with (
+                patch.object(cli_mod, "_is_linked", side_effect=lambda p: p == dangling),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(
+                    main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
+            self.assertFalse((self.out / "2026-W50.json").exists())
+        finally:
+            dangling.rmdir()
+
+        # 3. Real dangling symlink check where OS permits symlinks.
+        try:
+            dangling.symlink_to(self.out / "does-not-exist.json")
+        except OSError:
+            return
+        try:
+            self.assertFalse(dangling.exists())
+            self.assertFalse(dangling.is_file())
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(
+                    main(["--config", str(self.path), "--out-dir", str(self.out)]),
+                    2,
+                )
+            self.assertIn("linked", err.getvalue().lower())
+            self.assertFalse((self.out / "2026-W50.json").exists())
+        finally:
+            dangling.unlink(missing_ok=True)
