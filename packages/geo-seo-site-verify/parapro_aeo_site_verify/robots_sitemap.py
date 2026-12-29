@@ -74,6 +74,8 @@ class Robots:
         self._signal_entries = []
         self._usage_entries = []
         agents, rules = [], []
+        # A preference line ends an agent list too, but only for the preferences themselves.
+        preference_agents, preference_list_closed = [], False
         self.sitemaps = 0
         self.sitemap_urls = []
         self.sitemap_urls_truncated = False
@@ -83,12 +85,17 @@ class Robots:
             key, value = key.strip().lower(), value.strip()
             if not sep:
                 continue
+            if key in ("allow", "disallow", "content-signal", "content-usage"):
+                preference_list_closed = True
             if key == "user-agent" and value:
                 # RFC 9309 §2.2.4: only allow/disallow rules terminate a group's agent list.
                 if rules:
                     self.groups.append((agents, rules))
                     agents, rules = [], []
                 agents.append(value.lower())
+                if preference_list_closed:
+                    preference_agents, preference_list_closed = [], False
+                preference_agents.append(value.lower())
             elif key in ("allow", "disallow") and agents:
                 rules.append((key, self.facade.normalized(value)))
             elif key == "crawl-delay" and agents:
@@ -96,11 +103,11 @@ class Robots:
             elif key == "content-signal" and value:
                 prefix, kv = self.facade._parse_policy_directive(value)
                 if kv:
-                    self._signal_entries.append((agents if agents else ["*"], prefix, kv))
+                    self._signal_entries.append((preference_agents or ["*"], prefix, kv))
             elif key == "content-usage" and value:
                 prefix, kv = self.facade._parse_policy_directive(value)
                 if kv:
-                    self._usage_entries.append((agents if agents else ["*"], prefix, kv))
+                    self._usage_entries.append((preference_agents or ["*"], prefix, kv))
             elif key == "sitemap" and value:
                 self.sitemaps += 1
                 if host is not None:
