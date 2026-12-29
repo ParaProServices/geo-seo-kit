@@ -26,7 +26,7 @@ The formula is in the [NIST/SEMATECH e-Handbook, section 7.2.4.1](https://www.it
 
 The usual textbook interval, `p ± z sqrt(p (1 - p) / n)`, does not fit this data. It has zero width when a site is cited in none or all of the runs, and its limits can fall outside 0 to 100%. The Wilson limits stay inside that range and keep a width at 0% and 100%. Brown, Cai and DasGupta compared the alternatives and recommend the Wilson interval (or the Jeffreys interval) for small `n`: [Interval Estimation for a Binomial Proportion, Statistical Science 16(2), 2001](https://doi.org/10.1214/ss/1009213286).
 
-Few runs give wide intervals. Three citing runs out of three give 43.8% to 100%.
+Few runs give wide intervals. Three citing runs out of three give 43.9% to 100%.
 
 ## Share and interval for a group
 
