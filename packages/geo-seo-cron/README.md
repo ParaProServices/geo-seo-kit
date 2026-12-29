@@ -25,13 +25,22 @@ To install the console command in your environment, choose one package variant.
 
 ```text
 geo-seo-cron-run --config examples/run_config.json --out-dir digests
-# Optional fail-closed invocation controls:
-geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run
+geo-seo-cron-run --config examples/run_config.json --out-dir digests --max-budget-usd 0.50 --dry-run --json
+geo-seo-cron-run --version
+geo-seo-cron-collect --version
 ```
 
 (`aeo-cron-run` and `aeo-cron-collect` remain supported as legacy command aliases.)
 
 The [example](examples/run_config.json) is synthetic. Expect `2026-W50 COMPLETED regressions=0`, a 40.00% share of voice, and two files, `digests/2026-W50.md` and `digests/2026-W50.json`. Its URL is a label and is never fetched.
+
+`--dry-run` evaluates the same history and budget without writing files. Add `--json` for a single object on stdout. With no earlier snapshots the example prints
+
+```json
+{"baseline_gap": false, "baseline_week": null, "estimated_cost_micros": 0, "exit_code": 0, "would_regress": false}
+```
+
+`estimated_cost_micros` counts the stages the current budget permits. `would_regress` stays true when review takes precedence over a regression. Exit 4 means comparison was incomplete even when `would_regress` is false. The process returns the reported exit code. Input and I/O failures go to stderr. Using `--json` without `--dry-run` exits 2.
 
 ## Where the input comes from (`geo-seo-cron-collect`)
 

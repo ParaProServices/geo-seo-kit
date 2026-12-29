@@ -1,6 +1,7 @@
 """Scheduled, offline audit with versioned local weekly reports."""
 
 import argparse
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from . import __version__
 from .graph import run_audit
 from .locking import MAX_TIMEOUT, dir_lock as _dir_lock, validate_timeout
 from .state import (
@@ -330,15 +332,26 @@ def _load_baseline(
     return baseline_week, baseline_gap
 
 
+def _exit_code(result: AeoAuditState) -> int:
+    if result["budget_exhausted"]:
+        return 4
+    if result["pending_approvals"]:
+        return 3
+    return 5 if result["regressions"] else 0
+
+
 def execute(
     config: Path,
     out_dir: Path,
     *,
     max_budget_usd: Decimal | str | int | float | None = None,
     dry_run: bool = False,
+    json_output: bool = False,
     lock_timeout: float = 0,
     force_stale_lock: bool = False,
 ) -> int:
+    if json_output and not dry_run:
+        raise ValueError("--json requires --dry-run")
     validate_timeout(lock_timeout)
     for path in (config, out_dir):
         _reject_network_path(path)
@@ -358,31 +371,14 @@ def execute(
     if config_resolved in week_targets:
         raise ValueError("output would overwrite or remove input")
 
-    if dry_run:
-        baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
-        result = run_audit(state)
-        suffix = ".partial" if result["budget_exhausted"] else ""
-        json_name = f"{week}{suffix}.json"
-        _serialize_digest(
-            result,
-            baseline_week=baseline_week,
-            baseline_gap=baseline_gap,
-            json_name=json_name,
-        )
-        print(
-            f"[dry-run] {week} {result['status']} regressions={len(result['regressions'])} "
-            f"cost_micros={result['cost_micros_used']}/{result['max_cost_micros']}"
-        )
-        if result["budget_exhausted"]:
-            return 4
-        if result["pending_approvals"]:
-            return 3
-        return 5 if result["regressions"] else 0
-
-    if _is_linked(out_dir):
-        raise ValueError(f"refusing to use linked output directory {out_dir}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with _dir_lock(out_dir, lock_timeout=lock_timeout, force_stale_lock=force_stale_lock):
+    if not dry_run:
+        if _is_linked(out_dir):
+            raise ValueError(f"refusing to use linked output directory {out_dir}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+    lock = nullcontext() if dry_run else _dir_lock(
+        out_dir, lock_timeout=lock_timeout, force_stale_lock=force_stale_lock
+    )
+    with lock:
         baseline_week, baseline_gap = _load_baseline(out_dir, state, week_key, previous)
         result = run_audit(state)
         suffix = ".partial" if result["budget_exhausted"] else ""
@@ -391,34 +387,47 @@ def execute(
         md_path = out_dir / f"{stem}.md"
         if config_resolved in (json_path.resolve(), md_path.resolve()):
             raise ValueError("output would overwrite input")
-        completed_exists = (out_dir / f"{week}.json").exists()
-        md_text = markdown(
-            result,
-            baseline_week=baseline_week,
-            baseline_gap=baseline_gap,
-            completed_exists=completed_exists,
-        )
         json_text = _serialize_digest(
             result,
             baseline_week=baseline_week,
             baseline_gap=baseline_gap,
             json_name=json_path.name,
         )
+        code = _exit_code(result)
+        summary = f"{week} {result['status']} regressions={len(result['regressions'])}"
+        if json_output:
+            print(json.dumps({
+                "estimated_cost_micros": result["cost_micros_used"],
+                "baseline_week": baseline_week,
+                "baseline_gap": baseline_gap,
+                "would_regress": bool(result["regressions"]),
+                "exit_code": code,
+            }, sort_keys=True))
+            return code
+        if dry_run:
+            print(
+                f"[dry-run] {summary} "
+                f"cost_micros={result['cost_micros_used']}/{result['max_cost_micros']}"
+            )
+            return code
+        md_text = markdown(
+            result,
+            baseline_week=baseline_week,
+            baseline_gap=baseline_gap,
+            completed_exists=(out_dir / f"{week}.json").exists(),
+        )
         _publish_pair(md_path, md_text, json_path, json_text)
         if not result["budget_exhausted"]:
             for stale in (out_dir / f"{week}.partial.json", out_dir / f"{week}.partial.md"):
                 if stale.resolve() != config_resolved:
                     stale.unlink(missing_ok=True)
-    print(f"{week} {result['status']} regressions={len(result['regressions'])}")
-    if result["budget_exhausted"]:
-        return 4
-    if result["pending_approvals"]:
-        return 3
-    return 5 if result["regressions"] else 0
+    print(summary)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="geo-seo-cron-run", allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument(
         "--config", required=True, type=Path, help="local weekly input JSON"
     )
@@ -437,6 +446,10 @@ def main(argv: list[str] | None = None) -> int:
         help="run audit and evaluate budget/regression gates without writing output files",
     )
     parser.add_argument(
+        "--json", action="store_true",
+        help="print one machine-readable summary (requires --dry-run)",
+    )
+    parser.add_argument(
         "--lock-timeout", type=float, default=0, metavar="SECONDS",
         help=f"wait up to this many seconds for the directory lock (0-{MAX_TIMEOUT}, default 0)",
     )
@@ -451,6 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             args.out_dir,
             max_budget_usd=args.max_budget_usd,
             dry_run=args.dry_run,
+            json_output=args.json,
             lock_timeout=args.lock_timeout,
             force_stale_lock=args.force_stale_lock,
         )

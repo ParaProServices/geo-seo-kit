@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from parapro_aeo_langgraph import __version__, collect
 from parapro_aeo_langgraph.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,61 @@ class CliTests(unittest.TestCase):
 
     def files(self):
         return {p.name: p.read_bytes() for p in self.out.iterdir()}
+
+    def test_both_commands_expose_version_without_inputs(self):
+        for entry, name in ((main, "geo-seo-cron-run"), (collect.main, "geo-seo-cron-collect")):
+            with (
+                self.subTest(command=name),
+                redirect_stdout(io.StringIO()) as output,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                entry(["--version"])
+            self.assertEqual(stopped.exception.code, 0)
+            self.assertEqual(output.getvalue(), f"{name} {__version__}\n")
+
+    def test_dry_run_json_matches_exit_codes_and_preserves_history(self):
+        self.args.extend(["--dry-run", "--json"])
+        stdout, stderr = self.invoke(0)
+        self.assertEqual(stderr, "")
+        self.assertEqual(json.loads(stdout), {
+            "estimated_cost_micros": 0,
+            "baseline_week": None,
+            "baseline_gap": False,
+            "would_regress": False,
+            "exit_code": 0,
+        })
+        self.assertFalse(self.out.exists())
+
+        self.args = self.args[:-2]
+        self.invoke(0)
+        before = self.files()
+        self.args.extend(["--dry-run", "--json"])
+        for week, actions, cap, expected, cost, regressed in (
+            ("2026-W51", [], 50, 5, 50, True),
+            ("2026-W52", ["publish"], 50, 3, 50, True),
+            ("2026-W52", ["publish"], 29, 4, 20, False),
+        ):
+            with self.subTest(exit_code=expected):
+                stdout, stderr = self.invoke(
+                    expected, week=week, mentions=1, proposed_actions=actions,
+                    step_cost_micros=10, max_cost_micros=cap,
+                )
+                self.assertEqual(stderr, "")
+                self.assertEqual(json.loads(stdout), {
+                    "estimated_cost_micros": cost,
+                    "baseline_week": "2026-W50",
+                    "baseline_gap": week == "2026-W52",
+                    "would_regress": regressed,
+                    "exit_code": expected,
+                })
+                self.assertEqual(self.files(), before)
+
+    def test_json_alone_never_publishes(self):
+        self.args.append("--json")
+        stdout, stderr = self.invoke(2)
+        self.assertEqual(stdout, "")
+        self.assertIn("--json requires --dry-run", stderr)
+        self.assertFalse(self.out.exists())
 
     def test_idempotent_byte_for_byte(self):
         self.invoke(0)
@@ -183,8 +239,6 @@ class CliTests(unittest.TestCase):
         self.invoke(2, week="2026-W51", run_id="catalog-2026-W51")
 
     def test_weekly_history_collection_and_locking(self):
-        from parapro_aeo_langgraph import collect
-
         # Skipped/partial week still detects regression against latest completed snapshot
         self.invoke(0)  # 2026-W50 (4/10)
         self.invoke(4, week="2026-W51", max_steps=1)  # partial W51
@@ -467,8 +521,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual((self.out / "2026-W50.json").read_bytes(), orig_json)
 
     def test_collect_rejects_malformed_tracker_claims_and_unc_paths(self):
-        from parapro_aeo_langgraph import collect
-
         lint_p = self.path.parent / "lint_strict.json"
         lint_p.write_text(
             json.dumps([{"url": "https://example.invalid/", "title": "H", "description": "D", "text": "T"}]),
@@ -567,7 +619,6 @@ class CliTests(unittest.TestCase):
         from unittest.mock import patch
 
         from parapro_aeo_langgraph import cli as cli_mod
-        from parapro_aeo_langgraph import collect
 
         # Compute digest size on a normal run, then run into a fresh directory with a cap
         # larger than the input config but smaller than the serialized digest.

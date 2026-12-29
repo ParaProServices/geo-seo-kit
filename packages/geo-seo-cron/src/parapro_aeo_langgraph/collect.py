@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from . import __version__
 from .state import initial_state, prior_week, usd_to_micros_floor
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -291,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Build a validated run_config.json for geo-seo-cron-run from local geo-seo outputs.",
         allow_abbrev=False,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--monitor-id", required=True, help="Stable monitor identifier")
     parser.add_argument("--week", required=True, help="Target ISO week (YYYY-Www)")
     parser.add_argument("--run-id", help="Unique run identifier (defaults to <monitor-id>-<week>)")
