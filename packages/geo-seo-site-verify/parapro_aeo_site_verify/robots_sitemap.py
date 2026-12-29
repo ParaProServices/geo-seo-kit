@@ -172,9 +172,8 @@ class Robots:
 
         def rank(pattern):
             encoded = self.facade.normalized(pattern)
-            if encoded.startswith("*"):
-                encoded = "/" + encoded
-            return len(encoded) if self.facade.matches(encoded, target) else -1
+            rooted = "/" + encoded if encoded.startswith("*") else encoded
+            return len(encoded) if self.facade.matches(rooted, target) else -1
 
         return summarize_ai_preferences(
             self._preferences, rank, lambda bot: self.allows(path, bot)

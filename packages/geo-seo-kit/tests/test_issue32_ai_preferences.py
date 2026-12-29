@@ -41,6 +41,18 @@ CASES = {
         "User-agent: __usage_ai-training\nDisallow: /blog/\n\nUser-agent: ClaudeBot\nAllow: /\n"
     ),
     "wildcard path": "User-agent: *\nContent-Usage: /*/draft$ search=n\nAllow: /\n",
+    "own group with preferences only": (
+        "User-agent: *\nDisallow: /\n\nUser-agent: GPTBot\nContent-Usage: train-ai=n\n"
+    ),
+    # "*draft" and "/x/dra" have the same length, so the tie goes to the permissive one.
+    "star path without a slash": (
+        "User-agent: *\nContent-Usage: *draft train-ai=n\nContent-Usage: /x/dra train-ai=y\n"
+        "Allow: /\n"
+    ),
+    "star path in the shared token": (
+        "User-agent: __usage_ai-training\nDisallow: *draft\nAllow: /x/dra\n\n"
+        "User-agent: ClaudeBot\nAllow: /\n"
+    ),
 }
 PATHS = ("/", "/blog/post", "/ai-ok/a", "/never/a", "/x/draft")
 

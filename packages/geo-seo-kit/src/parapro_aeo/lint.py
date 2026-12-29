@@ -974,6 +974,8 @@ def ai_preference_policy(page: Report, preferences: dict, groups: dict, path: st
         return len(encoded) if glob_match(encoded, path) else -1
 
     def crawlable(name: str) -> bool:
+        if name.lower() in preferences and name.lower() not in groups:
+            return True  # Its own group has no access rule, so the * group does not apply.
         winning = robots_match(groups, name, path)[1]
         return not winning or any(ok for ok, _ in winning)
 
