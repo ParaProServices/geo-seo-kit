@@ -5,11 +5,14 @@ from datetime import datetime, timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import urlsplit
 
-from . import DEFAULT_BUDGET_SECONDS
+from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS, indexnow, llms
 
 
 def _google_noindex(page):
-    return page.get("noindex_meta") or page.get("google_noindex_header", page.get("noindex_header"))
+    return (
+        page.get("noindex_meta") or page.get("google_noindex_meta")
+        or page.get("google_noindex_header", page.get("noindex_header"))
+    )
 
 
 def _indexing_context(facade, page, policy, listed_urls):
@@ -136,13 +139,14 @@ def _page_findings(facade, report, findings):
         if final_url:
             seen_final_urls.add(final_url)
         findings.extend(facade._noindex_contradictions(page))
-        if page.get("noindex_meta"):
+        if page.get("noindex_meta") or page.get("google_noindex_meta"):
+            agent = "robots" if page.get("noindex_meta") else "Googlebot"
             findings.append(
                 {
                     "code": "page_noindex",
                     "severity": "medium",
                     "url": final_url,
-                    "message": f"{final_url} has a robots noindex meta tag.",
+                    "message": f"{final_url} has a {agent} noindex meta tag.",
                     "fix": "Remove noindex if the page should be indexed, or confirm pre-launch hold.",
                 }
             )
@@ -313,7 +317,10 @@ def _canonical_findings(facade, page, final_url, findings):
         seen_norm_targets = {}
         for decl in canon_decls:
             href = (decl.get("href") or "").strip()
-            parts = urlsplit(href) if href else None
+            try:
+                parts = urlsplit(href) if href else None
+            except ValueError:
+                parts = None
             if not href or not parts or parts.scheme not in ("http", "https") or not parts.netloc:
                 invalid_canonicals.append(decl)
                 continue
@@ -361,7 +368,37 @@ def _canonical_findings(facade, page, final_url, findings):
                 )
 
 
-def _crawl_findings(facade, report):
+def _relation_findings(report):
+    findings = []
+    for url in report.get("hreflang_missing_self", ()):
+        findings.append({
+            "code": "hreflang_missing_self", "severity": "medium", "url": url,
+            "message": f"{url} declares hreflang alternates but omits itself.",
+            "fix": "Add a self-referencing hreflang alternate for this page's language.",
+        })
+    for chain in report.get("canonical_chains", ()):
+        findings.append({
+            "code": "canonical_chain", "severity": "medium", "url": chain[0], "chain": chain,
+            "message": f"Canonical chain follows {len(chain) - 1} links from {chain[0]} to {chain[-1]}.",
+            "fix": "Point each version directly to the final indexable canonical URL.",
+        })
+    for loop in report.get("canonical_loops", ()):
+        findings.append({
+            "code": "canonical_loop", "severity": "high", "url": loop[0], "chain": loop,
+            "message": f"Canonical links form a loop through {' -> '.join(loop)}.",
+            "fix": "Choose one indexable canonical page and point all versions directly to it.",
+        })
+    for pair in report.get("canonical_to_noindex", ()):
+        findings.append({
+            "code": "canonical_to_noindex", "severity": "high",
+            "url": pair["source"], "canonical": pair["target"],
+            "message": f"{pair['source']} points its canonical at {pair['target']}, which declares noindex.",
+            "fix": "Choose an indexable canonical URL or remove the unintended noindex directive on the target.",
+        })
+    return findings
+
+
+def _crawl_findings(facade, report, *, is_setup=False):
     findings = []
     allowed = report.get("robots", {}).get("allowed_at_seed") or {}
     for bot in facade.AI_BOTS:
@@ -449,6 +486,7 @@ def _crawl_findings(facade, report):
                 "fix": "Either allow crawling in robots.txt or remove the blocked URL from sitemap.xml.",
             }
         )
+    findings.extend(_relation_findings(report))
     for broken_hl in report.get("broken_hreflang_links") or []:
         findings.append(
             {
@@ -457,7 +495,11 @@ def _crawl_findings(facade, report):
                 "url": broken_hl.get("url"),
                 "hreflang": broken_hl.get("hreflang"),
                 "found_on": broken_hl.get("found_on"),
-                "message": f"hreflang='{broken_hl.get('hreflang')}' target {broken_hl.get('url')} (from {broken_hl.get('found_on')}) returned HTTP {broken_hl.get('status')}.",
+                "message": (
+                    f"hreflang='{broken_hl.get('hreflang')}' target {broken_hl.get('url')} "
+                    f"(from {broken_hl.get('found_on')}) failed with "
+                    f"{broken_hl.get('error') or 'HTTP ' + str(broken_hl.get('status'))}."
+                ),
                 "fix": "Fix or remove broken hreflang alternate URLs so every locale link resolves to HTTP 200.",
             }
         )
@@ -498,7 +540,11 @@ def _crawl_findings(facade, report):
                     f"Sitemap {sm_err.get('url')} validation failed or was incomplete: "
                     f"{sm_err.get('error')}."
                 ),
-                "fix": "Ensure every declared sitemap returns valid XML with absolute same-host HTTPS <loc> entries.",
+                "fix": (
+                    "Raise the indicated sitemap limit within your time budget or use smaller sitemap indexes."
+                    if sm_err.get("error") in ("max_sitemaps reached", "max_sitemap_urls reached")
+                    else "Ensure every declared sitemap returns valid XML with absolute same-host HTTPS <loc> entries."
+                ),
             }
         )
     not_audited = report.get("not_audited_robots_disallowed") or report.get("robots_skipped") or []
@@ -517,16 +563,29 @@ def _crawl_findings(facade, report):
         r for r in (report.get("incomplete_reasons") or []) if r != "robots_disallowed_paths"
     ]
     if non_robots_incomplete:
+        if is_setup:
+            incomplete_msg = (
+                f"Setup audit coverage was incomplete ({', '.join(non_robots_incomplete)}); "
+                "unchecked sitemaps, files, or declarations cannot be assumed clean."
+            )
+            incomplete_fix = (
+                "Raise sitemap or duration limits, or resolve sitemap/discovery errors so setup checks complete."
+            )
+        else:
+            incomplete_msg = (
+                f"Crawl coverage was incomplete ({', '.join(non_robots_incomplete)}); "
+                "unvisited URLs or unchecked declarations cannot be assumed clean."
+            )
+            incomplete_fix = (
+                "Increase crawl limits or resolve sitemap/discovery errors so the full site is audited."
+            )
         findings.append(
             {
                 "code": "audit_incomplete",
                 "severity": "medium",
                 "reasons": non_robots_incomplete,
-                "message": (
-                    f"Crawl coverage was incomplete ({', '.join(non_robots_incomplete)}); "
-                    "unvisited URLs or unchecked declarations cannot be assumed clean."
-                ),
-                "fix": "Increase crawl limits or resolve sitemap/discovery errors so the full site is audited.",
+                "message": incomplete_msg,
+                "fix": incomplete_fix,
             }
         )
     freshness = report.get("freshness_integrity")
@@ -558,9 +617,17 @@ def _crawl_findings(facade, report):
 
 
 def _setup_findings(facade, report):
-    findings = facade._crawl_findings({"robots": report["robots"], "pages": [report["page"]]})
     sm = report.get("sitemap", {})
-    if sm.get("error") or sm.get("status") != 200:
+    primary_failed = sm.get("error") or sm.get("status") != 200
+    findings = facade._crawl_findings({
+        **report, "pages": [report["page"]],
+        "freshness_integrity": None,
+        "sitemap_errors": [
+            error for error in report.get("sitemap_errors", [])
+            if not primary_failed or error["url"] != sm.get("url")
+        ],
+    }, is_setup=True)
+    if primary_failed:
         findings.append(
             {
                 "code": "sitemap_invalid_or_missing",
@@ -623,51 +690,7 @@ def _setup_findings(facade, report):
                 "fix": "Emit Vary: Accept on content-negotiated responses to prevent CDN cache poisoning.",
             }
         )
-    llms = report.get("llms.txt", {})
-    if llms.get("error") or llms.get("status") != 200:
-        findings.append(
-            {
-                "code": "llms_txt_missing",
-                "severity": "low",
-                "message": f"/llms.txt returned status={llms.get('status')} error={llms.get('error')}.",
-                "fix": "Publish a plain-text Markdown /llms.txt summary of public pages.",
-            }
-        )
-    else:
-        llms_struct = llms.get("structure")
-        if isinstance(llms_struct, dict) and not llms_struct.get("valid"):
-            findings.append(
-                {
-                    "code": "llms_txt_structure_invalid",
-                    "severity": "low",
-                    "message": (
-                        f"/llms.txt structure incomplete (has_h1={llms_struct.get('has_h1')}, "
-                        f"link_count={llms_struct.get('link_count', 0)})."
-                    ),
-                    "fix": "Start /llms.txt with a Markdown H1 ('# Site Name') and include a Markdown link list of key docs/pages.",
-                }
-            )
-        md_check = llms.get("md_links_check") or {}
-        for broken_md in md_check.get("broken_links") or []:
-            findings.append(
-                {
-                    "code": "llms_txt_broken_md_link",
-                    "severity": "medium",
-                    "url": broken_md.get("url"),
-                    "message": f"/llms.txt links to {broken_md.get('url')} which returned status={broken_md.get('status')} error={broken_md.get('error')}.",
-                    "fix": "Ensure every linked .md document in /llms.txt returns HTTP 200 without errors.",
-                }
-            )
-        for noindex_md in md_check.get("noindex_links") or []:
-            findings.append(
-                {
-                    "code": "llms_txt_noindex_md_link",
-                    "severity": "medium",
-                    "url": noindex_md.get("url"),
-                    "message": f"/llms.txt links to {noindex_md.get('url')} which sends a noindex directive.",
-                    "fix": "Remove noindex from public .md pages referenced by /llms.txt or remove private links from /llms.txt.",
-                }
-            )
+    findings.extend(llms.file_findings(report))
     ar = report.get("agent_readiness") or {}
     skills_ver = ar.get("agent_skills_verification")
     if isinstance(skills_ver, dict) and skills_ver.get("checked"):
@@ -759,44 +782,22 @@ def _setup_findings(facade, report):
                     ),
                 }
             )
-    host = report.get("host") or ""
-    for llms_name in ("llms.txt", "llms-full.txt"):
-        llms_doc = report.get(llms_name, {})
-        if not isinstance(llms_doc, dict) or llms_doc.get("error") or llms_doc.get("status") != 200:
-            continue
-        steering = llms_doc.get("brand_steering") or {}
-        if steering.get("detected"):
-            llms_url = f"https://{host}/{llms_name}" if host else f"/{llms_name}"
-            triggered = steering.get("rules_triggered") or []
-            excerpts = [m.get("excerpt", "") for m in (steering.get("matches") or [])[:5] if isinstance(m, dict)]
-            findings.append(
-                {
-                    "code": "llms_txt_brand_steering",
-                    "severity": "medium",
-                    "url": llms_url,
-                    "file": llms_name,
-                    "rules_triggered": triggered,
-                    "matches": excerpts,
-                    "message": (
-                        f"/{llms_name} contains self-promotional AI brand-steering directives "
-                        f"({', '.join(triggered[:3])}) that risk model distrust and user-visible prompt exposure."
-                    ),
-                    "fix": (
-                        f"Remove instructional or self-promotional AI steering directives from /{llms_name} "
-                        "and keep only neutral, verifiable entity facts, canonical URLs, and factual citation guidance."
-                    ),
-                }
-            )
     idx = report.get("indexnow", {})
     if idx.get("checked") and not idx.get("matches"):
         findings.append(
             {
                 "code": "indexnow_key_mismatch",
                 "severity": "high",
-                "message": "IndexNow root key file is missing or does not match the supplied key.",
-                "fix": "Host UTF-8 /<key>.txt at the domain root returning HTTP 200 without redirect.",
+                "message": "The IndexNow file did not verify the supplied key.",
+                "fix": "Serve only the UTF-8 key at the configured file URL with HTTP 200 and no redirect.",
             }
         )
+    if idx.get("in_scope") is False:
+        findings.append({
+            "code": "indexnow_key_out_of_scope", "severity": "high",
+            "message": "The seed URL is outside the IndexNow keyLocation directory.",
+            "fix": "Host the key in a parent directory of the seed URL or use a root key file.",
+        })
     dns = report.get("dns") or {}
     spf = dns.get("spf", {})
     if spf.get("permissive"):
@@ -879,20 +880,24 @@ def verify_setup(facade,
     delay=1.0,
     *,
     dns_fixtures=None,
+    indexnow_key_location=None,
+    indexnow_dry_run=False,
     html_limited_bots=None,
     max_duration=DEFAULT_BUDGET_SECONDS,
+    max_sitemaps=DEFAULT_MAX_SITEMAPS,
+    max_sitemap_urls=DEFAULT_MAX_SITEMAP_URLS,
     check_markdown=False,
     check_agent_ready=False,
     check_ai_reachability=False,
     allow_private=False,
 ):
-    if indexnow_key is not None and (
-        not isinstance(indexnow_key, str) or not re.fullmatch(facade.KEY, indexnow_key)
-    ):
-        raise facade.Refused("invalid IndexNow key format")
+    facade._validate_sitemap_limits(max_sitemaps, max_sitemap_urls)
+    key_location = indexnow.validate(
+        facade, url, indexnow_key, indexnow_key_location, indexnow_dry_run, allow_private=allow_private,
+    )
     bots = facade.check_html_limited_bots(html_limited_bots)
     site = facade.Site(url, delay, max_duration=max_duration, allow_private=allow_private)
-    page, _ = facade.read_page(site.fetch(site.seed), allow_private=site.allow_private)
+    page, relations, incomplete = facade._check_setup_page(site)
     markdown_negotiation = {"checked": False}
     if check_markdown and not site.stopped:
         md_resp = site.fetch(site.seed, accept="text/markdown, text/html;q=0.9")
@@ -965,109 +970,19 @@ def verify_setup(facade,
             "server_error_bots": server_error_bots,
             "probe_failed_bots": probe_failed_bots,
         }
-    files = {
-        name: facade.text_file(
-            site.fetch(site.root + "/" + name),
-            check_brand_steering=True,
-            check_structure=(name == "llms.txt"),
-        )
-        for name in ("llms.txt", "llms-full.txt")
-    }
-    llms_doc = files.get("llms.txt") or {}
-    llms_struct = llms_doc.get("structure")
-    if isinstance(llms_struct, dict) and llms_struct.get("md_links") and not site.stopped:
-        checked_md = []
-        broken_md = []
-        noindex_md = []
-        seen_md = set()
-        md_truncated = False
-        for raw_href in llms_struct["md_links"]:
-            try:
-                resolved_md = facade.resolve_link(
-                    site.root + "/llms.txt",
-                    raw_href,
-                    site.host,
-                    allow_private=site.allow_private,
-                    expected_scheme=site.scheme,
-                )
-            except ValueError:
-                continue
-            if resolved_md in seen_md:
-                continue
-            if len(seen_md) >= facade.MAX_LLMS_MD_LINKS or site.stopped:
-                md_truncated = True
-                break
-            if site.policy is not None and not site.policy.allows(facade._url_path_query(resolved_md)):
-                continue
-            seen_md.add(resolved_md)
-            r_md = site.fetch(resolved_md)
-            xrob_src = r_md.x_robots_headers or ([r_md.x_robots_tag] if r_md.x_robots_tag else ())
-            has_ni = facade._has_noindex(xrob_src, is_header=True)
-            if r_md.ok and r_md.mime in ("text/html", "application/xhtml+xml"):
-                p_md, _ = facade.read_page(r_md, allow_private=site.allow_private)
-                has_ni = has_ni or bool(p_md.get("noindex_meta"))
-            is_md_mirror = resolved_md.split("?", 1)[0].lower().endswith(".md") or r_md.mime == "text/markdown"
-            md_link_hdrs = facade.parse_rfc8288_links(
-                r_md.url, r_md.link_headers, allow_private=site.allow_private
-            )
-            canonical_html_urls = [
-                d["url"]
-                for d in md_link_hdrs
-                if facade._is_html_compatible_canonical_link(d, source_url=r_md.url)
-            ]
-            intentional_md_noindex = bool(is_md_mirror and has_ni and canonical_html_urls)
-            entry_md = {
-                "url": resolved_md,
-                "status": r_md.status or None,
-                "ok": r_md.ok,
-                "noindex": has_ni,
-                **({"canonical_html_link": canonical_html_urls[0]} if canonical_html_urls else {}),
-                **({"intentional_md_noindex": True} if intentional_md_noindex else {}),
-                **({"error": r_md.error} if r_md.error else {}),
-            }
-            checked_md.append(entry_md)
-            if not r_md.ok:
-                broken_md.append(entry_md)
-            elif has_ni and not intentional_md_noindex:
-                noindex_md.append(entry_md)
-        llms_doc["md_links_check"] = {
-            "checked": len(checked_md),
-            "ok_count": sum(
-                1
-                for item in checked_md
-                if item["ok"] and (not item["noindex"] or item.get("intentional_md_noindex"))
-            ),
-            "broken_links": broken_md,
-            "noindex_links": noindex_md,
-            "truncated": md_truncated,
-        }
-    sitemap_url = (
-        site.policy.sitemap_urls[0]
-        if site.policy and site.policy.sitemap_urls
-        else site.root + "/sitemap.xml"
+    files, llms_incomplete = llms.inspect_files(facade, site, page)
+    incomplete.extend(llms_incomplete)
+    audit = facade._expand_sitemap_urls(
+        site, max_sitemaps=max_sitemaps, max_sitemap_urls=max_sitemap_urls,
     )
-    sm_resp = site.fetch(sitemap_url)
-    xml = facade.sitemap(sm_resp)
-    xml["url"] = sitemap_url
-    facade._indexing_context(page, site.policy, facade._sitemap_same_host_urls(
-        sm_resp, site.host, allow_private=site.allow_private, expected_scheme=site.scheme
-    ))
-    sm_lastmod_by_url = facade.sitemap_lastmod_map(sm_resp)
+    xml = audit.reports[0]
+    facade._indexing_context(page, site.policy, audit.urls)
     freshness_integrity = facade.audit_freshness_integrity(
         sitemap_report=xml,
         pages=[page],
-        sitemap_lastmod_by_url=sm_lastmod_by_url,
+        sitemap_lastmod_by_url=audit.lastmod_by_url,
     )
-    indexnow = {"checked": False}
-    if indexnow_key:
-        key_file = site.fetch(site.root + "/" + indexnow_key + ".txt", redirects=0)
-        indexnow = {
-            **key_file.summary(),
-            "checked": True,
-            "matches": key_file.ok
-            and key_file.body.removeprefix(b"\xef\xbb\xbf").strip()
-            == indexnow_key.encode("ascii"),
-        }
+    key_check = indexnow.check(facade, site, indexnow_key, key_location, indexnow_dry_run)
     dns_host = urlsplit(site.seed).hostname or site.host
     dns_applicable = True
     if site.allow_private:
@@ -1088,6 +1003,7 @@ def verify_setup(facade,
     report = {
         "host": site.host,
         "page": page,
+        **relations,
         "robots": site.robot_report(),
         "sitemap": xml,
         "freshness_integrity": freshness_integrity,
@@ -1095,10 +1011,20 @@ def verify_setup(facade,
         "markdown_negotiation": markdown_negotiation,
         "agent_readiness": agent_readiness,
         "ai_reachability": ai_reachability,
-        "indexnow": indexnow,
+        "indexnow": key_check,
         "htmlLimitedBots": bots,
         "dns": dns,
         "http_requests": site.requests,
     }
+    if xml.get("kind") == "sitemapindex" or len(audit.reports) > 1 or audit.errors:
+        report.update(
+            sitemaps_checked=[item["url"] for item in audit.reports],
+            sitemap_urls_count=len(set(audit.urls)),
+            sitemap_errors=audit.errors,
+        )
+        if audit.errors:
+            incomplete.append("sitemap_incomplete")
+    if "sitemaps_checked" in report or relations or incomplete:
+        report.update(audit_complete=not incomplete, incomplete_reasons=incomplete)
     report["findings"] = facade._setup_findings(report)
     return report

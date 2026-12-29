@@ -690,6 +690,8 @@ Validate a dual-cohort buyer panel (`category` vs `job` words with banned-word g
 }
 ```
 
+`mode: "score"` also returns `sampling` (mean own-site citation share, 95% Wilson interval, and agreement between repeated runs) and `brand_seats` (distinct brands per query cluster). Number repeated runs with `sample_index`, and group prompts with an optional `cluster` label. A panel run once has a share but no interval. See the [design note](https://github.com/ParaProServices/geo-seo-kit/blob/main/packages/geo-seo-kit/docs/buyer-panel-sampling.md).
+
 ### `aeo_audit_web_credibility`
 
 ```json

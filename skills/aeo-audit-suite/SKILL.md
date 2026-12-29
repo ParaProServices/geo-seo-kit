@@ -1,9 +1,9 @@
 ---
 name: aeo-audit-suite
-description: "Use for a full AEO or GEO review that runs seven checks in order and produces one evidence-backed, prioritized fix ledger with owners and retests."
+description: "Use for a full AEO or GEO review with seven baseline checks and six optional investigations. Produce one prioritized fix ledger with owners and retests."
 ---
 
-# Run the seven-part AEO audit
+# Run an AEO audit
 
 ## When to use
 
@@ -37,6 +37,13 @@ geo-seo freshness --sources sources.json --ledger candidate.json --check
 
 3. Save exit codes, stdout and diagnostics by stage. Inspect the actual reports even on exit zero. Use the tracker and share-of-voice results together for stage 5. Draft review and final prioritization remain local.
 
+For stages 8–13, use the linked examples only where the evidence and scope support them.
+
+- Inspect page variants, structured data and crawler access with `geo-seo md-parity`, `geo-seo schema-audit` and `geo-seo bot-logs`.
+- Score matched answer captures with `geo-seo brand-audit`. Connect query demand and internal links with `geo-seo gsc`, `geo-seo join-gsc` and `geo-seo link-graph`.
+- Rank findings with `geo-seo prioritize`, examine referrals with `geo-seo attribution` and check mobile lab budgets with `geo-seo cwv`.
+- Evaluate saved reports with `geo-seo ci-gate`. Use `geo-seo nextjs-scaffold` only when local template generation is requested.
+
 ## MCP
 
 1. Connect to `geo-seo-mcp` over stdio. Let the client initialize, then use `tools/list` and verify each input schema. Use the specialists' `tools/call` parameters in this order.
@@ -44,6 +51,8 @@ geo-seo freshness --sources sources.json --ledger candidate.json --check
 3. For eligible outreach only, reuse `aeo_check_brand_claims` to screen draft text. Compute weekly metrics locally as directed in step 5. Check protocol errors, `isError` and the actual report separately. Keep the tool name, input revision and evidence ID with every result.
 4. Call `aeo_audit_web_credibility` on saved public HTML and inspect the results alongside the rendered page review.
 5. Call `aeo_audit_buyer_panel` on your frozen dual-cohort panel and multi-engine answers to score category-vs-job words gaps, loss taxonomy, and evidence-gated action cards.
+
+For optional investigations, use `aeo_check_md_parity`, `aeo_audit_schema` and `aeo_analyze_bot_logs` on saved evidence. Feed `aeo_score_brand_audit` results into `aeo_diff_brand_audits` or `aeo_join_gsc_ai`. Check demand with `aeo_mine_gsc_queries`, links with `aeo_analyze_link_graph`, priorities with `aeo_prioritize_findings` and referrals with `aeo_attribute_ai_traffic`. The mobile budget check, release gate and scaffold require the CLI.
 
 ## Workflow
 
@@ -54,12 +63,18 @@ geo-seo freshness --sources sources.json --ledger candidate.json --check
 5. [Citation outreach](../aeo-citation-outreach-ops/SKILL.md) — Apply launch and evidence gates before drafting. Measure weekly observations even when drafting is on hold, if public evidence permits.
 6. [Web credibility and trust](../aeo-web-credibility-trust/SKILL.md) — Verify publisher proof, evidence, editorial disclosures and accessible controls.
 7. [Recursive buyer panel](../aeo-recursive-buyer-panel/SKILL.md) — Measure category-vs-job buyer recommendation rates, loss causes, competitor wins, and rerun deltas.
+8. [Markdown parity](../aeo-md-parity/SKILL.md) — Compare matched HTML and Markdown captures where a mirror exists.
+9. [Schema audit](../aeo-schema-audit/SKILL.md) — Trace JSON-LD identifiers and excluded page references.
+10. [Bot logs](../aeo-bot-logs/SKILL.md) — Check blocked public paths in sanitized logs.
+11. [Brand audit](../aeo-brand-audit/SKILL.md) — Compare repeated answer captures against a scored baseline.
+12. [Search analytics](../aeo-gsc-analytics/SKILL.md) — Connect query demand, links and referrals to the action queue.
+13. [Release gate](../aeo-ci-gate/SKILL.md) — Test a saved report against release limits and review requested Next.js templates locally.
 
 Consolidate by entity, fact, jurisdiction and locale. Preserve all affected surfaces and evidence IDs in one row per root cause. Assign P0 to potential harm, confidential disclosure or unsupported launch claims. Hold dependent work. Assign P1 to confirmed factual drift, stale guidance or blocked public answers. Assign P2 to remaining clarity or coverage improvements. Within each tier address dependencies first, then wider verified impact, then stable ID.
 
 ## Verification
 
-- [ ] Recorded all seven stages in order with a status of pass, findings, blocked or unknown and supporting evidence.
+- [ ] Recorded all seven baseline stages and each applicable investigation with a status of pass, findings, blocked or unknown and supporting evidence.
 - [ ] Reconciled input counts against output counts. Missing evidence never counts as a pass.
 - [ ] Separated Mention rate (`brand_mentioned / observed_answers`) from Direct Citation rate (`brand_cited / observed_answers`) and marked inaccessible or uncaptured pages `unverified` rather than simulating observations or claiming model weights.
 - [ ] Rechecked changed primary evidence against earlier findings and confirmed outreach gates.

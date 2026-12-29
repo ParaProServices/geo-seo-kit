@@ -53,7 +53,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(project["version"], __version__)
         self.assertIn(__version__, self.invoke("--version"))
         self.assertEqual(__version__, "1.3.0")
-        self.assertEqual(len(cli.COMMANDS), 41)
+        self.assertEqual(len(cli.COMMANDS), 42)
         help_text = self.invoke("--help")
         for name in (
             "lint",
@@ -71,6 +71,7 @@ class CommandTests(unittest.TestCase):
             "claim-trace",
             "dead-cited-urls",
             "profiles",
+            "template-uniqueness",
             "report", "ctr-audit", "cro-audit", "credibility", "buyer-panel", "cohort", "decay", "snippet-telemetry", "pre-commit",
             "exa-search",
             "examples",

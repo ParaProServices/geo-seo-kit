@@ -1,0 +1,2 @@
+include validate_plugin.py test_plugin_and_hooks.py test_validate_skills.py
+include fixtures/plugin_eval.json

@@ -94,12 +94,12 @@ class Release(unittest.TestCase):
         read(KIT + "CITATION.cff", "version: 1.3.0")
         read(KIT + "CONTRIBUTING.md", "Use Python 3.11 or newer.")
         read(KIT + "README.md", "Python 3.11+", "older than 3.11", "uv tool install --python 3.11 .",
-             "## Commands and inputs", "41 CLI commands", "Direct commands are `geo-seo-lint`",
+             "## Commands and inputs", "42 CLI commands", "Direct commands are `geo-seo-lint`",
              *(f"| `{name}` |" for name in ("report", "ctr-audit", "cro-audit", "buyer-panel", "credibility", "cohort", "backlink-gap", "render-audit", "decay",
-                                              "snippet-telemetry", "pre-commit", "exa-search")))
-        self.assertEqual(len(cli.COMMANDS), 41)
+                                              "snippet-telemetry", "pre-commit", "exa-search", "template-uniqueness")))
+        self.assertEqual(len(cli.COMMANDS), 42)
         read(KIT + "tests/test_cli.py", 'project["dependencies"], []', 'project["version"], __version__',
-             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 41")
+             'self.invoke("--version")', "geo_seo_kit-*.whl", "len(cli.COMMANDS), 42")
         read(KIT + "tests/test_fable_delta_regressions.py", "marketplace = json.loads(",
              '".claude-plugin" / "marketplace.json"', 'self.assertNotIn("license", marketplace["metadata"])',
              'marketplace["plugins"][0]["license"], "MIT AND CC-BY-SA-3.0"', "codex_plugin = json.loads(",
@@ -155,7 +155,7 @@ class Release(unittest.TestCase):
 
         workflow = read(".github/workflows/ci.yml", "permissions: { contents: read }", 'python-version: "3.12"',
                         "ruff check --select E4,E7,E9,F,W packages", "python scripts/stage_codex_skills.py --check",
-                        "python packages/geo-seo-skills/validate_plugin.py", "python -m build --wheel",
+                        "python -B packages/geo-seo-skills/validate_plugin.py --live", "python -m build --wheel",
                         "geo-seo-kit-mcp==1.3.0 geo-seo-mcp --self-test", "geo-seo-kit==1.3.0 geo-seo --version",
                         "OK 33 tools", "geo-seo 1.3.0", "scripts/smoke_wheels.py --wheelhouse",
                         "ag-ui-protocol==1.0.0", "@ag-ui/core@0.0.47", "playwright==1.65.3", "C901")

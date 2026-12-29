@@ -1,4 +1,4 @@
-"""Install the skill pack into an existing project without replacing user files."""
+"""Install or remove the skill pack in an existing project."""
 
 import argparse
 import os
@@ -6,7 +6,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from validate_skills import ROOT, SKILLS, is_linked, validate
+if __package__:
+    from .validate_skills import ROOT, SKILLS, is_linked, validate
+else:
+    if __name__ == "__main__":
+        sys.dont_write_bytecode = True  # A source-tree preview must also leave the pack untouched.
+    from validate_skills import ROOT, SKILLS, is_linked, validate
 
 LOCATIONS = {
     "claude": ".claude/skills",
@@ -15,6 +20,12 @@ LOCATIONS = {
     "antigravity": ".agents/skills",
     "cursor": ".agents/skills",
     "kimi": ".kimi-code/skills",
+    "copilot": ".github/skills",
+    "windsurf": ".windsurf/skills",
+    "gemini": ".gemini/skills",
+    "opencode": ".opencode/skills",
+    "kiro": ".kiro/skills",
+    "hermes": ".hermes/skills",
 }
 PROJECT_MARKERS = (
     ".git",
@@ -22,11 +33,8 @@ PROJECT_MARKERS = (
     "pyproject.toml",
     "Cargo.toml",
     "go.mod",
-    ".claude",
-    ".grok",
-    ".agents",
     ".cursor",
-    ".kimi-code",
+    *(Path(location).parts[0] for location in sorted(set(LOCATIONS.values()))),
 )
 
 
@@ -54,19 +62,27 @@ def _cleanup_dirs(created_dirs):
             pass
 
 
-def _publish_all(files, created_dirs):
-    """Stage all replacements and rollback snapshots first, commit atomically, restore on failure."""
+def _publish_all(files, created_dirs, *, uninstall=False):
+    """Stage all replacements and rollback snapshots before modifying any skill."""
     staged = {}
     rollbacks = {}
     committed = []
     retained_rollbacks = set()
     try:
         for path, data in files.items():
+            if uninstall:
+                if path.read_bytes() != data:
+                    raise ValueError(f"Refusing to remove a modified skill: {path}")
+                rollbacks[path] = _stage_file(path, data)
+                continue
             staged[path] = _stage_file(path, data)
             if path.is_file():
                 rollbacks[path] = _stage_file(path, path.read_bytes())
-        for path, temp in staged.items():
-            os.replace(temp, path)
+        for path in files:
+            if uninstall:
+                path.unlink()
+            else:
+                os.replace(staged[path], path)
             committed.append(path)
     except BaseException as exc:
         rollback_errors = []
@@ -95,8 +111,9 @@ def _publish_all(files, created_dirs):
                 pass
         _cleanup_dirs(created_dirs)
         if rollback_errors:
+            action = "removal" if uninstall else "installation"
             raise OSError(
-                f"Skill installation failed ({exc}); rollback incomplete — "
+                f"Skill {action} failed ({exc}); rollback incomplete — "
                 f"manual recovery required for: {'; '.join(rollback_errors)}"
             ) from exc
         raise
@@ -110,21 +127,61 @@ def _publish_all(files, created_dirs):
                 pass
 
 
-def install(client, project, *, force=False, upgrade=False, root=ROOT):
+def _plan_skill(skills_root, dest, name, *, upgrade, uninstall):
+    src_file = skills_root / name / "SKILL.md"
+    if is_linked(src_file.parent) or is_linked(src_file) or not src_file.is_file():
+        raise ValueError(f"Refusing invalid or linked source skill: {src_file}")
+    target = dest / name / "SKILL.md"
+    backup = target.with_name("SKILL.md.bak")
+    for path in (target.parent, target, backup):
+        if is_linked(path):
+            raise ValueError(f"Refusing a linked destination: {path}")
+    if target.parent.exists() and not target.parent.is_dir():
+        raise ValueError(f"Destination path is not a directory: {target.parent}")
+    for path in (target, backup):
+        if path.exists() and not path.is_file():
+            raise ValueError(f"Destination path is not a regular file: {path}")
+
+    data = src_file.read_bytes()
+    exists = target.is_file()
+    identical = exists and target.read_bytes() == data
+    if uninstall:
+        if not exists:
+            return None
+        if not identical:
+            raise ValueError(f"Refusing to remove a modified skill: {target}")
+    elif identical:
+        return None
+    elif target.parent.exists() and not upgrade:
+        raise ValueError(
+            f"Existing skill differs or is incomplete: {name}. "
+            "Pass --upgrade to replace it (a .bak copy is kept)."
+        )
+    return target, data, exists and not uninstall
+
+
+def install(client, project, *, force=False, upgrade=False, dry_run=False, uninstall=False, skill=None, root=ROOT):
     if client not in LOCATIONS:
         raise ValueError(f"Unsupported client: {client}")
+    if skill is not None and skill not in SKILLS:
+        raise ValueError(f"Unknown skill: {skill}")
+    if upgrade and uninstall:
+        raise ValueError("--upgrade and --uninstall are mutually exclusive")
     root_path = Path(root)
     if is_linked(root_path):
         raise ValueError(f"Refusing a linked source root: {root_path}")
     root = root_path.resolve(strict=True)
-    project = Path(project).resolve(strict=True)
+    project_path = Path(project)
+    if is_linked(project_path):
+        raise ValueError(f"Refusing a linked project root: {project_path}")
+    project = project_path.resolve(strict=True)
     if not project.is_dir() or project == root or root in project.parents:
         raise ValueError("Choose an existing project outside the release folder.")
     if not force and not any((project / marker).exists() for marker in PROJECT_MARKERS):
         raise ValueError(
             f"{project} does not look like a project root "
             "(no .git, package.json, pyproject.toml, or client config directory found; "
-            "pass --force to install anyway)."
+            "pass --force to proceed anyway)."
         )
     skills_root = root / "skills"
     if is_linked(skills_root) or not skills_root.is_dir():
@@ -136,35 +193,22 @@ def install(client, project, *, force=False, upgrade=False, root=ROOT):
         if container.exists() and not container.is_dir():
             raise ValueError(f"Destination path is not a directory: {container}")
     pending = []
-    for name in SKILLS:
-        src_dir = skills_root / name
-        src_file = src_dir / "SKILL.md"
-        if is_linked(src_dir) or is_linked(src_file) or not src_file.is_file():
-            raise ValueError(f"Refusing invalid or linked source skill: {src_file}")
-        target = dest / name / "SKILL.md"
-        backup_path = target.with_name("SKILL.md.bak")
-        for path in (target.parent, target, backup_path):
-            if is_linked(path):
-                raise ValueError(f"Refusing a linked destination: {path}")
-        data = src_file.read_bytes()
-        if target.parent.exists():
-            if not target.parent.is_dir():
-                raise ValueError(f"Destination path is not a directory: {target.parent}")
-            if target.exists() and not target.is_file():
-                raise ValueError(f"Destination path is not a regular file: {target}")
-            if backup_path.exists() and not backup_path.is_file():
-                raise ValueError(f"Backup path is not a regular file: {backup_path}")
-            if target.is_file() and target.read_bytes() == data:
-                continue
-            if not upgrade:
-                raise ValueError(
-                    f"Existing skill differs or is incomplete: {name}. "
-                    f"Delete {target.parent} to reinstall, or pass --upgrade to replace it (a .bak copy is kept)."
-                )
-            pending.append((target, data, target.is_file()))
-        else:
-            pending.append((target, data, False))
+    for name in (skill,) if skill else SKILLS:
+        change = _plan_skill(skills_root, dest, name, upgrade=upgrade, uninstall=uninstall)
+        if change:
+            pending.append(change)
+    if dry_run:
+        print(f"Dry run: {len(pending)} change(s) in {dest}")
+        for target, _, needs_backup in pending:
+            action = "remove" if uninstall else "upgrade with backup" if needs_backup else "install"
+            print(f"Would {action}: {target}")
+        return dest
     if not pending:
+        return dest
+    if uninstall:
+        removals = {target: data for target, data, _ in pending}
+        _publish_all(removals, [], uninstall=True)
+        _cleanup_dirs([target.parent for target in removals])
         return dest
     created_dirs = []
     files = {}
@@ -188,12 +232,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("client", choices=LOCATIONS)
     parser.add_argument("project", type=Path)
+    parser.add_argument("--skill", choices=SKILLS, help="Limit the operation to one named skill")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files")
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Install even when the target directory has no project markers",
+        help="Proceed even when the target directory has no project markers",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Remove matching SKILL.md files, preserving backups and other files",
+    )
+    mode.add_argument(
         "--upgrade",
         action="store_true",
         help="Replace differing installed skills after writing a SKILL.md.bak backup",
@@ -205,13 +257,16 @@ def main():
         sys.exit(1)
     try:
         destination = install(
-            args.client, args.project, force=args.force, upgrade=args.upgrade
+            args.client, args.project, force=args.force, upgrade=args.upgrade,
+            dry_run=args.dry_run, uninstall=args.uninstall, skill=args.skill,
         )
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
-    print(f"Verified all {len(SKILLS)} skills in {destination.resolve()}")
-    print("Open a fresh session in your project and confirm the installed skills appear.")
+    if not args.dry_run:
+        selected = args.skill or f"all {len(SKILLS)} skills"
+        action = "Verified removal of" if args.uninstall else "Verified"
+        print(f"{action} {selected} in {destination}")
 
 
 if __name__ == "__main__":

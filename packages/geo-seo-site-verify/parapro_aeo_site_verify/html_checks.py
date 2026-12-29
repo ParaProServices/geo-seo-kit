@@ -295,6 +295,7 @@ class Page(HTMLParser):
     def __init__(self, url, *, allow_private=False):
         super().__init__()
         self.base = url
+        self.origin = urlsplit(url)
         self.allow_private = bool(allow_private)
         self.links = []
         self._seen_hrefs = set()
@@ -302,6 +303,7 @@ class Page(HTMLParser):
         self.canonical = []
         self.canonical_declarations = []
         self.alternate = []
+        self.describedby = []
         self.blocks = self.invalid = self.streams = self.words = 0
         self.types = set()
         self.schema_date_published = []
@@ -324,6 +326,7 @@ class Page(HTMLParser):
         self.body = False
         self.late_metadata = False
         self.noindex = False
+        self.google_noindex_meta = False
         self.noarchive_meta = False
         self.ai_grounding_meta = None
 
@@ -346,6 +349,8 @@ class Page(HTMLParser):
                     or self.facade._ai_grounding_rank(ag) >= self.facade._ai_grounding_rank(self.ai_grounding_meta)
                 ):
                     self.ai_grounding_meta = ag
+            elif mname == "googlebot":
+                self.google_noindex_meta |= self.facade._has_noindex(mcontent, is_header=False)
             elif mname == "bingbot":
                 na, ag = self.facade._extract_bing_ai_directives(mcontent, is_header=False)
                 self.noarchive_meta |= na
@@ -358,6 +363,20 @@ class Page(HTMLParser):
                 self.description = " ".join(mcontent.split())
             elif mname == "viewport" and mcontent:
                 self.has_viewport = True
+
+    def _read_describedby(self, href):
+        # Reserve room for the two root files and one overflow indicator.
+        if len(self.describedby) >= self.facade.MAX_LLMS_DISCOVERED + 3:
+            return
+        try:
+            target = self.facade.resolve_link(
+                self.base, href, self.origin.netloc, allow_private=self.allow_private,
+                expected_scheme=self.origin.scheme,
+            )
+        except ValueError:
+            return
+        if urlsplit(target).path.endswith(("/llms.txt", "/llms-full.txt")) and target not in self.describedby:
+            self.describedby.append(target)
 
     def handle_starttag(self, tag, attrs):
         if tag == "template":
@@ -453,6 +472,8 @@ class Page(HTMLParser):
         if tag != "link":
             return
         rel = a.get("rel", "").lower().split()
+        if "describedby" in rel and href:
+            self._read_describedby(href)
         if "canonical" in rel:
             target, valid, err = self.facade._parse_declared_link(
                 self.base, href, allow_private=self.allow_private
@@ -552,10 +573,14 @@ class Page(HTMLParser):
             "searchinject_hits": self.hidden_prompt_hits,
             "canonical": self.canonical[:10],
             "canonical_declarations": self.canonical_declarations[:10],
+            **({"canonical_truncated": True} if len(self.canonical_declarations) > 10 else {}),
             "alternate": self.alternate[:50],
+            **({"describedby": self.describedby} if self.describedby else {}),
+            **({"alternate_truncated": True} if len(self.alternate) > 50 else {}),
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
             "links_truncated": self.links_truncated,
             "noindex_meta": self.noindex,
+            **({"google_noindex_meta": True} if self.google_noindex_meta else {}),
             "noarchive_meta": self.noarchive_meta,
             "ai_grounding_meta": self.ai_grounding_meta,
             "json_ld_blocks": self.blocks,
@@ -613,12 +638,12 @@ def _split_rfc8288_entries(raw):
     return entries
 
 
-def parse_rfc8288_links(facade, base_url, header_values, *, allow_private=False):
+def parse_rfc8288_links(facade, base_url, header_values, *, allow_private=False, max_links=50):
     """Parse RFC 8288 HTTP Link headers into bounded discovery entries."""
     items = []
     for raw in header_values or ():
         for entry in facade._split_rfc8288_entries(raw):
-            if len(items) >= 50:
+            if len(items) >= max_links:
                 return items
             match = re.match(r"^\s*<([^>\r\n]*)>(.*)$", entry, re.S)
             if not match:
@@ -698,8 +723,10 @@ def _is_html_compatible_canonical_link(facade, link_entry, *, source_url=None):
 
 def read_page(facade, response, *, allow_private=False):
     discovery_links = facade.parse_rfc8288_links(
-        response.url, response.link_headers, allow_private=allow_private
+        response.url, response.link_headers, allow_private=allow_private, max_links=51
     )
+    headers_truncated = len(discovery_links) > 50
+    discovery_links = discovery_links[:50]
     http_canonical_decls = []
     http_canonical = []
     for d in discovery_links:
@@ -756,7 +783,11 @@ def read_page(facade, response, *, allow_private=False):
     page_data = page.report()
     combined_decls = (page_data.get("canonical_declarations") or []) + http_canonical_decls
     page_data["canonical_declarations"] = combined_decls[:20]
-    has_md_alt = any(
+    if headers_truncated or len(combined_decls) > 20:
+        page_data["canonical_truncated"] = True
+    if headers_truncated:
+        page_data["alternate_truncated"] = True
+    has_md_alt = bool(page.describedby) or any(
         (d.get("type", "").lower().startswith("text/markdown") or d.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt")))
         and any(tok in d.get("rel", "").lower().split() for tok in ("alternate", "describedby"))
         for d in discovery_links
@@ -768,32 +799,111 @@ def read_page(facade, response, *, allow_private=False):
     return {**report, **page_data, "has_markdown_alternate": has_md_alt}, page
 
 
-def _analyze_llms_structure(facade, content):
-    """Extract H1 heading and Markdown link-list structure from llms.txt content."""
-    has_h1 = any(ln.lstrip().startswith("# ") for ln in content.splitlines())
-    links = []
-    md_links = []
-    seen = set()
-    for _label, raw_href in facade._LLMS_MD_LINK_RE.findall(content):
-        href = raw_href.strip()
-        if not href or href in seen:
+def _llms_base(facade, value, file_url, allow_private):
+    """Accept an absolute directory on the audited origin, never a different authority."""
+    if not value or "?" in value or "#" in value:
+        return None
+    try:
+        origin = urlsplit(file_url) if file_url else None
+        return facade.clean_url(
+            value if value.endswith("/") else value + "/",
+            origin.netloc if origin else None,
+            allow_private=allow_private,
+            expected_scheme=origin.scheme if origin else None,
+        )
+    except ValueError:
+        return None
+
+
+def _llms_lines(content):
+    """Skip fenced examples so sample directives and links never trigger probes."""
+    fence = ""
+    for raw in content.splitlines():
+        line = raw.strip()
+        if not line:
             continue
-        seen.add(href)
-        links.append(href)
-        if href.partition("?")[0].partition("#")[0].lower().endswith(".md"):
-            md_links.append(href)
-    list_links = facade._LLMS_LIST_LINK_RE.findall(content)
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            continue
+        marker = re.match(r"^(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker[1]
+            continue
+        yield line
+
+
+def _llms_link(match):
+    """Keep valid relative and external links, excluding credentials from reports."""
+    if not match or not match[1].strip():
+        return None
+    href = match[2]
+    if href.startswith("<") and href.endswith(">"):
+        href = href[1:-1]
+    if not href or re.search(r"[<>\\\x00-\x1f\x7f]", href):
+        return None
+    try:
+        parts = urlsplit(href)
+        if parts.scheme not in ("", "http", "https") or "@" in parts.netloc:
+            return None
+        if (parts.scheme or href.startswith("//")) and (not parts.hostname or parts.port == 0):
+            return None
+    except ValueError:
+        return None
+    return href
+
+
+def _analyze_llms_structure(facade, content, *, file_url=None, allow_private=False):
+    """Check the leading H1, optional top-level base and H2 file lists."""
+    has_h1 = bool(re.match(r"^#[ \t]+\S", content.lstrip("\ufeff \t\r\n")))
+    seen = set()
+    md_links = []
+    list_count = 0
+    section_start = None
+    bad_item = False
+    invalid_lists = 0
+    base = {}
+    for line in _llms_lines(content):
+        if re.match(r"^##[ \t]+\S", line):
+            if bad_item or section_start == list_count:
+                invalid_lists += 1
+            section_start = list_count
+            bad_item = False
+            continue
+        directive = re.match(r"^Base URL\s*:", line, re.I)
+        if directive:
+            value = line[directive.end():].strip()
+            valid_position = has_h1 and section_start is None and not base
+            url = _llms_base(facade, value, file_url, allow_private) if valid_position else None
+            base = {"base_url": url, "base_url_valid": url is not None}
+            continue
+        if _llms_link(facade._LLMS_LIST_LINK_RE.match(line)):
+            list_count += 1
+        elif section_start is not None and re.match(r"^(?:[-*+]|\d{1,9}[.)])\s", line):
+            bad_item = True
+        for match in facade._LLMS_MD_LINK_RE.finditer(line):
+            href = _llms_link(match)
+            if not href or href in seen:
+                continue
+            seen.add(href)
+            path = href.partition("?")[0].partition("#")[0]
+            if path.lower().endswith((".md", ".markdown")):
+                md_links.append(href)
+    if bad_item or section_start == list_count:
+        invalid_lists += 1
     return {
         "has_h1": has_h1,
-        "link_count": len(links),
-        "list_link_count": len(list_links),
+        "link_count": len(seen),
+        "list_link_count": list_count,
         "md_link_count": len(md_links),
         "md_links": md_links,
-        "valid": bool(has_h1 and links),
+        **base,
+        **({"invalid_list_count": invalid_lists} if invalid_lists else {}),
+        "valid": has_h1 and not invalid_lists and base.get("base_url_valid", True),
     }
 
 
-def text_file(facade, r, *, check_brand_steering=False, check_structure=False):
+def text_file(facade, r, *, check_brand_steering=False, check_structure=False, allow_private=False):
     report = r.summary()
     if r.ok:
         try:
@@ -802,11 +912,15 @@ def text_file(facade, r, *, check_brand_steering=False, check_structure=False):
                 raise ValueError()
             report.update(bytes=len(r.body), heading=content.startswith("# "))
             if check_structure:
-                report["structure"] = facade._analyze_llms_structure(content)
+                report["structure"] = facade._analyze_llms_structure(
+                    content, file_url=r.url, allow_private=allow_private,
+                )
             if check_brand_steering:
                 report["brand_steering"] = facade.detect_llms_txt_brand_steering(content)
         except ValueError:
             report["error"] = "empty or unexpected text response"
+            if check_structure and r.mime not in ("text/html", "application/xhtml+xml"):
+                report["structure"] = facade._analyze_llms_structure("")
     return report
 
 

@@ -31,6 +31,8 @@ from parapro_aeo_site_verify import (
 )
 from parapro_aeo_site_verify import (
     DEFAULT_BUDGET_SECONDS,
+    DEFAULT_MAX_SITEMAPS,
+    DEFAULT_MAX_SITEMAP_URLS,
     cli,
     fetch,
     html_checks,
@@ -110,6 +112,7 @@ AGENT_SKILLS_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 MAX_AGENT_SKILLS_TO_VERIFY = 10
 
 MAX_LLMS_MD_LINKS = 15
+MAX_LLMS_DISCOVERED = 5
 
 BING_ROBOTS_SCOPES = frozenset({"bingbot", "all", "*"})
 
@@ -169,10 +172,10 @@ _NON_HTML_CANONICAL_EXTS = frozenset(
     }
 )
 
-_LLMS_MD_LINK_RE = re.compile(r"\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)")
+_LLMS_MD_LINK_RE = re.compile(r"(?<!!)\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)")
 
 _LLMS_LIST_LINK_RE = re.compile(
-    r"^[ \t]*+[-*+][ \t]++\[([^\[\]\r\n]{1,200}+)\]\(([^)\s\[\r\n]{1,2048}+)\)", re.M
+    r"^[ \t]*+(?:[-*+]|\d{1,9}[.)])[ \t]++" + _LLMS_MD_LINK_RE.pattern, re.M
 )
 
 MAX_BYTES = 2_097_152
@@ -458,7 +461,23 @@ OPTIONS = {
     },
     "max_pages": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
     "max_depth": {"type": "integer", "minimum": 0, "maximum": 10, "default": 2},
+    "max_sitemaps": {
+        "type": "integer", "minimum": 1, "maximum": 100, "default": DEFAULT_MAX_SITEMAPS,
+        "description": "Total child sitemaps to expand across all same-host sitemap indexes",
+    },
+    "max_sitemap_urls": {
+        "type": "integer", "minimum": 1, "maximum": 50_000, "default": DEFAULT_MAX_SITEMAP_URLS,
+        "description": "Total same-host URL entries to collect across all sitemaps",
+    },
     "indexnow_key": {"type": "string", "pattern": "^" + KEY + "$"},
+    "indexnow_key_location": {
+        "type": "string", "maxLength": 2048,
+        "description": "Absolute same-host HTTPS keyLocation for IndexNow option 2, requires indexnow_key",
+    },
+    "indexnow_dry_run": {
+        "type": "boolean", "default": False,
+        "description": "Preview a redacted IndexNow request and explain HTTP results without submitting any URLs",
+    },
     "html_limited_bots": {
         "type": "string",
         "maxLength": 4096,
@@ -506,7 +525,10 @@ TOOLS = [
         (
             "crawl",
             "Discover same-host pages, broken internal links, orphan sitemap pages, and SSR signals",
-            ("url", "delay", "max_duration", "max_pages", "max_depth", "check_orphans", "check_sitemap_urls"),
+            (
+                "url", "delay", "max_duration", "max_pages", "max_depth",
+                "check_orphans", "check_sitemap_urls", "max_sitemaps", "max_sitemap_urls",
+            ),
         ),
         (
             "verify-setup",
@@ -515,7 +537,11 @@ TOOLS = [
                 "url",
                 "delay",
                 "max_duration",
+                "max_sitemaps",
+                "max_sitemap_urls",
                 "indexnow_key",
+                "indexnow_key_location",
+                "indexnow_dry_run",
                 "html_limited_bots",
                 "check_markdown",
                 "check_agent_ready",
@@ -533,6 +559,7 @@ _url_path_query = fetch._url_path_query
 clean_url = MethodType(fetch.clean_url, _facade)
 resolve_link = MethodType(fetch.resolve_link, _facade)
 public_ip = fetch.public_ip
+endpoints = MethodType(fetch.endpoints, _facade)
 endpoint = MethodType(fetch.endpoint, _facade)
 _remaining_timeout = fetch._remaining_timeout
 
@@ -615,7 +642,9 @@ _parse_sitemap_locs_detailed = MethodType(robots_sitemap._parse_sitemap_locs_det
 _parse_sitemap_locs = MethodType(robots_sitemap._parse_sitemap_locs, _facade)
 _sitemap_same_host_urls = MethodType(robots_sitemap._sitemap_same_host_urls, _facade)
 _merge_lastmod_maps = MethodType(robots_sitemap._merge_lastmod_maps, _facade)
+_validate_sitemap_limits = MethodType(robots_sitemap._validate_sitemap_limits, _facade)
 _expand_sitemap_urls = MethodType(robots_sitemap._expand_sitemap_urls, _facade)
+_check_setup_page = MethodType(robots_sitemap._check_setup_page, _facade)
 crawl = MethodType(robots_sitemap.crawl, _facade)
 _safe_norm_url = MethodType(robots_sitemap._safe_norm_url, _facade)
 sitemap_lastmod_map = MethodType(robots_sitemap.sitemap_lastmod_map, _facade)

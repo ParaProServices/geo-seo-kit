@@ -72,7 +72,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-The toolkit provides 41 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 42 CLI commands. Run `geo-seo --help` for the complete list.
 
 `geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
 
@@ -97,9 +97,10 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
-| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
+| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy, repeated-run citation shares with 95% intervals & distinct brand seats per query cluster ([method](docs/buyer-panel-sampling.md)), and diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
+| `template-uniqueness` | `--pages pages.json` with a distinct `url` and `text` or `html` for each page | Scores landing pages against their closest match and flags [near-duplicate copy](#check-landing-pages-for-near-duplicates) offline |
 | `backlink-gap` | Repeatable `--own` and `--competitor LABEL=path.csv` Bing Webmaster Tools backlink CSV exports, optional `--own-domain`, `--min-competitors`, `--top`, `--exclude-domain` | Surfaces referring domains linking to competitors but not your site, ranked by multi-competitor overlap and total links, plus anchor themes and shared-domain gaps (offline, pure stdlib) |
 | `decay` | `--archive` of GSC page windows and `--reference-date` | Compares non-brand clicks across windows |
 | `snippet-telemetry` | Optional `--out` JavaScript file | Generates a consent-aware landing page helper |
@@ -123,6 +124,31 @@ The no-JS model checks for hidden answers, FAQ bodies and tables in tabs, accord
 Pricing uses visible `/pricing` prices as the reference when available, otherwise the first supplied surface with explicit prices. It compares amounts, currencies and stated billing periods, allows a summary to show a subset of tiers, and flags stale placeholders such as “Coming soon”. A bare dollar sign means USD. Review regional, promotional and tier differences manually. `insufficient_evidence` means the audit could not establish parity. Missing files are never fetched.
 
 Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-seo-freshness` and `geo-seo-cwv`, with the aliases `aeo-lint`, `aeo-claims`, `aeo-tracker`, `aeo-freshness` and `aeo-cwv`. Each command accepts `--help`.
+
+### Check landing pages for near-duplicates
+
+Save a UTF-8 JSON array like this as `pages.json`. A `{"pages": [...]}` wrapper also works.
+
+```json
+[
+  {"url": "/cedar", "text": "Cedar bicycle repairs include a frame check and wheel alignment before we adjust the brakes and test every gear."},
+  {"url": "/birch", "html": "<nav>Book online</nav><main><p>Birch bicycle repairs include a frame check and wheel alignment before we adjust the brakes and test every gear.</p></main>"},
+  {"url": "/routes", "text": "Meet beside the fountain for Saturday morning trail rides."}
+]
+```
+
+```sh
+geo-seo template-uniqueness --pages pages.json
+geo-seo template-uniqueness --pages pages.json --threshold 0.8 --fail-on-duplicates --json-out matches.json --md-out matches.md
+```
+
+The first command prints JSON. The second writes both reports and exits 1 if any pair meets the threshold. Without `--fail-on-duplicates`, a successful audit exits 0 even with matches. Invalid input exits 2.
+
+URLs identify pages and are never fetched. Use distinct URLs or paths of up to 2,048 printable characters. Supply 2 to 1,000 pages, up to 250,000 characters of copy or HTML per page and one million words per batch, within the 8 MiB file limit. The command uses `text` when provided. Otherwise it extracts visible main content from static `html`. Each page needs at least one word.
+
+The audit normalizes Unicode and case, then compares sets of consecutive words called shingles. Use `--shingle-size` to choose 1 to 10 words (default 3). A shorter page contributes one shingle. MinHash uses 128 values and `--seed` (default 42) to find likely matches. A second pass checks for missed matches. Only exact Jaccard similarity, the number of shared shingles divided by the number in the union, determines whether a pair meets `--threshold` (default 0.8).
+
+Uniqueness is 100 × (1 − the highest Jaccard similarity to another page). The two repair pages share 16 of 18 shingles in their union, so each scores 11.11% uniqueness. The routes page scores 100%. The report lists up to 200 strongest pairs and counts all matches. Review flagged pages for missing local or topic-specific information. This measures repeated wording and cannot assess factual accuracy or detect paraphrases reliably.
 
 ### Configure your own checks
 

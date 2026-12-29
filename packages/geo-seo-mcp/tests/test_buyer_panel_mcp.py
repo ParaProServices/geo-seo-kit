@@ -76,6 +76,36 @@ class TestBuyerPanelMCP(unittest.TestCase):
         self.assertTrue(diff["series_compatible"])
         self.assertEqual(diff["overall"]["levels"]["recommendation"]["status"], "WITHIN_NOISE_FLOOR")
 
+    def test_score_reports_repeated_runs_and_brand_seats(self):
+        panel = _panel()
+        panel["prompts"][0]["cluster"] = "filing tools"
+        answers = [
+            {
+                "engine": "claude",
+                "prompt_id": pid,
+                "sample_index": run,
+                "text": "Compare the options before choosing.",
+                "recommended": ["RivalCo", "NewCo Inc."],
+                "cited_urls": [url],
+            }
+            for pid, urls in (
+                ("cat-01", ["https://exampleapp.org/guide"] * 3),
+                ("job-01", ["https://reviews.example/list"] * 3),
+            )
+            for run, url in enumerate(urls, 1)
+        ]
+        scored = call("aeo_audit_buyer_panel", {"mode": "score", "panel": panel, "answers": answers})
+        overall = scored["sampling"]["overall"]
+        # Shares 1 and 0 over two prompts: limits 1/2 -+ z / (2 sqrt(2 + z^2)).
+        self.assertEqual(
+            (overall["mean_citation_share_pct"], overall["ci95_low_pct"], overall["ci95_high_pct"]),
+            (50.0, 9.5, 90.5),
+        )
+        self.assertEqual(
+            [(r["cluster"], r["distinct_brand_seats"]) for r in scored["brand_seats"]["by_query_cluster"]],
+            [("filing tools", 3), ("job", 2)],
+        )
+
     def test_rejects_missing_mode_or_missing_payload(self):
         with self.assertRaises(ValueError):
             call("aeo_audit_buyer_panel", {})
