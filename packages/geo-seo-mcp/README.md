@@ -1,6 +1,6 @@
 # geo-seo-mcp
 
-Thirty-four read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, offline Bing Webmaster Tools competitor backlink-gap CSV analysis, offline Bing AI Performance and Search Console generative AI exports with a cited-versus-clicked join, and longitudinal visibility history trends and retention-cliff coverage. Thirty-two tools work offline, including SERP CTR, conversion readiness, cohort retention, competitor backlink-gap CSV analysis, Bing AI Performance and Search Console generative AI exports. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.3.0`. No third-party runtime dependencies, API keys, accounts or database are required.
+Thirty-five read-only Model Context Protocol tools check how easily an answer engine can extract a page, how a claim compares with supplied facts, whether a source has changed, multi-run brand consensus/drift (including unbranded vs branded separation, recommendation/first-pick rates, and open-question opportunities), cited-claim source tracing, API vs consumer-app surface divergence, dead/blocked AI-cited URLs, cross-directory entity profile consistency, GSC conversational queries, overall and `generativeAi` core-update click deltas, post-publish watch HTML/traffic regressions, multi-week non-brand + `generativeAi` 4-track SEO scoreboards, QRG Section 9.4 freshness integrity, server-log AI crawler blocks, CIDR verification, Web Bot Auth, fan-out session bundling, and sitemap coverage, HTML <-> Markdown mirror parity, Schema.org JSON-LD graph integrity/noindex leakage, offline AI search query fan-out funnels, offline semantic cluster/cannibalization/fan-out/PCA audits, offline Bing Webmaster Tools competitor backlink-gap CSV analysis, offline Bing AI Performance and Search Console generative AI exports with a cited-versus-clicked join, and longitudinal visibility history trends and retention-cliff coverage. Thirty-three tools work offline, including render and pricing parity, SERP CTR, conversion readiness, cohort retention, competitor backlink-gap CSV analysis, Bing AI Performance and Search Console generative AI exports. The other two make public HTTPS GET requests. The only runtime dependency is `geo-seo-kit==1.3.0`. No third-party runtime dependencies, API keys, accounts or database are required.
 
 Explore the interactive documentation and toolkit portal at [geoseokit.ai.studio](https://geoseokit.ai.studio).
 
@@ -20,7 +20,7 @@ python -m pip install ../geo-seo-kit .
 geo-seo-mcp --self-test
 ```
 
-`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 34 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
+`geo-seo-mcp --self-test` verifies the installation in-process and prints `OK 35 tools`. Running `geo-seo-mcp` without flags starts the stdio MCP server (used by your client). You can also run `geo-seo-mcp --version`, `geo-seo-mcp --help`, or `python -m parapro_aeo_mcp`.
 
 If a graphical client cannot find the command, run the following in the installation environment and use the printed absolute path as `command`. In JSON, escape Windows backslashes or use forward slashes.
 
@@ -30,7 +30,7 @@ python -c "import shutil; print(shutil.which('geo-seo-mcp'))"
 
 ## Connect a client
 
-Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that thirty-four tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
+Merge the entry into any existing configuration. Restart or reload the client, approve the local server if prompted and check that thirty-five tools appear. Try asking it to call `aeo_lint_html` on `<h1>Hello</h1>`. Expect a thin-content finding.
 
 ### Antigravity
 
@@ -113,6 +113,14 @@ Each example is the `arguments` object of a `tools/call` request. Read the JSON 
 Optionally supply `canonical_url` to compare the page's canonical link with an expected HTTPS URL. No links are fetched. The report counts visible server-rendered words, checks for one H1 and measures the first block after each H2 or H3. A bottom-line-up-front (BLUF) answer passes the length heuristic at 35–75 words. Results include up to 100 block measurements, robots directives, claim risks and Schema.org JSON-LD issues.
 
 The parser checks JSON syntax, context, types, graph shape and selected Article and FAQPage fields. It cannot validate the entire Schema.org vocabulary, run JavaScript or evaluate external CSS. Treat findings as review prompts.
+
+### `aeo_audit_render` · offline
+
+```json
+{"html":"<main><div role=\"tabpanel\" hidden><p>Plans include support.</p></div></main>","pricing_html":"<p>$19/month</p>","pricing_md":"USD 19.00 per month","llms_txt":"Pricing coming soon"}
+```
+
+Send raw server HTML in `html`. Optionally include `pricing_html`, `pricing_md`, `llms_txt` and standalone `jsonld` as strings up to 1,000,000 characters each. The tool also reads embedded Product and Offer JSON-LD. It never opens paths, fetches URLs or runs JavaScript. The result includes page counts, interaction risks, normalized pricing evidence and up to 200 findings. Check `pricing.status` for `drift`, `consistent` or `insufficient_evidence`. A pending client shell requires review. The model cannot determine actual crawler behavior.
 
 ### `aeo_lint_url` · network
 
@@ -682,6 +690,8 @@ Validate a dual-cohort buyer panel (`category` vs `job` words with banned-word g
 }
 ```
 
+`mode: "score"` also returns `sampling` (mean own-site citation share, 95% Wilson interval, and agreement between repeated runs) and `brand_seats` (distinct brands per query cluster). Number repeated runs with `sample_index`, and group prompts with an optional `cluster` label. A panel run once has a share but no interval. See the [design note](https://github.com/ParaProServices/geo-seo-kit/blob/main/packages/geo-seo-kit/docs/buyer-panel-sampling.md).
+
 ### `aeo_audit_web_credibility`
 
 ```json
@@ -724,7 +734,7 @@ Summarizes Search Console `generativeAi` data and joins Bing citations and AI im
 
 ## Optional online web search (Exa)
 
-The optional `aeo_web_search_exa` tool is **off by default**. With no flags — or if `--online` is passed without `EXA_API_KEY` or without `--max-budget-usd` — the server keeps its default 34 tools and makes no Exa network calls. When `--online` is passed with a missing key or spending limit, the server prints one line to `stderr` naming what is missing and noting that `aeo_web_search_exa` is off (the API key value is never printed).
+The optional `aeo_web_search_exa` tool is **off by default**. With no flags — or if `--online` is passed without `EXA_API_KEY` or without `--max-budget-usd` — the server keeps its default 35 tools and makes no Exa network calls. When `--online` is passed with a missing key or spending limit, the server prints one line to `stderr` naming what is missing and noting that `aeo_web_search_exa` is off (the API key value is never printed).
 
 Turn the tool on at startup only:
 

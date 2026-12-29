@@ -660,7 +660,7 @@ class Diagnostics(InstallerCase):
             self.install("--apply", source=core_skills)
             self.install("--apply", source=setup_skills)
             out_full = self.doctor()
-            self.assertIn("58 files checked, 0 errors", out_full)
+            self.assertIn("82 files checked, 0 errors", out_full)
 
     def test_docs_and_cli_use_canonical_geo_seo_names(self):
         for doc_name in ("README.md", "COMPATIBILITY_MATRIX.md"):

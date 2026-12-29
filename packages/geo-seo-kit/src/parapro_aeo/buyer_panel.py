@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 
-from . import brand_audit
+from . import brand_audit, panel_sampling
 from .common import (
     DEFAULT_DEADLINE_S,
     MAX_DEADLINE_S,
@@ -340,6 +340,14 @@ def _parse_brand_config(panel: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _parse_cluster(item: dict[str, Any], idx: int, cohort: str) -> tuple[str, str]:
+    """Return the query cluster label and whether it was declared or taken from the cohort."""
+    raw = item.get("cluster")
+    if raw is None:
+        return cohort, "cohort"
+    return _panel_str(raw, f"prompts[{idx}].cluster", max_len=120), "declared"
+
+
 def _parse_prompts(panel: dict[str, Any]) -> list[dict[str, Any]]:
     raw = panel.get("prompts")
     require(isinstance(raw, list) and len(raw) > 0, "panel.prompts must be a non-empty array")
@@ -379,6 +387,7 @@ def _parse_prompts(panel: dict[str, Any]) -> list[dict[str, Any]]:
                 "cap_ids": caps,
                 "persona": persona,
                 "samples": samples_raw,
+                "cluster": _parse_cluster(item, idx, cohort),
             }
         )
     return parsed
@@ -1207,6 +1216,9 @@ def score_buyer_panel(
                 "loss_label": loss_label,
                 "mentions_skipped_as_other_product": skipped_confused,
                 "_prose": prose,
+                "_site_cited": [
+                    name for name, info in tracked.items() if any(_owned_by(d, info["domain"]) for d in domains)
+                ],
             }
         )
 
@@ -1269,7 +1281,8 @@ def score_buyer_panel(
         p["id"]: {"prompt": p["prompt"], "cohort": p["cohort"], "type": p["type"]} for p in prompts
     }
 
-    public_answers = [{k: v for k, v in r.items() if k != "_prose"} for r in scored_rows]
+    public_answers = [{k: v for k, v in r.items() if not k.startswith("_")} for r in scored_rows]
+    sampling, brand_seats = panel_sampling.summarize_runs(discovery, prompts, tracked, budget=budget)
     if budget:
         budget.check("buyer_panel.score.done")
     return {
@@ -1315,6 +1328,8 @@ def score_buyer_panel(
         "action_cards": action_cards,
         "collection_errors": collection_errors,
         "answers": public_answers,
+        "sampling": sampling,
+        "brand_seats": brand_seats,
     }
 
 
@@ -1617,6 +1632,7 @@ def _render_score_markdown(report: dict[str, Any]) -> str:
             )
     else:
         lines.append("No loss-driven actions needed.")
+    lines.extend(panel_sampling.render_markdown(report["sampling"], report["brand_seats"]))
     return "\n".join(lines) + "\n"
 
 

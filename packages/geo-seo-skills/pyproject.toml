@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geo-seo-skills"
+version = "1.3.0"
+description = "Offline installer and validator for GEO, SEO and AEO Agent Skills"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ParaProServices/geo-seo-kit"
+Repository = "https://github.com/ParaProServices/geo-seo-kit"
+Issues = "https://github.com/ParaProServices/geo-seo-kit/issues"
+
+[project.scripts]
+geo-seo-skills-install = "geo_seo_skills.install:main"
+geo-seo-skills-validate = "geo_seo_skills.validate_skills:main"
+
+# Preserve the standalone scripts while exposing them under a single import
+# namespace. Explicit modules keep release tests and plugin checks out of wheels.
+[tool.setuptools]
+package-dir = { geo_seo_skills = "." }
+py-modules = ["geo_seo_skills.install", "geo_seo_skills.validate_skills"]
+packages = ["geo_seo_skills.skills"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+"geo_seo_skills.skills" = ["*/SKILL.md"]

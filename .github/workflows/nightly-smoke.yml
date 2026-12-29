@@ -1,0 +1,43 @@
+name: Nightly quickstart and coding-agent smoke
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [pip, uvx]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check plugin manifests and mirrored skills
+        run: |
+          python scripts/stage_codex_skills.py --check
+          python packages/geo-seo-skills/validate_plugin.py --check-codex-skills
+          python packages/geo-seo-skills/validate_skills.py
+      - name: Build quickstart wheels from this checkout
+        run: |
+          python -m pip install --no-cache-dir uv==0.14.0 jsonschema==4.26.0
+          python -m pip wheel --no-cache-dir --no-deps --wheel-dir "$RUNNER_TEMP/wheels" \
+            ./packages/geo-seo-kit ./packages/geo-seo-mcp \
+            ./packages/geo-seo-site-verify ./packages/geo-seo-setup
+      - name: Cold install, README demo and MCP initialize, tools/list and tools/call
+        env:
+          PIP_NO_INDEX: "1"
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+          UV_OFFLINE: "1"
+          UV_NO_CACHE: "1"
+          UV_PYTHON_DOWNLOADS: never
+        run: python -I scripts/nightly_smoke.py --installer "${{ matrix.installer }}" --wheelhouse "$RUNNER_TEMP/wheels"

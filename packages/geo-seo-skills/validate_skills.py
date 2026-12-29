@@ -1,27 +1,42 @@
 """Offline release checks for this pack's deliberately narrow YAML and Markdown formats."""
 
+import argparse
 import hashlib
 import html
+import io
 import json
 import os
 import posixpath
 import re
+import shlex
 import stat
 import sys
 import unicodedata
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent
 SUITE = "aeo-audit-suite"
 SPECIALISTS = {
-    "aeo-extractability-audit": ("lint", "aeo_lint_html"),
-    "aeo-claim-consistency": ("claims", "aeo_check_brand_claims"),
-    "aeo-llm-hallucination-audit": ("accuracy", "aeo_audit_llm_accuracy"),
-    "aeo-source-freshness-watch": ("freshness", "aeo_check_source_freshness"),
-    "aeo-citation-outreach-ops": ("tracker", "aeo_check_brand_claims"),
-    "aeo-web-credibility-trust": ("credibility", "aeo_audit_web_credibility"),
-    "aeo-recursive-buyer-panel": ("buyer-panel", "aeo_audit_buyer_panel"),
+    "aeo-extractability-audit": (("lint",), ("aeo_lint_html",)),
+    "aeo-claim-consistency": (("claims",), ("aeo_check_brand_claims",)),
+    "aeo-llm-hallucination-audit": (("accuracy",), ("aeo_audit_llm_accuracy",)),
+    "aeo-source-freshness-watch": (("freshness",), ("aeo_check_source_freshness",)),
+    "aeo-citation-outreach-ops": (("tracker", "sov"), ("aeo_check_brand_claims",)),
+    "aeo-web-credibility-trust": (("credibility",), ("aeo_audit_web_credibility",)),
+    "aeo-recursive-buyer-panel": (("buyer-panel",), ("aeo_audit_buyer_panel",)),
+    "aeo-md-parity": (("md-parity",), ("aeo_check_md_parity",)),
+    "aeo-schema-audit": (("schema-audit",), ("aeo_audit_schema",)),
+    "aeo-bot-logs": (("bot-logs",), ("aeo_analyze_bot_logs",)),
+    "aeo-brand-audit": (("brand-audit",), ("aeo_score_brand_audit", "aeo_diff_brand_audits")),
+    "aeo-gsc-analytics": (
+        ("gsc", "join-gsc", "link-graph", "prioritize", "attribution", "cwv"),
+        ("aeo_mine_gsc_queries", "aeo_join_gsc_ai", "aeo_analyze_link_graph",
+         "aeo_prioritize_findings", "aeo_attribute_ai_traffic"),
+    ),
+    "aeo-ci-gate": (("ci-gate", "nextjs-scaffold"), ("aeo_lint_html",)),
 }
 SKILLS = (SUITE, *SPECIALISTS)
 EXAMPLE_FIELDS = {
@@ -30,6 +45,16 @@ EXAMPLE_FIELDS = {
     "aeo_lint_html": {"html"},
     "aeo_check_brand_claims": {"content", "facts"},
     "aeo_audit_llm_accuracy": {"answer", "rules"},
+    "aeo_check_md_parity": {"html", "markdown", "canonical_url", "header_mode"},
+    "aeo_audit_schema": {"jsonld"},
+    "aeo_analyze_bot_logs": {"lines"},
+    "aeo_score_brand_audit": {"brand", "brand_hosts", "answers"},
+    "aeo_diff_brand_audits": {"brand", "baseline_prompts", "current_prompts"},
+    "aeo_mine_gsc_queries": {"rows"},
+    "aeo_join_gsc_ai": {"gsc_rows", "ai_prompts"},
+    "aeo_analyze_link_graph": {"pages", "root_url"},
+    "aeo_prioritize_findings": {"orphan_urls", "top_n"},
+    "aeo_attribute_ai_traffic": {"referrals"},
 }
 FACT_KEYS = {"canonical_name", "launch_status", "forbidden_mischaracterizations"}
 RULE_LIST_KEYS = {"forbidden_claims", "required_claims", "legal_risks", "sources"}
@@ -37,10 +62,17 @@ RULE_KEYS = RULE_LIST_KEYS | {"require_citation"}
 HTTPS_URL = re.compile(r"^https://[^/\s?#]+(?:[/?#][^\s]*)?$")
 SECTIONS = ("When to use", "Inputs", "CLI", "MCP", "Workflow", "Verification",
             "Failure modes", "Guardrails", "Output")
-FILES = {"README.md", "LICENSE", "fixtures/plugin_eval.json", "validate_skills.py", "test_validate_skills.py",
-         "validate_plugin.py", "test_plugin_and_hooks.py", "install.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
+FILES = {"__init__.py", "install.py", "validate_skills.py", *(f"skills/{name}/SKILL.md" for name in SKILLS)}
+if not __package__:
+    FILES.update({"pyproject.toml", "MANIFEST.in", "README.md", "LICENSE", "fixtures/plugin_eval.json",
+                  "test_validate_skills.py", "validate_plugin.py", "test_plugin_and_hooks.py"})
 OPTIONAL_ROOT_FILES = {".gitignore", ".gitattributes"}
 OPTIONAL_ROOT_DIRS = {".git", ".github"}
+EGG_INFO = "geo_seo_skills.egg-info"
+DIST_METADATA = {
+    "PKG-INFO", "setup.cfg", f"{EGG_INFO}/PKG-INFO", f"{EGG_INFO}/SOURCES.txt",
+    f"{EGG_INFO}/dependency_links.txt", f"{EGG_INFO}/entry_points.txt", f"{EGG_INFO}/top_level.txt",
+}
 
 # Populated only by external pre-release checks; never ship real blocked digests.
 BLOCKED = {}
@@ -152,22 +184,51 @@ def leaks(value):
                for n, hashes in BLOCKED.items() for i in range(len(letters) - n + 1))
 
 
+def _code_blocks(text):
+    """Yield fenced examples with language and first content line number."""
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if fence is None:
+            fence = _fence_open(line)
+            if fence:
+                info = line.strip()[fence[1]:].strip().lower()
+                language = info.split()[0] if info else ""
+                start = number + 1
+                lines = []
+        elif _fence_close(line, *fence):
+            yield language, start, "\n".join(lines)
+            fence = None
+        else:
+            lines.append(line)
+    if fence:
+        raise ValueError("unclosed code block")
+
+
+def _request(sample, *, allow_other_json=False):
+    request = json.loads(sample, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_json_constant)
+    if allow_other_json and isinstance(request, dict) and not ({"name", "arguments"} & request.keys()):
+        return None  # e.g. the site verification pack's Search Console request body
+    if (not isinstance(request, dict) or set(request) != {"name", "arguments"}
+            or not isinstance(request["name"], str) or not isinstance(request["arguments"], dict)):
+        raise ValueError("expected tools/call name and arguments")
+    return request["name"], request["arguments"]
+
+
 def check_example(tool, section):
-    """Check the narrow offline examples shipped here against the companion's required keys."""
-    normalized = section.replace("\r\n", "\n").replace("\r", "\n")
-    samples = re.findall(r"^[ ]{0,3}```json[ \t]*\n(.*?)\n[ ]{0,3}```[ \t]*$", normalized, re.M | re.S)
-    if len(samples) != 1:
-        return False
+    """Check the pack's expected tools and example fields without requiring the MCP package."""
+    expected = (tool,) if isinstance(tool, str) else tool
     try:
-        request = json.loads(
-            samples[0],
-            object_pairs_hook=_reject_duplicate_keys,
-            parse_constant=_reject_json_constant,
+        requests = [_request(body) for lang, _, body in _code_blocks(section) if lang == "json"]
+        return tuple(name for name, _ in requests) == expected and all(
+            _check_fields(name, args) for name, args in requests
         )
-        if not isinstance(request, dict) or set(request) != {"name", "arguments"}:
-            return False
-        args = request["arguments"]
-        if request["name"] != tool or not isinstance(args, dict) or set(args) != EXAMPLE_FIELDS[tool]:
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def _check_fields(tool, args):
+    try:
+        if set(args) != EXAMPLE_FIELDS[tool]:
             return False
         if "mode" in args and "panel" in args:
             panel = args["panel"]
@@ -178,7 +239,7 @@ def check_example(tool, section):
                 and isinstance(panel.get("prompts"), list)
                 and 1 <= len(panel["prompts"]) <= 500
             )
-        if "pages" in args:
+        if tool == "aeo_audit_web_credibility":
             pages = args["pages"]
             return isinstance(pages, list) and 1 <= len(pages) <= 200 and all(
                 isinstance(page, dict)
@@ -233,9 +294,126 @@ def check_example(tool, section):
                     ):
                         return False
             return True
-        return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
+        if "html" in args:
+            return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
+        return all(args.values())
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
+
+
+def _cli_parser(cli):
+    """Capture the actual parser built inside cli.main before it can dispatch a handler."""
+    class ParserReady(Exception):
+        pass
+
+    def capture(parser, argv):
+        raise ParserReady(parser)
+
+    with patch.object(cli.argparse.ArgumentParser, "parse_args", capture):
+        try:
+            cli.main([])
+        except ParserReady as ready:
+            parser = ready.args[0]
+        else:
+            raise RuntimeError("CLI parser was not constructed")
+
+    # Require the documented spelling, including on nested commands such as tracker report.
+    pending = [parser]
+    while pending:
+        current = pending.pop()
+        current.allow_abbrev = False
+        for action in current._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                pending.extend(action.choices.values())
+    return parser
+
+
+def _parse_cli(parser, command):
+    argv = shlex.split(command, comments=True)[1:]
+    diagnostics = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(diagnostics):
+        try:
+            parser.parse_args(argv)
+        except SystemExit as exc:
+            # Help/version exit before argparse reports any remaining invalid options.
+            if exc.code == 0 and argv[-1] in ("-h", "--help", "--version") and not any(
+                arg.startswith("-") for arg in argv[:-1]
+            ):
+                return
+            lines = diagnostics.getvalue().splitlines()
+            raise ValueError(lines[-1] if lines else "unexpected help/version arguments") from exc
+
+
+_CLI_START = re.compile(r"^(?:geo-seo|aeo-kit)\s+")
+
+
+def _examples(text):
+    for language, start, body in _code_blocks(text):
+        if language == "json" or (body.lstrip().startswith("{") and '"arguments"' in body):
+            yield "MCP", start, body
+            continue
+        continuation = ""
+        for number, line in enumerate(body.splitlines(), start):
+            if not continuation:
+                first_line = number
+            command = continuation + line.strip().removeprefix("$ ")
+            if command.endswith("\\"):
+                continuation = command[:-1] + " "
+                continue
+            continuation = ""
+            if _CLI_START.match(command):
+                yield "CLI", first_line, command
+        if _CLI_START.match(continuation):
+            raise ValueError(f"unfinished CLI example at line {first_line}")
+    # A prose reference like `geo-seo buyer-panel score` names a command without
+    # supplying required inputs. Inline examples with flags must parse in full.
+    for line in _strip_fenced_code(text).splitlines():
+        command = line.strip().removeprefix("$ ")
+        if _CLI_START.match(command):
+            yield "CLI", None, command
+            continue
+        for snippet in re.findall(r"`([^`\n]+)`", line):
+            if _CLI_START.match(snippet) and re.search(r"\s-", snippet):
+                yield "CLI", None, snippet
+            elif snippet.startswith("{") and '"arguments"' in snippet:
+                yield "MCP", None, snippet
+
+
+def validate_live(documents):
+    """Check examples against local companion code. Never call a tool or run a command."""
+    # Load only this validator's siblings, never code from a supplied plugin target.
+    sources = [str(ROOT.parent / package / "src") for package in ("geo-seo-kit", "geo-seo-mcp")]
+    with patch.object(sys, "path", [*sources, *sys.path]):
+        from parapro_aeo import cli
+        from parapro_aeo_mcp import tools
+
+    parser = _cli_parser(cli)
+    schemas = {tool["name"]: tool["inputSchema"] for tool in tools.catalogue()}
+    counts = {"CLI": 0, "MCP": 0}
+    errors = []
+    for path, text in documents.items():
+        if not path.endswith("/SKILL.md"):
+            continue
+        try:
+            for kind, line, sample in _examples(text):
+                try:
+                    if kind == "CLI":
+                        _parse_cli(parser, sample)
+                    else:
+                        request = _request(sample, allow_other_json="## MCP" not in text)
+                        if request is None:
+                            continue
+                        name, args = request
+                        if name not in schemas:
+                            raise ValueError(f"unknown tool {name}")
+                        tools.validate(args, schemas[name])
+                    counts[kind] += 1
+                except (ValueError, RecursionError) as exc:
+                    location = f"{path}:{line}" if line else path
+                    errors.append(f"{location} invalid {kind} example: {exc}")
+        except ValueError as exc:
+            errors.append(f"{path} {exc}")
+    return errors, counts
 
 
 def check_skill(name, content):
@@ -289,11 +467,11 @@ def check_skill(name, content):
         "Verification": ["- [ ] "],
         "Guardrails": ["primary sources", "never send", "never submit"],
     }
-    for specialist, (command, tool) in SPECIALISTS.items():
+    for specialist, (commands, tools) in SPECIALISTS.items():
         if name in (SUITE, specialist):
-            checks["CLI"].append((f"geo-seo {command}", f"aeo-kit {command}"))
-            checks["MCP"].append(tool)
-        if name == specialist and tool in EXAMPLE_FIELDS and not check_example(tool, sections["MCP"]):
+            checks["CLI"].extend((f"geo-seo {cmd}", f"aeo-kit {cmd}") for cmd in commands)
+            checks["MCP"].extend(tools)
+        if name == specialist and name != "aeo-source-freshness-watch" and not check_example(tools, sections["MCP"]):
             errors.append("invalid MCP example")
     if name == "aeo-source-freshness-watch":
         checks["Workflow"] = ["ETag", "Last-Modified", "SHA-256", "atomic"]
@@ -301,7 +479,6 @@ def check_skill(name, content):
     if name in (SUITE, "aeo-extractability-audit"):
         checks["MCP"].append("aeo_lint_url")
     if name in (SUITE, "aeo-citation-outreach-ops"):
-        checks["CLI"].append(("geo-seo sov", "aeo-kit sov"))
         checks["Guardrails"].extend(["drafts only", "paid", "astroturf", "pre-launch"])
     # Any live freshness command (without --offline-dir) must be preceded by an explicit LIVE: label.
     cli_lines = sections["CLI"].splitlines()
@@ -368,14 +545,16 @@ def check_links(path, content, documents):
     return errors
 
 
-def validate(root=ROOT, *, strict=True):
+def validate(root=ROOT, *, strict=True, live=False):
     errors = []
     documents = {}
     seen_files = set()
     root = Path(root)
     if not root.is_dir():
         return ["cannot read release directory"]
-    expected_dirs = {"fixtures", "skills", *(f"skills/{name}" for name in SKILLS)}
+    allowed_files = FILES | DIST_METADATA
+    expected_dirs = {parent.as_posix() for path in allowed_files
+                     for parent in Path(path).parents if parent != Path(".")}
 
     def read_known_file(path, item):
         seen_files.add(path)
@@ -387,7 +566,7 @@ def validate(root=ROOT, *, strict=True):
         except (OSError, UnicodeError):
             errors.append(f"{path} cannot be read as UTF-8")
             return
-        if not data.strip() or "\0" in data:
+        if (not data.strip() and path != f"{EGG_INFO}/dependency_links.txt") or "\0" in data:
             errors.append(f"{path} is empty or binary")
         if leaks(data):
             errors.append(f"{path} contains restricted content")
@@ -406,7 +585,7 @@ def validate(root=ROOT, *, strict=True):
                 continue
             elif path in expected_dirs and item.is_dir():
                 visit(item)
-            elif path in FILES and item.is_file():
+            elif path in allowed_files and item.is_file():
                 read_known_file(path, item)
             elif strict:
                 errors.append("unexpected release entry (name withheld)")
@@ -432,12 +611,27 @@ def validate(root=ROOT, *, strict=True):
             errors.extend(f"{path} {e}" for e in check_links(path, data, documents))
         if path.endswith("/SKILL.md"):
             errors.extend(f"{path} {e}" for e in check_skill(path.split("/")[1], data))
+    if live and not errors:
+        try:
+            live_errors, _ = validate_live(documents)
+            errors.extend(live_errors)
+        except ImportError as exc:
+            errors.append(f"Cannot check skill examples against CLI and MCP: {exc}")
     return errors
 
 
-if __name__ == "__main__":
-    issues = validate()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", action="store_true", help="Cross-check examples against the local CLI and MCP schemas offline")
+    args = parser.parse_args(argv)
+    # Installed packages may contain interpreter caches. Check every shipped file.
+    issues = validate(strict=not __package__, live=args.live)
     if issues:
         print("\n".join(issues), file=sys.stderr)
-        sys.exit(1)
+        return 1
     print(f"PASS | {len(SKILLS)} skills | {len(FILES)} files | no validation errors")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -4,13 +4,13 @@
 Validates:
 1. NO repo-root `.mcp.json` (prevents contributor trust prompts and setup doctor conflicts).
 2. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`:
-   - Exact version `"1.1.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
-   - Accurate descriptions: `"34-tool read-only stdio MCP server (32 offline + 2 opt-in network)"`
+   - Exact version `"1.3.0"`, exact license `"MIT AND CC-BY-SA-3.0"`.
+   - Current tool and Agent Skills counts, including the committed Codex mirror,
      and `"Zero third-party runtime dependencies (Python stdlib)"`; REJECTS stale `"26-tool"`,
      `"24-tool"`, or `"Zero-runtime-dependency"`.
    - Two-root `skills`, inline `mcpServers.geo_seo` (Claude), `.codex-plugin/mcp.json` (Codex).
    - Strict `mcpServers.geo_seo` command, args & env contract:
-     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.1.0"]` OR direct
+     - ONLY `uvx` + `["geo-seo-kit-mcp"]` or `["geo-seo-kit-mcp==1.3.0"]` OR direct
        `geo-seo-kit-mcp` with `args: []` -> REJECTS `"geo-seo-mcp"` (404 typosquattable name on PyPI)
        and tampered commands like `bash -c ...` or `evil-mcp`!
      - REJECTS any non-empty `env` dict (`UV_INDEX_URL`, `PIP_INDEX_URL`, `PYTHONPATH`, `LD_PRELOAD`, etc.):
@@ -18,15 +18,15 @@ Validates:
 3. Exact 4 commands (`geo-audit.md`, `geo-plan.md`, `geo-ship.md`, `geo-compound.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any extra or nested `commands/<subdir>/*.md` files.
    - Read-only commands (`geo-audit`, `geo-plan`, `geo-compound`) MUST ONLY declare approved
-     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 34-tool
+     read-only built-ins (`Read`, `Grep`, `Glob`) and exact names from the 35-tool
      `mcp__geo_seo__aeo_*` catalog -> REJECTS `Write`, `Edit`, `Bash`, or unapproved MCP tools!
    - `geo-ship.md` must be consumer-portable (no repo-relative `scripts/pre-commit-geo-seo.py`)
-     and all MCP tools must be in the approved 34-tool catalog.
+     and all MCP tools must be in the approved 35-tool catalog.
 4. Exact 4 read-only specialist agents (`technical-seo-auditor.md`, `semantic-fanout-analyst.md`,
    `citation-accuracy-verifier.md`, `ctr-cro-reviewer.md`) scanned recursively (`rglob("*.md")`):
    - Rejects any nested `agents/<subdir>/*.md` (e.g. `agents/x/evil.md` with `tools: Bash, Write`).
    - `tools` (and `allowed-tools` if present) MUST ONLY contain approved read-only built-ins
-     (`Read`, `Grep`, `Glob`) and exact names from the approved 34-tool `mcp__geo_seo__aeo_*`
+     (`Read`, `Grep`, `Glob`) and exact names from the approved 35-tool `mcp__geo_seo__aeo_*`
      catalog -> REJECTS `mcp__evil__write_file`, `Write`, `Edit`, `Bash`, or unknown tools!
    - `ctr-cro-reviewer` + `geo-audit`, `geo-plan`, `geo-compound` MUST include the 3 new v0.6.0
      tools (`aeo_audit_serp_ctr`, `aeo_audit_conversion_readiness`, `aeo_analyze_cohort_retention`).
@@ -39,6 +39,7 @@ Validates:
      `$CLAUDE_TOOL_INPUT` / non-approved `${...}` variable interpolation).
 6. Codex `./skills/` committed mirror sync via `scripts/stage_codex_skills.py --check`.
 7. Relocated repo-root auto-discovery (e.g. `packages/geo-seo-skills/validate_plugin.py` with ZERO args).
+8. Offline checks of CLI and MCP examples against local companion code, required by CI with `--live`.
 """
 
 from __future__ import annotations
@@ -54,7 +55,8 @@ from typing import Any
 
 EXPECTED_VERSION = "1.3.0"
 EXPECTED_LICENSE = "MIT AND CC-BY-SA-3.0"
-REQUIRED_TOOL_PHRASE = "34-tool read-only stdio MCP server (32 offline + 2 opt-in network)"
+EXPECTED_SKILL_COUNT = 19
+REQUIRED_TOOL_PHRASE = "35-tool read-only stdio MCP server (33 offline + 2 opt-in network)"
 REQUIRED_DEP_PHRASE = "Zero third-party runtime dependencies (Python stdlib)"
 FORBIDDEN_STALE_PHRASES = ("32-tool", "31-tool", "30-tool", "26-tool", "24-tool", "Zero-runtime-dependency")
 
@@ -124,12 +126,13 @@ APPROVED_MCP_TOOLS = frozenset(
         "aeo_audit_buyer_panel",
         # Bing Webmaster Tools competitor backlink-gap CSV analyzer (offline)
         "aeo_analyze_backlink_gap",
+        "aeo_audit_render",
         # Bing AI Performance and Search Console generative AI exports (offline)
         "aeo_analyze_bing_ai",
         "aeo_analyze_gsc_genai",
     }
 )
-assert len(APPROVED_MCP_TOOLS) == 34
+assert len(APPROVED_MCP_TOOLS) == 35
 
 APPROVED_QUALIFIED_MCP_TOOLS = frozenset(f"mcp__{MCP_SERVER_KEY}__{tool}" for tool in APPROVED_MCP_TOOLS)
 APPROVED_READONLY_AGENT_AND_CMD_TOOLS = APPROVED_READONLY_BUILTINS | APPROVED_QUALIFIED_MCP_TOOLS
@@ -211,6 +214,9 @@ def _check_manifest_copy(label: str, text: str, errors: list[str], *, require_ph
             errors.append(f"{label}: must advertise {REQUIRED_TOOL_PHRASE!r}")
         if REQUIRED_DEP_PHRASE not in text:
             errors.append(f"{label}: must advertise {REQUIRED_DEP_PHRASE!r}")
+        counts = re.findall(r"\b(\d+) (?:portable |committed CI-checked )?Agent Skills\b", text)
+        if counts != [str(EXPECTED_SKILL_COUNT)]:
+            errors.append(f"{label}: must advertise {EXPECTED_SKILL_COUNT} Agent Skills")
 
 
 def _validate_mcp_server_contract(label: str, mcp_servers: Any, errors: list[str]) -> bool:
@@ -365,7 +371,7 @@ def _check_agents(root, errors, checks):
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
                             f"agents/{fname}: tool {t!r} in {field_name!r} is NOT in approved read-only "
-                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or 34-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
+                            f"built-ins {sorted(APPROVED_READONLY_BUILTINS)} or {len(APPROVED_MCP_TOOLS)}-tool mcp__{MCP_SERVER_KEY}__aeo_* catalog"
                         )
             if fname == "ctr-cro-reviewer.md":
                 missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
@@ -398,7 +404,7 @@ def _check_commands(root, errors, checks):
                         errors.append(f"commands/{fname}: read-only command must NOT declare mutating/shell tool {t!r}")
                     elif t not in APPROVED_READONLY_AGENT_AND_CMD_TOOLS:
                         errors.append(
-                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or 34-tool MCP catalog"
+                            f"commands/{fname}: tool {t!r} is not in approved read-only built-ins or {len(APPROVED_MCP_TOOLS)}-tool MCP catalog"
                         )
                 if fname in READONLY_COMMANDS:
                     missing_v060 = sorted(V060_NEW_QUALIFIED_TOOLS - set(tool_list))
@@ -477,7 +483,7 @@ def _check_plugin_manifests(root, errors, checks):
         if codex_plugin.get("mcpServers") != "./.codex-plugin/mcp.json":
             errors.append(".codex-plugin/plugin.json mcpServers must be './.codex-plugin/mcp.json'")
         if "hooks" in codex_plugin:
-            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks in v1.1.0")
+            errors.append(".codex-plugin/plugin.json must not declare lifecycle hooks")
         _check_manifest_copy(".codex-plugin/plugin.json description", str(codex_plugin.get("description", "")), errors)
         iface = codex_plugin.get("interface", {})
         if isinstance(iface, dict) and "longDescription" in iface:
@@ -594,7 +600,27 @@ def _check_multiplatform_manifests(root: Path, errors: list[str], checks: dict[s
     checks["gemini_mcp_contract_valid"] = gemini_mcp_ok
 
 
-def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
+def _check_skill_examples(root, errors, checks):
+    try:
+        from validate_skills import validate_live
+
+        documents = {}
+        for rel in EXPECTED_SKILL_ROOTS:
+            folder = root / rel
+            if not folder.is_dir():
+                raise ValueError(f"Missing skill root: {rel}")
+            for path in folder.glob("*/SKILL.md"):
+                documents[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8-sig")
+        issues, counts = validate_live(documents)
+        errors.extend(issues)
+        checks["skill_examples"] = counts
+        if not all(counts.values()):
+            errors.append("Expected both CLI and MCP skill examples")
+    except (ImportError, OSError, ValueError) as exc:
+        errors.append(f"Cannot cross-check skill examples: {exc}")
+
+
+def validate_plugin(root: Path, *, check_codex_skills: bool | None = None, live: bool | None = None) -> dict[str, Any]:
     root = root.resolve()
     errors: list[str] = []
     checks: dict[str, Any] = {}
@@ -685,6 +711,8 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
             spec.loader.exec_module(staging)
             sync_res = staging.check_staged_skills(root, root / "skills")
             checks["codex_skills_sync"] = sync_res
+            if sync_res["expected_skills"] != EXPECTED_SKILL_COUNT:
+                errors.append(f"Expected {EXPECTED_SKILL_COUNT} skills across the canonical roots")
             if not sync_res["ok"]:
                 errors.append(
                     f"Codex ./skills/ mirror is out of sync: missing={sync_res['missing_files']}, "
@@ -695,6 +723,10 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
             checks["codex_skills_sync"] = {"ok": False, "error": str(exc)}
     else:
         checks["codex_skills_sync"] = {"skipped": True, "reason": "canonical monorepo skill roots not present under target"}
+
+    # Standalone plugin overlays may omit the companion source trees.
+    if live or (live is None and has_skill_roots and (Path(__file__).resolve().parents[1] / "geo-seo-kit/src").is_dir()):
+        _check_skill_examples(root, errors, checks)
 
     return {
         "ok": len(errors) == 0,
@@ -721,16 +753,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional explicit plugin or repo root path.",
     )
     parser.add_argument("--check-codex-skills", action="store_true", help="Force Codex ./skills/ mirror sync check.")
+    parser.add_argument("--live", action="store_true", default=None,
+                        help="Require offline validation against the local CLI parser and MCP schemas")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
     target_root = args.root_flag or args.root or discover_default_root()
-    result = validate_plugin(target_root, check_codex_skills=True if args.check_codex_skills else None)
+    result = validate_plugin(target_root, check_codex_skills=True if args.check_codex_skills else None, live=args.live)
     if args.as_json:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
-            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 34-tool allowlist, 4 commands, 4 read-only agents)")
+            print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 35-tool allowlist, 4 commands, 4 read-only agents)")
+            if counts := result["checks"].get("skill_examples"):
+                print(f"[validate_plugin] Checked {counts['CLI']} CLI and {counts['MCP']} MCP examples offline")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")
@@ -738,4 +774,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # Keep the strictly validated source pack clean.
     raise SystemExit(main())

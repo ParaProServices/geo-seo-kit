@@ -20,7 +20,10 @@ Collect the authorized public canonical page and any localized counterpart confi
 ```sh
 geo-seo lint --help
 geo-seo lint --html-file page.html --json-out lint.json
+geo-seo render-audit --html-file page.html --json-out render.json
 ```
+
+For a homepage capture, add `--pricing-html pricing.html --pricing-md pricing.md --llms-txt llms.txt` when those snapshots are available. Compare the reported offer amounts and billing periods with visible pricing. Review hidden answers and unresolved client shells against the response line numbers.
 
 2. For authorized live access, put the verified public URLs in `pages.txt`, one per line, and pass `--config brand_profile.json` so your profile's `language_pair` (default `["en", "es"]`) applies. Run the paired audit and inspect page findings, robots responses and any automatically paired locales. Manually match skipped pairs or note single-language sites.
 
@@ -37,6 +40,8 @@ geo-seo lint --config brand_profile.json --urls-file pages.txt --json-out live.j
 ```
 
 2. For approved live checks call `aeo_lint_url` with `url` set to each verified public HTTPS page. Inspect `robots_txt` and compare with offline findings. Record a tool error as incomplete. Pair languages manually. Both tools use a 35–75 word capsule heuristic.
+
+3. Run `aeo_audit_render` with the saved `html` string. Include available `pricing_html`, `pricing_md`, `llms_txt` and standalone `jsonld` text from the same revision. Report missing evidence explicitly and verify whether a no-script fallback preserves each answer.
 
 ## Workflow
 

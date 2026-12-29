@@ -8,6 +8,7 @@ from typing import Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
 STAGE_COUNT = 5
+AUDIT_SOURCES = ("brand-audit", "schema-audit", "md-parity", "cwv")
 _MAX_BUDGET_USD = Decimal("1e12")
 
 
@@ -28,6 +29,7 @@ class Share(TypedDict):
 class Snapshot(TypedDict):
     fingerprints: dict[str, str]
     lint_findings: list[str]
+    audit_findings: dict[str, list[str]]
     claim_conflicts: list[str]
     accuracy_findings: list[str]
     sov_summary: Share
@@ -43,6 +45,7 @@ class AeoAuditState(Snapshot):
     week: str
     target_urls: list[str]
     pages: list[Page]
+    source_findings: dict[str, list[str]]
     expected_claims: dict[str, str]
     mentions: int
     total_mentions: int
@@ -87,19 +90,23 @@ def _labels(value: Any, field: str = "value") -> list[str]:
     return [_label(item, f"{field}[{i}]") for i, item in enumerate(value)]
 
 
-def _page(raw: Any, index: int = 0) -> Page:
-    prefix = f"pages[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"{prefix}: expected an object")
-    unknown = sorted(set(raw) - Page.__annotations__.keys())
-    if unknown:
-        raise ValueError(f"{prefix}: invalid page fields ({', '.join(unknown)})")
-    url = _label(raw.get("url"), f"{prefix}.url")
+def _findings(raw: Any, field: str, *, include_lint: bool = False) -> dict[str, list[str]]:
+    sources = ("lint", *AUDIT_SOURCES) if include_lint else AUDIT_SOURCES
+    if not isinstance(raw, dict) or set(raw).difference(sources):
+        raise ValueError(f"{field}: expected a mapping of known report sources to labels")
+    return {
+        source: sorted(set(_labels(raw[source], f"{field}.{source}")))
+        for source in sources if source in raw
+    }
+
+
+def validated_url(value: Any, field: str) -> str:
+    url = _label(value, field)
     parts = urlsplit(url)
     try:
         port = parts.port
     except ValueError as exc:
-        raise ValueError(f"{prefix}.url: invalid port") from exc
+        raise ValueError(f"{field}: invalid port") from exc
     if (
         parts.scheme not in {"http", "https"}
         or not parts.hostname
@@ -108,8 +115,19 @@ def _page(raw: Any, index: int = 0) -> Page:
         or any(c.isspace() for c in url)
     ):
         raise ValueError(
-            f"{prefix}.url: expected an absolute HTTP(S) URL without credentials"
+            f"{field}: expected an absolute HTTP(S) URL without credentials"
         )
+    return url
+
+
+def _page(raw: Any, index: int = 0) -> Page:
+    prefix = f"pages[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{prefix}: expected an object")
+    unknown = sorted(set(raw) - Page.__annotations__.keys())
+    if unknown:
+        raise ValueError(f"{prefix}: invalid page fields ({', '.join(unknown)})")
+    url = validated_url(raw.get("url"), f"{prefix}.url")
     for key in ("text", "title", "description"):
         if not isinstance(raw.get(key, ""), str):
             raise ValueError(f"{prefix}.{key}: page text and metadata must be strings")
@@ -249,13 +267,14 @@ def read_baseline(report: Any, monitor_id: str, week: str) -> Snapshot:
         raise ValueError("invalid prior share of voice")
     expected_sov = share(sov.get("mentions"), sov.get("total_mentions"))
     if set(sov) != set(expected_sov) or any(
-        type(sov[k]) is not type(expected_sov[k]) or sov[k] != expected_sov[k]
-        for k in expected_sov
+        type(sov[k]) is not type(value) or sov[k] != value
+        for k, value in expected_sov.items()
     ):
         raise ValueError("invalid prior share of voice")
     return Snapshot(
         fingerprints=hashes,
         lint_findings=_labels(report.get("lint_findings"), "prior.lint_findings"),
+        audit_findings=_findings(report.get("audit_findings", {}), "prior.audit_findings"),
         claim_conflicts=_labels(report.get("claim_conflicts"), "prior.claim_conflicts"),
         accuracy_findings=_labels(
             report.get("accuracy_findings"), "prior.accuracy_findings"
@@ -270,6 +289,7 @@ def initial_state(config: dict[str, Any]) -> AeoAuditState:
         "week",
         "run_id",
         "pages",
+        "source_findings",
         "expected_claims",
         "mentions",
         "total_mentions",
@@ -308,6 +328,9 @@ def initial_state(config: dict[str, Any]) -> AeoAuditState:
         week=week,
         target_urls=urls,
         pages=pages,
+        source_findings=_findings(
+            config.get("source_findings", {}), "source_findings", include_lint=True
+        ),
         expected_claims=_mapping(config.get("expected_claims", {}), "expected_claims"),
         mentions=mentions,
         total_mentions=total,
@@ -315,6 +338,7 @@ def initial_state(config: dict[str, Any]) -> AeoAuditState:
         fingerprints={},
         freshness_diff={},
         lint_findings=[],
+        audit_findings={},
         claim_conflicts=[],
         accuracy_findings=[],
         regressions=[],

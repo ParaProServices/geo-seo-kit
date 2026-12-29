@@ -35,7 +35,7 @@ class Offline(unittest.TestCase):
 
     def test_catalogue_and_arguments(self):
         tools = catalogue()
-        self.assertEqual(len(tools), 34)
+        self.assertEqual(len(tools), 35)
         for tool in tools:
             self.assertRegex(tool["name"], r"^[a-zA-Z0-9_-]{1,64}$")
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -50,7 +50,7 @@ class Offline(unittest.TestCase):
             backlink_gap, bing_ai, buyer_panel, cohort_retention, credibility_audit, cro_audit, ctr_audit, gsc_genai,
         )
 
-        self.assertEqual(32, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
+        self.assertEqual(33, sum(not t["annotations"]["openWorldHint"] for t in catalogue()))
         for module, name in ((ctr_audit, "audit_serp_ctr"),
                              (cro_audit, "audit_conversion_readiness"),
                              (buyer_panel, "audit_buyer_panel"),

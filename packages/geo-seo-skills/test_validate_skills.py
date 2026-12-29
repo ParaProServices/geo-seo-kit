@@ -18,6 +18,59 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(v.validate(), [])
         self.assertEqual(v.BLOCKED, {})
 
+    def test_live_examples_never_dispatch(self):
+        text = """## CLI
+~~~sh
+geo-seo lint --urls-file absent.txt --json-out absent.json
+aeo-kit brand-audit score 'saved answers.json' \\
+    --brand Example
+~~~
+Use `geo-seo --version`.
+geo-seo cwv mobile.json --template home
+## MCP
+```json
+{"name":"aeo_lint_url","arguments":{"url":"https://example.org/"}}
+```
+~~~
+{"name":"aeo_lint_html","arguments":{"html":"<p>Example</p>"}}
+~~~
+"""
+        with patch("socket.socket.connect", side_effect=AssertionError("network access")):
+            errors, counts = v.validate_live({"skills/sample/SKILL.md": text})
+        self.assertEqual(errors, [])
+        self.assertEqual(counts, {"CLI": 4, "MCP": 2})
+
+    def test_live_rejects_nested_cli_and_mcp_drift(self):
+        text = """## CLI
+```sh
+geo-seo tracker --config profile.json --state state.json report --bad-flag
+geo-seo lint --html-fi page.html
+geo-seo cwv report.json --template typo
+geo-seo lint --help --typo
+aeo-kit brand-audit diff baseline.json
+```
+Try `geo-seo lint --missing`.
+## MCP
+```json
+{"name":"aeo_lint_html","arguments":{"html":"<p>Example</p>"}}
+```
+~~~json
+{"name":"aeo_mine_gsc_queries","arguments":{"rows":[{"query":"how","clicks":-1}]}}
+~~~
+```json
+{"name":"aeo_missing_tool","arguments":{}}
+```
+```json
+{"name":"aeo_lint_html","arguments":{"html":"first","html":"second"}}
+```
+"""
+        errors, counts = v.validate_live({"skills/sample/SKILL.md": text})
+        self.assertEqual(counts, {"CLI": 0, "MCP": 1})
+        self.assertEqual(sum("invalid CLI example" in err for err in errors), 6, errors)
+        self.assertEqual(sum("invalid MCP example" in err for err in errors), 3, errors)
+        self.assertIn("arguments.rows.clicks", "\n".join(errors))
+        self.assertTrue(all("skills/sample/SKILL.md" in err for err in errors))
+
     def test_sensitive_patterns(self):
         for sample in ("fixture" + "@example.invalid", "sk-" + "Z"*25,
                        "ghp_" + "z"*36, "-----BEGIN " + "PRIVATE KEY-----",
@@ -99,6 +152,17 @@ class CopyTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assert_invalid(content.replace(field, '"wrong"'), "invalid MCP example")
 
+    def test_multi_tool_skill_validates_every_example_and_command(self):
+        self.path = self.pack / "skills" / "aeo-gsc-analytics" / "SKILL.md"
+        content = self.path.read_text(encoding="utf-8")
+        self.assert_invalid(content.replace("geo-seo cwv", "removed"), "missing geo-seo cwv")
+        self.assert_invalid(content.replace('"referrals"', '"unknown"'), "invalid MCP example")
+        drift = content.replace('"visits":12', '"visits":-1').replace("--template home", "--template bad")
+        self.path.write_text(drift, encoding="utf-8")
+        errors = "\n".join(v.validate(self.pack, live=True))
+        self.assertIn("invalid CLI example", errors)
+        self.assertIn("invalid MCP example", errors)
+
     def test_freshness_safeguards_and_live_label(self):
         self.path = self.pack / "skills" / "aeo-source-freshness-watch" / "SKILL.md"
         content = self.path.read_text(encoding="utf-8")
@@ -131,6 +195,18 @@ class CopyTests(unittest.TestCase):
         self.assertIn("unexpected", result.stderr)
         self.assertNotIn("private-fixture", result.stderr)
 
+    def test_build_metadata_scanned_without_allowing_arbitrary_files(self):
+        directory = self.pack / v.EGG_INFO
+        directory.mkdir()
+        (directory / "dependency_links.txt").write_text("\n", encoding="utf-8")
+        self.assertEqual(v.validate(self.pack), [])
+        (directory / "PKG-INFO").write_text("token" + "=private-fixture", encoding="utf-8")
+        (directory / "other.txt").touch()
+        errors = "\n".join(v.validate(self.pack))
+        self.assertIn("restricted content", errors)
+        self.assertIn("unexpected", errors)
+        self.assertNotIn("private-fixture", errors)
+
     def test_stray_os_file_allowed_on_install_and_dotfiles_in_strict(self):
         # S1 + K31-04: .gitignore/.github pass strict mode; __pycache__ fails strict mode;
         # stray .DS_Store or __pycache__ never blocks install.py (strict=False).
@@ -161,7 +237,10 @@ class CopyTests(unittest.TestCase):
     def test_install_all_clients_and_repeat(self):
         for client, location in (("claude", ".claude"), ("grok", ".grok"),
                                  ("codex", ".agents"), ("cursor", ".agents"),
-                                 ("antigravity", ".agents"), ("kimi", ".kimi-code")):
+                                 ("antigravity", ".agents"), ("kimi", ".kimi-code"),
+                                 ("copilot", ".github"), ("windsurf", ".windsurf"),
+                                 ("gemini", ".gemini"), ("opencode", ".opencode"),
+                                 ("kiro", ".kiro"), ("hermes", ".hermes")):
             with self.subTest(client=client):
                 result = self.run_script("install.py", client, str(self.project))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -171,6 +250,82 @@ class CopyTests(unittest.TestCase):
                     relative = Path(name) / "SKILL.md"
                     self.assertEqual((folder / relative).read_bytes(),
                                      (self.pack / "skills" / relative).read_bytes())
+
+    def test_preview_and_select_one_skill(self):
+        (self.project / ".git").rmdir()
+        (self.project / ".github").mkdir()
+        folder = self.project / ".github" / "skills"
+        name = "aeo-claim-consistency"
+        args = ("install.py", "copilot", str(self.project), "--skill", name)
+        preview = self.run_script(*args, "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn(name, preview.stdout)
+        self.assertNotIn(v.SUITE, preview.stdout)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertEqual(list(folder.iterdir()), [folder / name])
+        target = folder / name / "SKILL.md"
+        original = target.read_bytes()
+        self.assertIn("0 change", self.run_script(*args, "--dry-run").stdout)
+        self.assertIn("remove", self.run_script(*args, "--uninstall", "--dry-run").stdout)
+        self.assertEqual(target.read_bytes(), original)
+        target.write_bytes(b"local")
+        self.assertEqual(self.run_script(*args, "--dry-run").returncode, 1)
+        self.assertIn("backup", self.run_script(*args, "--upgrade", "--dry-run").stdout)
+        self.assertEqual(target.read_bytes(), b"local")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_invalid_selection_and_incompatible_options(self):
+        for flags in (("--skill", "../outside"), ("--uninstall", "--upgrade")):
+            result = self.run_script("install.py", "kiro", str(self.project), *flags)
+            self.assertEqual(result.returncode, 2)
+        with self.assertRaises(ValueError):
+            installer.install("kiro", self.project, skill="../outside", root=self.pack)
+        self.assertFalse((self.project / ".kiro").exists())
+
+    def test_uninstall_guards_local_files_and_shared_clients(self):
+        args = ("install.py", "cursor", str(self.project), "--uninstall")
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertFalse((self.project / ".agents").exists())
+        folder = installer.install("codex", self.project, root=self.pack)
+        target = folder / v.SKILLS[-1] / "SKILL.md"
+        target.write_bytes(b"my changes")
+        for flags in ((), ("--force",), ("--dry-run",)):
+            result = self.run_script(*args, *flags)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("modified", result.stderr)
+            self.assertTrue((folder / v.SUITE / "SKILL.md").exists())
+            self.assertEqual(target.read_bytes(), b"my changes")
+        installer.install("cursor", self.project, root=self.pack, upgrade=True)
+        note = target.with_name("local.txt")
+        note.write_bytes(b"keep")
+        self.assertEqual(self.run_script(*args, "--skill", v.SUITE).returncode, 0)
+        self.assertFalse((folder / v.SUITE).exists())
+        self.assertTrue(target.exists())
+        self.assertEqual(self.run_script(*args).returncode, 0)
+        self.assertEqual(list(folder.iterdir()), [target.parent])
+        self.assertEqual(note.read_bytes(), b"keep")
+        self.assertEqual(target.with_name("SKILL.md.bak").read_bytes(), b"my changes")
+        self.assertFalse(target.exists())
+
+    def test_uninstall_refuses_links_and_rolls_back_failed_removals(self):
+        folder = installer.install("gemini", self.project, root=self.pack)
+        linked = folder / v.SKILLS[-1]
+        with patch.object(installer, "is_linked", side_effect=lambda path: path == linked), self.assertRaises(ValueError):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        original_unlink = Path.unlink
+
+        def fail_second(path, **kwargs):
+            if path == folder / v.SKILLS[1] / "SKILL.md":
+                raise OSError("locked file")
+            return original_unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", fail_second), self.assertRaises(OSError):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        for name in v.SKILLS:
+            target = folder / name / "SKILL.md"
+            self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), (self.pack / "skills" / name / "SKILL.md").read_bytes())
 
     def test_project_root_guard_and_force(self):
         # S6: non-project directory is refused unless --force is passed
@@ -345,9 +500,9 @@ class CopyTests(unittest.TestCase):
         self.assertIn(str(preserved[0].resolve()), msg)
 
     def test_readme_documents_29_mcp_tools_and_validator_enforces_schema_bounds(self):
-        # N2: README documents 34 MCP tools matching companion catalogue
+        # N2: README documents 35 MCP tools matching companion catalogue
         readme = (v.ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("34 `aeo_*` tools", readme)
+        self.assertIn("35 `aeo_*` tools", readme)
         self.assertNotIn("16 `aeo_*` tools", readme)
 
         # N3: companion schema string-length and array-size bounds enforced offline
@@ -450,6 +605,51 @@ class CopyTests(unittest.TestCase):
         non_project.mkdir()
         res_err = self.run_script("install.py", "claude", str(non_project))
         self.assertEqual(res_err.returncode, 1)
+
+    def test_installer_allows_linked_parent_refuses_linked_root_or_below_and_reports_removal_rollback(self):
+        nested_proj = self.base / "linked_parent" / "project"
+        nested_proj.mkdir(parents=True)
+        (nested_proj / ".git").mkdir()
+        linked_parent = self.base / "linked_parent"
+        # Linked ancestor directories above --project / source root (e.g. macOS /tmp, /var) must succeed.
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) in (linked_parent, self.pack.parent)):
+            dest = installer.install("claude", nested_proj, root=self.pack)
+        self.assertTrue((dest / v.SUITE / "SKILL.md").is_file())
+
+        # Linked --project root itself and linked below-root targets must fail.
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == self.project):
+            with self.assertRaisesRegex(ValueError, "linked project root"):
+                installer.install("claude", self.project, root=self.pack)
+        self.assertFalse((self.project / ".claude").exists())
+
+        linked_dest = self.project.resolve(strict=True) / ".claude"
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == linked_dest):
+            with self.assertRaisesRegex(ValueError, "linked destination"):
+                installer.install("claude", self.project, root=self.pack)
+        self.assertFalse((self.project / ".claude").exists())
+
+        folder = installer.install("gemini", self.project, root=self.pack)
+        orig_unlink = Path.unlink
+        orig_replace = os.replace
+
+        def fail_second_unlink(path, **kwargs):
+            if path == folder / v.SKILLS[1] / "SKILL.md":
+                raise OSError("locked on remove")
+            return orig_unlink(path, **kwargs)
+
+        def fail_restore(src, dst):
+            if Path(dst) == folder / v.SKILLS[0] / "SKILL.md":
+                raise OSError("restore denied")
+            return orig_replace(src, dst)
+
+        with (
+            patch.object(Path, "unlink", fail_second_unlink),
+            patch.object(os, "replace", fail_restore),
+            self.assertRaises(OSError) as cm,
+        ):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        self.assertIn("Skill removal failed", str(cm.exception))
+        self.assertIn("restore denied", str(cm.exception))
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ REVIEWED = frozenset(
         "aeo_audit_entity_profiles",
         "aeo_audit_freshness_integrity",
         "aeo_audit_llm_accuracy",
+        "aeo_audit_render",
         "aeo_audit_schema",
         "aeo_audit_semantic_clusters",
         "aeo_audit_serp_ctr",

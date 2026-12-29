@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the geo-seo audit after the weekly evidence export
+
+[Timer]
+OnCalendar=Mon *-*-* 07:00:00 UTC
+RandomizedDelaySec=5min
+Persistent=yes
+Unit=geo-seo-cron.service
+
+[Install]
+WantedBy=timers.target

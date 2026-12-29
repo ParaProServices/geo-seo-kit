@@ -15,12 +15,13 @@ python -m pip install --no-deps .
 aeo-kit --version
 aeo-kit examples demo && cd demo
 aeo-kit lint --html-file offline/guide.html --url https://atlas.invalid/guide --config brand_profile.json --fail-on-error
+aeo-kit render-audit --html-file offline/guide.html --fail-on-error
 aeo-kit claims --config brand_profile.json --brand atlas offline/guide.html
 aeo-kit accuracy --rules accuracy_rules.json --input answers.json --fail-on-error
 aeo-kit freshness --sources sources.json --offline-dir offline --check
 ```
 
-The guide should have zero lint findings. Accuracy should report one supported citation. The freshness check previews a baseline without saving files. The URL passed with `--html-file` supplies a canonical reference only.
+The guide should have zero lint and render findings. It has no pricing data, so the pricing status is `insufficient_evidence`. Accuracy should report one supported citation. The freshness check previews a baseline without saving files. The URL passed with `--html-file` supplies a canonical reference only.
 
 For an isolated install from a source checkout, use `pipx install .` or `uvx --from . aeo-kit --help`. To run directly from a checkout without installation, run `PYTHONPATH=src python -m parapro_aeo --help` in a POSIX shell (in PowerShell: `$env:PYTHONPATH = "src"; python -m parapro_aeo --help`).
 
@@ -71,7 +72,7 @@ Add `--record` to write the captured row directly into `state.json` in one step.
 
 ## Commands and inputs
 
-The toolkit provides 43 CLI commands. Run `geo-seo --help` for the complete list.
+The toolkit provides 44 CLI commands. Run `geo-seo --help` for the complete list.
 
 `geo-seo credibility --input pages.json --crawl-status-json crawl-status.json --out credibility.json` scores five trust pillars from saved HTML. Supply a JSON list of `url`, `html`, and optional `page_type` records, or use `--input page.html --url https://example.org/guide --page-type article`. Omit crawl status when link health is unknown. Each pillar starts at 100 and loses 25, 15, or 5 points per high, medium, or low finding, with a floor of zero. The page score is the rounded mean of all five pillars. Candidate citations and design flags require manual verification in context.
 
@@ -96,7 +97,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
-| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
+| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy, repeated-run citation shares with 95% intervals & distinct brand seats per query cluster ([method](docs/buyer-panel-sampling.md)), and diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
 | `template-uniqueness` | `--pages pages.json` with a distinct `url` and `text` or `html` for each page | Scores landing pages against their closest match and flags [near-duplicate copy](#check-landing-pages-for-near-duplicates) offline |
@@ -108,6 +109,21 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `pre-commit` | `--staged` or filenames | Checks HTML and TSX before committing |
 | `exa-search` | `--questions-file` or `--question`, optional `--domain`, `--dry-run` or `--max-budget-usd` + `EXA_API_KEY` env var | Optional Exa web search (`source_kind: "search"`, not AI answers) with spend cap and domain rank check |
 | `examples` | Destination directory path | Copies the bundled offline example fixtures into a working folder |
+| `render-audit` | `--html-file` plus optional `--pricing-html`, `--pricing-md`, `--llms-txt` and `--jsonld-file` | Finds answers hidden behind interaction and conflicting pricing in saved snapshots |
+
+### Check server-rendered answers and pricing
+
+Save the initial HTML response before running JavaScript. For a single page, run `geo-seo render-audit --html-file page.html`. To compare a site's public prices, capture the following files from the same revision.
+
+```sh
+geo-seo render-audit --html-file index.html --pricing-html pricing.html --pricing-md pricing.md --llms-txt llms.txt --json-out render.json --md-out render.md --fail-on-error
+```
+
+The audit reads local UTF-8 files only, up to 1,000,000 characters each. It inspects both HTML files, including embedded Product and Offer JSON-LD. Use `--jsonld-file` for a separate JSON-LD capture. Omitting output flags prints JSON. Findings include a source and, for interaction risks, the starting line of the container. The report lists up to 200 findings and counts any omitted findings. With `--fail-on-error`, high-severity findings give exit status 1.
+
+The no-JS model checks for hidden answers, FAQ bodies and tables in tabs, accordions, dialogs and streamed Suspense content. A missing panel or pending boundary prompts manual review. Native `details` disclosures and visible `noscript` answers are readable without scripts. The audit cannot evaluate external CSS, recover missing text or establish what any particular crawler indexed.
+
+Pricing uses visible `/pricing` prices as the reference when available, otherwise the first supplied surface with explicit prices. It compares amounts, currencies and stated billing periods, allows a summary to show a subset of tiers, and flags stale placeholders such as “Coming soon”. A bare dollar sign means USD. Review regional, promotional and tier differences manually. `insufficient_evidence` means the audit could not establish parity. Missing files are never fetched.
 
 Direct commands are `geo-seo-lint`, `geo-seo-claims`, `geo-seo-tracker`, `geo-seo-freshness` and `geo-seo-cwv`, with the aliases `aeo-lint`, `aeo-claims`, `aeo-tracker`, `aeo-freshness` and `aeo-cwv`. Each command accepts `--help`.
 
@@ -195,7 +211,7 @@ For online checks, replace synthetic URLs with public sources you have reviewed.
 | Exit | Meaning |
 | --- | --- |
 | 0 | Completed. Lint and accuracy report findings without failing by default. |
-| 1 | Claims findings, failed freshness capture, or `--fail-on-error` triggered by lint errors or accuracy findings and unsupported mentions |
+| 1 | Claims findings, failed freshness capture, or `--fail-on-error` triggered by high-severity render findings, lint errors or accuracy findings and unsupported mentions |
 | 2 | Usage, configuration, validation or file error, including unreadable claim inputs |
 
 ## Architecture
