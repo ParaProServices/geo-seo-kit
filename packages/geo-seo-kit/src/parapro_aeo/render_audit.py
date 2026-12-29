@@ -19,6 +19,7 @@ from .common import (
     report_options,
     require,
     string,
+    validate_no_linked_ancestors,
 )
 from .cro_audit import _is_hidden_element
 from .render_pricing import compare_pricing
@@ -347,7 +348,9 @@ def audit_render(
     )
     for name, value in inputs.items():
         if value is not None or name == "html":
-            require(len(string(value, name)) <= MAX_CHARS, f"{name} exceeds {MAX_CHARS} characters")
+            checked = string(value, name)
+            require("\x00" not in checked, f"{name} contains NUL byte")
+            require(len(checked) <= MAX_CHARS, f"{name} exceeds {MAX_CHARS} characters")
     texts, scripts, pages = {}, {}, {}
     findings = []
     summary = {"high": 0, "medium": 0, "total_findings": 0}
@@ -427,7 +430,15 @@ def configure(parser):
 
 
 def run(args):
-    files = {name: getattr(args, name) for name in _INPUTS if getattr(args, name) is not None}
+    files = {
+        name: validate_no_linked_ancestors(getattr(args, name), role="input")
+        for name in _INPUTS
+        if getattr(args, name) is not None
+    }
+    for out_attr in ("json_out", "md_out"):
+        out_path = getattr(args, out_attr, None)
+        if out_path is not None:
+            validate_no_linked_ancestors(out_path, role="output")
     report = audit_render(**{name: read_text(path) for name, path in files.items()})
     emit(args, report, _markdown(report), inputs=files.values())
     return int(args.fail_on_error and not report["ok"])

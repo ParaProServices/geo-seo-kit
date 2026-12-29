@@ -283,3 +283,39 @@ class RenderAudit(unittest.TestCase):
             self.assertEqual(cli.main(args + ["--json-out", args[2]]), 2)
             self.assertEqual(cli.main(["render-audit", "--html-file", str(root / "missing")]), 2)
         self.assertEqual(Path(args[2]).read_text("utf-8"), "<main>$9</main>")
+
+    def test_nul_bytes_rejected_in_text_and_jsonld_inputs(self):
+        for field_name, payload in (
+            ("pricing_md", "$9\x009/mo"),
+            ("llms_txt", "Pricing com\x00ing soon"),
+            ("jsonld", '{"@type":"Offer",\x00"price":9}'),
+        ):
+            with self.subTest(field=field_name), self.assertRaisesRegex(ValueError, "NUL"):
+                audit_render(html="<main>$9</main>", **{field_name: payload})
+
+    def test_cli_refuses_linked_input_and_output_ancestors(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        linked = root / "linked"
+        linked.mkdir()
+        plain = root / "plain.html"
+        plain.write_text("<main>$9</main>", encoding="utf-8")
+        linked_in = linked / "in.html"
+        linked_in.write_text("<main>$9</main>", encoding="utf-8")
+        linked_out = linked / "out.json"
+        linked_md = linked / "out.md"
+
+        def fake_is_linked(path):
+            return Path(path) == linked
+
+        with patch("parapro_aeo.common.is_linked", side_effect=fake_is_linked):
+            for argv in (
+                ["render-audit", "--html-file", str(linked_in)],
+                ["render-audit", "--html-file", str(plain), "--pricing-md", str(linked_in)],
+                ["render-audit", "--html-file", str(plain), "--json-out", str(linked_out)],
+                ["render-audit", "--html-file", str(plain), "--md-out", str(linked_md)],
+            ):
+                with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main(argv), 2)
+                self.assertIn("Refusing linked", err.getvalue())
+        self.assertFalse(linked_out.exists())
+        self.assertFalse(linked_md.exists())
