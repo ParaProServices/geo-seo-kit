@@ -1,5 +1,6 @@
 """Offline, synthetic page batches for the template-uniqueness command."""
 
+import argparse
 import io
 import json
 import os
@@ -291,3 +292,55 @@ class TemplateUniquenessCliTests(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout), tu.analyze_template_uniqueness(PAGES))
             outputs.append(proc.stdout)
         self.assertEqual(*outputs)
+
+    def test_null_text_falls_back_to_html_and_nul_text_is_rejected(self) -> None:
+        pages = [
+            {"url": "https://example.com/a", "text": None, "html": "<main><p>alpha beta gamma delta epsilon</p></main>"},
+            {"url": "https://example.com/b", "text": "alpha beta gamma delta epsilon"},
+        ]
+        report = tu.analyze_template_uniqueness(pages, threshold=0.8)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["near_duplicate_pairs"][0]["jaccard"], 1.0)
+
+        with self.assertRaisesRegex(ValueError, "NUL"):
+            tu.analyze_template_uniqueness(
+                [
+                    {"url": "https://example.com/a", "text": "alpha\x00beta gamma delta"},
+                    {"url": "https://example.com/b", "text": "alpha beta gamma delta"},
+                ]
+            )
+
+    def test_run_rejects_symlinked_input_or_output_ancestor(self) -> None:
+        real_dir = self.root / "real"
+        real_dir.mkdir()
+        pages_file = real_dir / "pages.json"
+        pages_file.write_text(json.dumps(PAGES), encoding="utf-8")
+        link_dir = self.root / "link"
+        try:
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlink creation unavailable: {exc}")
+        args = argparse.Namespace(
+            pages=link_dir / "pages.json",
+            threshold=0.8,
+            shingle_size=3,
+            seed=42,
+            fail_on_duplicates=False,
+            json_out=None,
+            md_out=None,
+            markdown=False,
+        )
+        with self.assertRaises(ValueError):
+            tu.run(args)
+        args_out = argparse.Namespace(
+            pages=pages_file,
+            threshold=0.8,
+            shingle_size=3,
+            seed=42,
+            fail_on_duplicates=False,
+            json_out=link_dir / "out.json",
+            md_out=None,
+            markdown=False,
+        )
+        with self.assertRaises(ValueError):
+            tu.run(args_out)

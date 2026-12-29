@@ -14,7 +14,7 @@ from pathlib import Path
 from struct import Struct
 from typing import Any
 
-from .common import emit, md, read_json, report_options, require, string
+from .common import emit, md, read_json, report_options, require, string, validate_no_linked_ancestors
 from .lint import Document, extract
 from .semantic_audit import prescreen_html_markup
 
@@ -55,8 +55,9 @@ def _minhash(shingles: set[str], seed: int) -> tuple[int, ...]:
 
 
 def _page_words(page: dict[str, Any], label: str) -> list[str]:
-    if "text" in page:
+    if page.get("text") is not None:
         text = string(page["text"], f"{label}.text")
+        require("\x00" not in text, f"{label}.text must not contain NUL bytes")
         require(len(text) <= MAX_PAGE_CHARS, f"{label}.text exceeds {MAX_PAGE_CHARS} characters")
     else:
         html = string(page.get("html"), f"{label}.html or text")
@@ -299,7 +300,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    data = read_json(args.pages)
+    pages_path = validate_no_linked_ancestors(args.pages, role="input")
+    if args.json_out:
+        validate_no_linked_ancestors(args.json_out, role="output")
+    if args.md_out:
+        validate_no_linked_ancestors(args.md_out, role="output")
+    data = read_json(pages_path)
     pages = data.get("pages", []) if isinstance(data, dict) else data
     report = analyze_template_uniqueness(
         pages,
@@ -307,5 +313,5 @@ def run(args: argparse.Namespace) -> int:
         shingle_size=args.shingle_size,
         seed=args.seed,
     )
-    emit(args, report, render_markdown(report), inputs=(args.pages,))
+    emit(args, report, render_markdown(report), inputs=(pages_path,))
     return 1 if args.fail_on_duplicates and not report["ok"] else 0
