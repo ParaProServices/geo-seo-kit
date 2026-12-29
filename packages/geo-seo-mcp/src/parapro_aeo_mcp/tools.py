@@ -14,6 +14,7 @@ from parapro_aeo import (
     fanout,
     freshness_integrity,
     profiles_audit,
+    render_audit,
 )
 from parapro_aeo.bounded import (
     brand,
@@ -43,6 +44,21 @@ MAX_HTML_CHARS = 1_000_000
 
 def handle_lint_html(**arguments):
     return content.lint_html(max_html_chars=MAX_HTML_CHARS, **arguments)
+
+
+def handle_audit_render(
+    *,
+    html: str,
+    pricing_html: str | None = None,
+    pricing_md: str | None = None,
+    llms_txt: str | None = None,
+    jsonld: str | None = None,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return render_audit.audit_render(
+        html=html, pricing_html=pricing_html, pricing_md=pricing_md,
+        llms_txt=llms_txt, jsonld=jsonld, timeout_seconds=timeout_seconds,
+    )
 
 
 def handle_lint_url(**arguments):
@@ -410,6 +426,11 @@ TOOLS = {
         "Analyze offline Bing Webmaster Tools competitor backlink-gap CSV exports to find referring domains linking to rivals but not your site.",
         schemas.MCP_ANALYZE_BACKLINK_GAP_INPUT_SCHEMA,
         handle_analyze_backlink_gap,
+    ),
+    "aeo_audit_render": (
+        "Check raw server HTML for hidden answers and compare pricing across supplied pages, Markdown, llms.txt and JSON-LD offline.",
+        schemas.MCP_AUDIT_RENDER_INPUT_SCHEMA,
+        handle_audit_render,
     ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",

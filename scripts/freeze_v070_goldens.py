@@ -183,6 +183,11 @@ def _build_mcp_success_fixtures() -> dict[str, dict]:
         "aeo_audit_web_credibility": {
             "pages": [{"url": "https://example.com/guide", "html": SAMPLE_HTML}],
         },
+        "aeo_audit_render": {
+            "html": "<main>Plans start at $9.</main>",
+            "pricing_html": "<p>$9 per month</p>",
+            "pricing_md": "USD 9.00/month",
+        },
         "aeo_analyze_backlink_gap": {
             "own_csv": "Referring Domain,Links\nshared.example,2\n",
             "competitors": [
