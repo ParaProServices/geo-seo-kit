@@ -1,15 +1,20 @@
 """Offline release checks for this pack's deliberately narrow YAML and Markdown formats."""
 
+import argparse
 import hashlib
 import html
+import io
 import json
 import os
 import posixpath
 import re
+import shlex
 import stat
 import sys
 import unicodedata
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent
@@ -159,22 +164,47 @@ def leaks(value):
                for n, hashes in BLOCKED.items() for i in range(len(letters) - n + 1))
 
 
+def _code_blocks(text):
+    """Yield fenced examples with language and first content line number."""
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if fence is None:
+            fence = _fence_open(line)
+            if fence:
+                info = line.strip()[fence[1]:].strip().lower()
+                language = info.split()[0] if info else ""
+                start = number + 1
+                lines = []
+        elif _fence_close(line, *fence):
+            yield language, start, "\n".join(lines)
+            fence = None
+        else:
+            lines.append(line)
+    if fence:
+        raise ValueError("unclosed code block")
+
+
+def _request(sample, *, allow_other_json=False):
+    request = json.loads(sample, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_json_constant)
+    if allow_other_json and isinstance(request, dict) and not ({"name", "arguments"} & request.keys()):
+        return None  # e.g. the site verification pack's Search Console request body
+    if (not isinstance(request, dict) or set(request) != {"name", "arguments"}
+            or not isinstance(request["name"], str) or not isinstance(request["arguments"], dict)):
+        raise ValueError("expected tools/call name and arguments")
+    return request["name"], request["arguments"]
+
+
 def check_example(tool, section):
     """Check the narrow offline examples shipped here against the companion's required keys."""
-    normalized = section.replace("\r\n", "\n").replace("\r", "\n")
-    samples = re.findall(r"^[ ]{0,3}```json[ \t]*\n(.*?)\n[ ]{0,3}```[ \t]*$", normalized, re.M | re.S)
+    try:
+        samples = [body for lang, _, body in _code_blocks(section) if lang == "json"]
+    except ValueError:
+        return False
     if len(samples) != 1:
         return False
     try:
-        request = json.loads(
-            samples[0],
-            object_pairs_hook=_reject_duplicate_keys,
-            parse_constant=_reject_json_constant,
-        )
-        if not isinstance(request, dict) or set(request) != {"name", "arguments"}:
-            return False
-        args = request["arguments"]
-        if request["name"] != tool or not isinstance(args, dict) or set(args) != EXAMPLE_FIELDS[tool]:
+        name, args = _request(samples[0])
+        if name != tool or set(args) != EXAMPLE_FIELDS[tool]:
             return False
         if "mode" in args and "panel" in args:
             panel = args["panel"]
@@ -243,6 +273,121 @@ def check_example(tool, section):
         return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
+
+
+def _cli_parser(cli):
+    """Capture the actual parser built inside cli.main before it can dispatch a handler."""
+    class ParserReady(Exception):
+        pass
+
+    def capture(parser, argv):
+        raise ParserReady(parser)
+
+    with patch.object(cli.argparse.ArgumentParser, "parse_args", capture):
+        try:
+            cli.main([])
+        except ParserReady as ready:
+            parser = ready.args[0]
+        else:
+            raise RuntimeError("CLI parser was not constructed")
+
+    # Require the documented spelling, including on nested commands such as tracker report.
+    pending = [parser]
+    while pending:
+        current = pending.pop()
+        current.allow_abbrev = False
+        for action in current._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                pending.extend(action.choices.values())
+    return parser
+
+
+def _parse_cli(parser, command):
+    argv = shlex.split(command, comments=True)[1:]
+    diagnostics = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(diagnostics):
+        try:
+            parser.parse_args(argv)
+        except SystemExit as exc:
+            # Help/version exit before argparse reports any remaining invalid options.
+            if exc.code == 0 and argv[-1] in ("-h", "--help", "--version") and not any(
+                arg.startswith("-") for arg in argv[:-1]
+            ):
+                return
+            lines = diagnostics.getvalue().splitlines()
+            raise ValueError(lines[-1] if lines else "unexpected help/version arguments") from exc
+
+
+_CLI_START = re.compile(r"^(?:geo-seo|aeo-kit)\s+")
+
+
+def _examples(text):
+    for language, start, body in _code_blocks(text):
+        if language == "json" or (body.lstrip().startswith("{") and '"arguments"' in body):
+            yield "MCP", start, body
+            continue
+        continuation = ""
+        for number, line in enumerate(body.splitlines(), start):
+            if not continuation:
+                first_line = number
+            command = continuation + line.strip().removeprefix("$ ")
+            if command.endswith("\\"):
+                continuation = command[:-1] + " "
+                continue
+            continuation = ""
+            if _CLI_START.match(command):
+                yield "CLI", first_line, command
+        if _CLI_START.match(continuation):
+            raise ValueError(f"unfinished CLI example at line {first_line}")
+    # A prose reference like `geo-seo buyer-panel score` names a command without
+    # supplying required inputs. Inline examples with flags must parse in full.
+    for line in _strip_fenced_code(text).splitlines():
+        command = line.strip().removeprefix("$ ")
+        if _CLI_START.match(command):
+            yield "CLI", None, command
+            continue
+        for snippet in re.findall(r"`([^`\n]+)`", line):
+            if _CLI_START.match(snippet) and re.search(r"\s-", snippet):
+                yield "CLI", None, snippet
+            elif snippet.startswith("{") and '"arguments"' in snippet:
+                yield "MCP", None, snippet
+
+
+def validate_live(documents):
+    """Check examples against local companion code. Never call a tool or run a command."""
+    # Load only this validator's siblings, never code from a supplied plugin target.
+    sources = [str(ROOT.parent / package / "src") for package in ("geo-seo-kit", "geo-seo-mcp")]
+    with patch.object(sys, "path", [*sources, *sys.path]):
+        from parapro_aeo import cli
+        from parapro_aeo_mcp import tools
+
+    parser = _cli_parser(cli)
+    schemas = {tool["name"]: tool["inputSchema"] for tool in tools.catalogue()}
+    counts = {"CLI": 0, "MCP": 0}
+    errors = []
+    for path, text in documents.items():
+        if not path.endswith("/SKILL.md"):
+            continue
+        try:
+            for kind, line, sample in _examples(text):
+                try:
+                    if kind == "CLI":
+                        _parse_cli(parser, sample)
+                    else:
+                        request = _request(sample, allow_other_json="## MCP" not in text)
+                        if request is None:
+                            continue
+                        name, args = request
+                        if name not in schemas:
+                            raise ValueError(f"unknown tool {name}")
+                        tools.validate(args, schemas[name])
+                    counts[kind] += 1
+                except (ValueError, RecursionError) as exc:
+                    location = f"{path}:{line}" if line else path
+                    errors.append(f"{location} invalid {kind} example: {exc}")
+        except ValueError as exc:
+            errors.append(f"{path} {exc}")
+    return errors, counts
 
 
 def check_skill(name, content):
@@ -375,7 +520,7 @@ def check_links(path, content, documents):
     return errors
 
 
-def validate(root=ROOT, *, strict=True):
+def validate(root=ROOT, *, strict=True, live=False):
     errors = []
     documents = {}
     seen_files = set()
@@ -441,12 +586,21 @@ def validate(root=ROOT, *, strict=True):
             errors.extend(f"{path} {e}" for e in check_links(path, data, documents))
         if path.endswith("/SKILL.md"):
             errors.extend(f"{path} {e}" for e in check_skill(path.split("/")[1], data))
+    if live and not errors:
+        try:
+            live_errors, _ = validate_live(documents)
+            errors.extend(live_errors)
+        except ImportError as exc:
+            errors.append(f"Cannot check skill examples against CLI and MCP: {exc}")
     return errors
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", action="store_true", help="Cross-check examples against the local CLI and MCP schemas offline")
+    args = parser.parse_args(argv)
     # Installed packages may contain interpreter caches. Check every shipped file.
-    issues = validate(strict=not __package__)
+    issues = validate(strict=not __package__, live=args.live)
     if issues:
         print("\n".join(issues), file=sys.stderr)
         return 1

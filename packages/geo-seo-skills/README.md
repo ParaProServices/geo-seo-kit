@@ -104,10 +104,11 @@ Keep private lists, personal addresses, credentials, client data and confidentia
 
 ## Validate a release
 
-Run these offline checks from a clean copy of the pack. They require only the Python standard library.
+Run these offline checks from `packages/geo-seo-skills` in a clean monorepo checkout. The live checks use the local CLI parser and MCP schemas without running commands or calling tools. The standalone wheel's default validation needs no companion packages.
 
 ```sh
-python -B validate_skills.py
+python -B validate_skills.py --live
+python -B validate_plugin.py --live
 python -B -m unittest discover -s . -v
 ```
 

@@ -591,7 +591,27 @@ def _check_multiplatform_manifests(root: Path, errors: list[str], checks: dict[s
     checks["gemini_mcp_contract_valid"] = gemini_mcp_ok
 
 
-def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> dict[str, Any]:
+def _check_skill_examples(root, errors, checks):
+    try:
+        from validate_skills import validate_live
+
+        documents = {}
+        for rel in EXPECTED_SKILL_ROOTS:
+            folder = root / rel
+            if not folder.is_dir():
+                raise ValueError(f"Missing skill root: {rel}")
+            for path in folder.glob("*/SKILL.md"):
+                documents[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8-sig")
+        issues, counts = validate_live(documents)
+        errors.extend(issues)
+        checks["skill_examples"] = counts
+        if not all(counts.values()):
+            errors.append("Expected both CLI and MCP skill examples")
+    except (ImportError, OSError, ValueError) as exc:
+        errors.append(f"Cannot cross-check skill examples: {exc}")
+
+
+def validate_plugin(root: Path, *, check_codex_skills: bool | None = None, live: bool | None = None) -> dict[str, Any]:
     root = root.resolve()
     errors: list[str] = []
     checks: dict[str, Any] = {}
@@ -693,6 +713,10 @@ def validate_plugin(root: Path, *, check_codex_skills: bool | None = None) -> di
     else:
         checks["codex_skills_sync"] = {"skipped": True, "reason": "canonical monorepo skill roots not present under target"}
 
+    # Standalone plugin overlays may omit the companion source trees.
+    if live or (live is None and has_skill_roots and (Path(__file__).resolve().parents[1] / "geo-seo-kit/src").is_dir()):
+        _check_skill_examples(root, errors, checks)
+
     return {
         "ok": len(errors) == 0,
         "root": str(root),
@@ -718,16 +742,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional explicit plugin or repo root path.",
     )
     parser.add_argument("--check-codex-skills", action="store_true", help="Force Codex ./skills/ mirror sync check.")
+    parser.add_argument("--live", action="store_true", default=None,
+                        help="Require offline validation against the local CLI parser and MCP schemas")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
     target_root = args.root_flag or args.root or discover_default_root()
-    result = validate_plugin(target_root, check_codex_skills=True if args.check_codex_skills else None)
+    result = validate_plugin(target_root, check_codex_skills=True if args.check_codex_skills else None, live=args.live)
     if args.as_json:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
         if result["ok"]:
             print(f"[validate_plugin] OK: {result['root']} (v1.3.0, 32-tool allowlist, 4 commands, 4 read-only agents)")
+            if counts := result["checks"].get("skill_examples"):
+                print(f"[validate_plugin] Checked {counts['CLI']} CLI and {counts['MCP']} MCP examples offline")
         else:
             for err in result["errors"]:
                 sys.stderr.write(f"[validate_plugin ERROR] {err}\n")
@@ -735,4 +763,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # Keep the strictly validated source pack clean.
     raise SystemExit(main())

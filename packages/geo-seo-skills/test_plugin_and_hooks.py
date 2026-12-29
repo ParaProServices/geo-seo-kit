@@ -345,6 +345,18 @@ class PluginTests(TempCase):
         self.assertTrue(self.stage("--check")["ok"])
         self.assertEqual(self.validate()["errors"], [])
 
+    def test_synced_but_invalid_skill_examples_fail_live_check(self):
+        path = self.root / SKILL_ROOTS[0] / "aeo-web-credibility-trust/SKILL.md"
+        text = path.read_text("utf-8").replace("--crawl-status-json", "--unknown-option")
+        text = text.replace('"page_type":"contact"', '"page_type":123')
+        path.write_text(text, encoding="utf-8")
+        self.stage()
+        result = validator.validate_plugin(self.root, live=True)
+        self.assertTrue(result["checks"]["codex_skills_sync"]["ok"])
+        self.assertFalse(result["ok"])
+        for kind in ("CLI", "MCP"):
+            self.assertIn(f"invalid {kind} example", "\n".join(result["errors"]))
+
     def test_copy_failures_preserve_live_mirror(self):
         self.stage()
         spec = importlib.util.spec_from_file_location("stage_codex_skills", self.root / STAGER)

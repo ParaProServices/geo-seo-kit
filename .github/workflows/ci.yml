@@ -25,7 +25,9 @@ jobs:
       - run: python scripts/stage_codex_skills.py --check
       - name: Verify editable skills entry point
         run: PYTHONDONTWRITEBYTECODE=1 geo-seo-skills-validate
-      - run: python packages/geo-seo-skills/validate_plugin.py
+      - run: python -B packages/geo-seo-skills/validate_skills.py
+      - name: Cross-check skill examples against the CLI parser and MCP schemas offline
+        run: python -B packages/geo-seo-skills/validate_plugin.py --live
 
   test:
     strategy:

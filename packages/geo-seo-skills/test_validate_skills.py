@@ -18,6 +18,59 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(v.validate(), [])
         self.assertEqual(v.BLOCKED, {})
 
+    def test_live_examples_never_dispatch(self):
+        text = """## CLI
+~~~sh
+geo-seo lint --urls-file absent.txt --json-out absent.json
+aeo-kit brand-audit score 'saved answers.json' \\
+    --brand Example
+~~~
+Use `geo-seo --version`.
+geo-seo cwv mobile.json --template home
+## MCP
+```json
+{"name":"aeo_lint_url","arguments":{"url":"https://example.org/"}}
+```
+~~~
+{"name":"aeo_lint_html","arguments":{"html":"<p>Example</p>"}}
+~~~
+"""
+        with patch("socket.socket.connect", side_effect=AssertionError("network access")):
+            errors, counts = v.validate_live({"skills/sample/SKILL.md": text})
+        self.assertEqual(errors, [])
+        self.assertEqual(counts, {"CLI": 4, "MCP": 2})
+
+    def test_live_rejects_nested_cli_and_mcp_drift(self):
+        text = """## CLI
+```sh
+geo-seo tracker --config profile.json --state state.json report --bad-flag
+geo-seo lint --html-fi page.html
+geo-seo cwv report.json --template typo
+geo-seo lint --help --typo
+aeo-kit brand-audit diff baseline.json
+```
+Try `geo-seo lint --missing`.
+## MCP
+```json
+{"name":"aeo_lint_html","arguments":{"html":"<p>Example</p>"}}
+```
+~~~json
+{"name":"aeo_mine_gsc_queries","arguments":{"rows":[{"query":"how","clicks":-1}]}}
+~~~
+```json
+{"name":"aeo_missing_tool","arguments":{}}
+```
+```json
+{"name":"aeo_lint_html","arguments":{"html":"first","html":"second"}}
+```
+"""
+        errors, counts = v.validate_live({"skills/sample/SKILL.md": text})
+        self.assertEqual(counts, {"CLI": 0, "MCP": 1})
+        self.assertEqual(sum("invalid CLI example" in err for err in errors), 6, errors)
+        self.assertEqual(sum("invalid MCP example" in err for err in errors), 3, errors)
+        self.assertIn("arguments.rows.clicks", "\n".join(errors))
+        self.assertTrue(all("skills/sample/SKILL.md" in err for err in errors))
+
     def test_sensitive_patterns(self):
         for sample in ("fixture" + "@example.invalid", "sk-" + "Z"*25,
                        "ghp_" + "z"*36, "-----BEGIN " + "PRIVATE KEY-----",
