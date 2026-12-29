@@ -96,7 +96,7 @@ Use an up-to-date CPython patch release for captured HTML. The test matrix uses 
 | `report` | Repeat `--input` for report files or directories and set `--html-out` | Builds a standalone HTML dashboard after validating every report |
 | `ctr-audit` | `--gsc` CSV or JSON and optional `--pages-json` | Estimates missed clicks and checks snippet widths |
 | `cro-audit` | `--input` HTML file or JSON array of pages | Checks calls to action and conversion barriers |
-| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy & diff reruns |
+| `buyer-panel` | Validate dual-cohort panels, render paste packs, score 5-label loss taxonomy, repeated-run citation shares with 95% intervals & distinct brand seats per query cluster ([method](docs/buyer-panel-sampling.md)), and diff reruns |
 | `credibility` | `--input` HTML file or JSON array of pages | Scores five credibility and trust pillars |
 | `cohort` | `analyze --events` JSON or JSONL, `--reference-date` and `--brand` | Measures revenue, conversion and D7/D30 retention |
 | `backlink-gap` | Repeatable `--own` and `--competitor LABEL=path.csv` Bing Webmaster Tools backlink CSV exports, optional `--own-domain`, `--min-competitors`, `--top`, `--exclude-domain` | Surfaces referring domains linking to competitors but not your site, ranked by multi-competitor overlap and total links, plus anchor themes and shared-domain gaps (offline, pure stdlib) |

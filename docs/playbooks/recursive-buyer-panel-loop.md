@@ -47,6 +47,9 @@ Review the split outputs in order:
 3. **Untracked Competitors (`untracked_discovery`):** Add recurring rivals recommended in `>=2` answers to `panel.json` and rescan the saved raw answers (zero recollection cost).
 4. **Evidence-Gated Action Cards (`action_cards`):** Prioritize strictly by weighted high-intent purchasing prompts movable. Every card must cite prompt IDs and URLs; outreach stays **drafts only** until human approval.
 
+5. **Repeated Runs (`sampling`):** Read the mean citation share with its 95% interval, and how often runs of one prompt agree. More runs steady each prompt's share; only more prompts narrow the interval. `ci_status: single_run` means there is no interval yet.
+6. **Brand Seats (`brand_seats`):** Count the distinct brands an engine offers in each query cluster. Add an optional `"cluster"` label to prompts to group them; otherwise the cohort is used. The [design note](../../packages/geo-seo-kit/docs/buyer-panel-sampling.md) defines both sections.
+
 ## 4. Make It Recursive (Weekly Diff + Shipped Log)
 
 After shipping fixes (allow 2–4 weeks for recrawl), rerun the **exact same frozen prompt IDs** on the same engines and diff:
