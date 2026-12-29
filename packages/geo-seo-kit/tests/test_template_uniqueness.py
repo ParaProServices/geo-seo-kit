@@ -11,10 +11,11 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from parapro_aeo import cli
 from parapro_aeo import template_uniqueness as tu
+from parapro_aeo.common import DeadlineExceededError
 
 PAGES = [
     {
@@ -205,6 +206,22 @@ class TemplateUniquenessTests(unittest.TestCase):
             for value in invalid:
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                     tu.analyze_template_uniqueness(PAGES, **{name: value})
+
+    def test_deadline_is_checked_in_every_stage(self):
+        budget = Mock()
+        tu.analyze_template_uniqueness(PAGES, budget=budget)
+        # 3 pages read, 17 + 17 + 7 shingles hashed, 16 shared shingles indexed, 3 pages compared.
+        checks = 3 + 41 + 16 + 3
+        self.assertEqual(budget.check.call_count, checks)
+        for passed in range(checks):
+            budget.check.side_effect = [1.0] * passed + [DeadlineExceededError("late")]
+            with self.assertRaises(DeadlineExceededError):
+                tu.analyze_template_uniqueness(PAGES, budget=budget)
+
+    def test_mcp_entry_point_returns_the_same_report(self):
+        self.assertEqual(tu.analyze_template_uniqueness_mcp(pages=PAGES), tu.analyze_template_uniqueness(PAGES))
+        with self.assertRaisesRegex(ValueError, "timeout_seconds"):
+            tu.analyze_template_uniqueness_mcp(pages=PAGES, timeout_seconds=60)
 
 
 class TemplateUniquenessCliTests(unittest.TestCase):

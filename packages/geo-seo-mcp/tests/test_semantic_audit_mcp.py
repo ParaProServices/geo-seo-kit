@@ -34,7 +34,7 @@ def _ready_session() -> Session:
 
 class SemanticAuditMcpTests(unittest.TestCase):
     def test_29_tools_catalogue_annotations_and_self_test(self) -> None:
-        self.assertEqual(len(TOOLS), 35)
+        self.assertEqual(len(TOOLS), 36)
         cat = {t["name"]: t for t in catalogue()}
         for tool_name in ("aeo_audit_semantic_clusters", "aeo_summarize_visibility_history"):
             self.assertIn(tool_name, cat)
@@ -46,7 +46,7 @@ class SemanticAuditMcpTests(unittest.TestCase):
 
         ok, msg = self_test()
         self.assertTrue(ok, msg)
-        self.assertEqual(msg, "OK 35 tools")
+        self.assertEqual(msg, "OK 36 tools")
 
     def test_tfidf_bm25_cannibalization_link_gaps_outliers_and_pca(self) -> None:
         pages = [
