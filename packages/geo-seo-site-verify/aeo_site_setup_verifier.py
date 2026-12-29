@@ -633,6 +633,7 @@ _sitemap_same_host_urls = MethodType(robots_sitemap._sitemap_same_host_urls, _fa
 _merge_lastmod_maps = MethodType(robots_sitemap._merge_lastmod_maps, _facade)
 _validate_sitemap_limits = MethodType(robots_sitemap._validate_sitemap_limits, _facade)
 _expand_sitemap_urls = MethodType(robots_sitemap._expand_sitemap_urls, _facade)
+_check_setup_page = MethodType(robots_sitemap._check_setup_page, _facade)
 crawl = MethodType(robots_sitemap.crawl, _facade)
 _safe_norm_url = MethodType(robots_sitemap._safe_norm_url, _facade)
 sitemap_lastmod_map = MethodType(robots_sitemap.sitemap_lastmod_map, _facade)

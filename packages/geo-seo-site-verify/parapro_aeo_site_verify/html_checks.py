@@ -552,7 +552,9 @@ class Page(HTMLParser):
             "searchinject_hits": self.hidden_prompt_hits,
             "canonical": self.canonical[:10],
             "canonical_declarations": self.canonical_declarations[:10],
+            **({"canonical_truncated": True} if len(self.canonical_declarations) > 10 else {}),
             "alternate": self.alternate[:50],
+            **({"alternate_truncated": True} if len(self.alternate) > 50 else {}),
             "hreflang_count": sum(bool(a["hreflang"]) for a in self.alternate),
             "links_truncated": self.links_truncated,
             "noindex_meta": self.noindex,
@@ -613,12 +615,12 @@ def _split_rfc8288_entries(raw):
     return entries
 
 
-def parse_rfc8288_links(facade, base_url, header_values, *, allow_private=False):
+def parse_rfc8288_links(facade, base_url, header_values, *, allow_private=False, max_links=50):
     """Parse RFC 8288 HTTP Link headers into bounded discovery entries."""
     items = []
     for raw in header_values or ():
         for entry in facade._split_rfc8288_entries(raw):
-            if len(items) >= 50:
+            if len(items) >= max_links:
                 return items
             match = re.match(r"^\s*<([^>\r\n]*)>(.*)$", entry, re.S)
             if not match:
@@ -698,8 +700,10 @@ def _is_html_compatible_canonical_link(facade, link_entry, *, source_url=None):
 
 def read_page(facade, response, *, allow_private=False):
     discovery_links = facade.parse_rfc8288_links(
-        response.url, response.link_headers, allow_private=allow_private
+        response.url, response.link_headers, allow_private=allow_private, max_links=51
     )
+    headers_truncated = len(discovery_links) > 50
+    discovery_links = discovery_links[:50]
     http_canonical_decls = []
     http_canonical = []
     for d in discovery_links:
@@ -756,6 +760,10 @@ def read_page(facade, response, *, allow_private=False):
     page_data = page.report()
     combined_decls = (page_data.get("canonical_declarations") or []) + http_canonical_decls
     page_data["canonical_declarations"] = combined_decls[:20]
+    if headers_truncated or len(combined_decls) > 20:
+        page_data["canonical_truncated"] = True
+    if headers_truncated:
+        page_data["alternate_truncated"] = True
     has_md_alt = any(
         (d.get("type", "").lower().startswith("text/markdown") or d.get("url", "").partition("?")[0].endswith((".md", "/llms.txt", "/llms-full.txt")))
         and any(tok in d.get("rel", "").lower().split() for tok in ("alternate", "describedby"))

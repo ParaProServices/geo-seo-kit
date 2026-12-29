@@ -313,7 +313,10 @@ def _canonical_findings(facade, page, final_url, findings):
         seen_norm_targets = {}
         for decl in canon_decls:
             href = (decl.get("href") or "").strip()
-            parts = urlsplit(href) if href else None
+            try:
+                parts = urlsplit(href) if href else None
+            except ValueError:
+                parts = None
             if not href or not parts or parts.scheme not in ("http", "https") or not parts.netloc:
                 invalid_canonicals.append(decl)
                 continue
@@ -359,6 +362,36 @@ def _canonical_findings(facade, page, final_url, findings):
                         "fix": "Point rel='canonical' to the page's own canonical URL unless intentional consolidation.",
                     }
                 )
+
+
+def _relation_findings(report):
+    findings = []
+    for url in report.get("hreflang_missing_self", ()):
+        findings.append({
+            "code": "hreflang_missing_self", "severity": "medium", "url": url,
+            "message": f"{url} declares hreflang alternates but omits itself.",
+            "fix": "Add a self-referencing hreflang alternate for this page's language.",
+        })
+    for chain in report.get("canonical_chains", ()):
+        findings.append({
+            "code": "canonical_chain", "severity": "medium", "url": chain[0], "chain": chain,
+            "message": f"Canonical chain follows {len(chain) - 1} links from {chain[0]} to {chain[-1]}.",
+            "fix": "Point each version directly to the final indexable canonical URL.",
+        })
+    for loop in report.get("canonical_loops", ()):
+        findings.append({
+            "code": "canonical_loop", "severity": "high", "url": loop[0], "chain": loop,
+            "message": f"Canonical links form a loop through {' -> '.join(loop)}.",
+            "fix": "Choose one indexable canonical page and point all versions directly to it.",
+        })
+    for pair in report.get("canonical_to_noindex", ()):
+        findings.append({
+            "code": "canonical_to_noindex", "severity": "high",
+            "url": pair["source"], "canonical": pair["target"],
+            "message": f"{pair['source']} points its canonical at {pair['target']}, which declares noindex.",
+            "fix": "Choose an indexable canonical URL or remove the unintended noindex directive on the target.",
+        })
+    return findings
 
 
 def _crawl_findings(facade, report):
@@ -449,6 +482,7 @@ def _crawl_findings(facade, report):
                 "fix": "Either allow crawling in robots.txt or remove the blocked URL from sitemap.xml.",
             }
         )
+    findings.extend(_relation_findings(report))
     for broken_hl in report.get("broken_hreflang_links") or []:
         findings.append(
             {
@@ -457,7 +491,11 @@ def _crawl_findings(facade, report):
                 "url": broken_hl.get("url"),
                 "hreflang": broken_hl.get("hreflang"),
                 "found_on": broken_hl.get("found_on"),
-                "message": f"hreflang='{broken_hl.get('hreflang')}' target {broken_hl.get('url')} (from {broken_hl.get('found_on')}) returned HTTP {broken_hl.get('status')}.",
+                "message": (
+                    f"hreflang='{broken_hl.get('hreflang')}' target {broken_hl.get('url')} "
+                    f"(from {broken_hl.get('found_on')}) failed with "
+                    f"{broken_hl.get('error') or 'HTTP ' + str(broken_hl.get('status'))}."
+                ),
                 "fix": "Fix or remove broken hreflang alternate URLs so every locale link resolves to HTTP 200.",
             }
         )
@@ -565,7 +603,8 @@ def _setup_findings(facade, report):
     sm = report.get("sitemap", {})
     primary_failed = sm.get("error") or sm.get("status") != 200
     findings = facade._crawl_findings({
-        "robots": report["robots"], "pages": [report["page"]],
+        **report, "pages": [report["page"]],
+        "freshness_integrity": None,
         "sitemap_errors": [
             error for error in report.get("sitemap_errors", [])
             if not primary_failed or error["url"] != sm.get("url")
@@ -906,7 +945,7 @@ def verify_setup(facade,
         raise facade.Refused("invalid IndexNow key format")
     bots = facade.check_html_limited_bots(html_limited_bots)
     site = facade.Site(url, delay, max_duration=max_duration, allow_private=allow_private)
-    page, _ = facade.read_page(site.fetch(site.seed), allow_private=site.allow_private)
+    page, relations, incomplete = facade._check_setup_page(site)
     markdown_negotiation = {"checked": False}
     if check_markdown and not site.stopped:
         md_resp = site.fetch(site.seed, accept="text/markdown, text/html;q=0.9")
@@ -1095,6 +1134,7 @@ def verify_setup(facade,
     report = {
         "host": site.host,
         "page": page,
+        **relations,
         "robots": site.robot_report(),
         "sitemap": xml,
         "freshness_integrity": freshness_integrity,
@@ -1112,8 +1152,10 @@ def verify_setup(facade,
             sitemaps_checked=[item["url"] for item in audit.reports],
             sitemap_urls_count=len(set(audit.urls)),
             sitemap_errors=audit.errors,
-            audit_complete=not audit.errors,
-            incomplete_reasons=["sitemap_incomplete"] if audit.errors else [],
         )
+        if audit.errors:
+            incomplete.append("sitemap_incomplete")
+    if "sitemaps_checked" in report or relations:
+        report.update(audit_complete=not incomplete, incomplete_reasons=incomplete)
     report["findings"] = facade._setup_findings(report)
     return report

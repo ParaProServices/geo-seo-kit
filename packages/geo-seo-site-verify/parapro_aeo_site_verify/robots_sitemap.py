@@ -441,6 +441,8 @@ def _probe_sitemap(
             if sm_u in status_by_url:
                 st = status_by_url[sm_u]
                 err = error_by_url.get(sm_u, "")
+                if err == "robots denied":
+                    continue
                 if (400 <= st < 600) or err:
                     broken_sitemap_urls.append(
                         {"url": sm_u, "status": st or None, **({"error": err} if err else {})}
@@ -473,162 +475,204 @@ def _probe_sitemap(
     )
 
 
-def _check_hreflang(facade, pages, hreflang_targets, site, status_by_url, error_by_url, robots_skipped):
-    broken_hreflang_links = []
-    non_reciprocal_hreflang = []
-    hreflang_declared_by_url = {}
-    redirect_alias_by_norm = {}
+def _hreflang_links(page):
+    """Only valid alternates participate in self and return-link checks."""
+    for link in page.get("alternate", ()):
+        if link.get("valid", True) and link.get("hreflang") and link.get("href"):
+            yield link["href"], link["hreflang"]
+    for link in page.get("discovery_links", ()):
+        if (
+            link.get("valid", True) and link.get("hreflang") and link.get("url")
+            and "alternate" in link["rel"].lower().split()
+        ):
+            yield link["url"], link["hreflang"]
 
-    _extract_declared_hreflang_targets, _record_hreflang_aliases = _hreflang_handlers(
-        facade,
-        hreflang_declared_by_url,
-        redirect_alias_by_norm,
-    )
 
-    for p_info in pages:
-        p_url = p_info.get("url")
-        if not p_url or p_info.get("status") != 200 or p_info.get("error"):
+def _canonical_target(page):
+    declarations = page.get("canonical_declarations") or ()
+    if page.get("canonical_truncated") or any(not decl["valid"] for decl in declarations):
+        return None
+    targets = {decl["href"] for decl in declarations}
+    # A conflict has its own finding. Don't choose an arbitrary branch to follow.
+    return targets.pop() if len(targets) == 1 else None
+
+
+def _canonical_paths(edges):
+    """Walk chains from their roots first, then any isolated cycles."""
+    chains, loops = [], []
+    seen = set()
+    cycles = set()
+    destinations = set(edges.values())
+    for start in sorted(edges, key=lambda url: url in destinations):
+        if start in seen:
             continue
-        _record_hreflang_aliases(
-            p_url,
-            _extract_declared_hreflang_targets(p_info),
-            requested_u=p_info.get("requested_url"),
-            chain=p_info.get("redirect_chain") or (),
-        )
+        path = []
+        positions = {}
+        current = start
+        while current in edges and current not in positions:
+            positions[current] = len(path)
+            path.append(current)
+            current = edges[current]
+        seen.update(path)
+        path.append(current)
+        if current in positions:
+            loop = path[positions[current]:]
+            key = frozenset(loop)
+            if key not in cycles:
+                cycles.add(key)
+                loops.append(loop)
+            path = path[:positions[current] + 1]
+        if len(path) >= 3:
+            chains.append(path)
+    return chains, loops
 
-    checked_hreflang = set()
-    hreflang_truncated = False
-    for target, lang, found_on in hreflang_targets:
+
+class _LinkedPages:
+    """Share observed responses, including redirects, across bounded page checks."""
+
+    def __init__(self, site):
+        self.site = site
+        self.facade = site.facade
+        self.status = {}
+        self.errors = {}
+        self.robots_skipped = set()
+        self.documents = {}
+        self.aliases = {}
+        self.incomplete = set()
+        self.alternates = {}
+
+    def record(self, response, info):
+        final = response.url
+        aliases = {final, response.requested_url or final}
+        aliases.update(hop["from"] for hop in response.redirect_chain)
+        for url in aliases:
+            self.status[url] = response.status
+            self.errors[url] = response.error
+        if response.error == "robots denied":
+            self.robots_skipped.add(final.partition("?")[0])
+        if response.ok and not info.get("error"):
+            self.documents[final] = info
+            for url in aliases:
+                self.aliases[url] = final
+
+    def _same_site(self, url):
         try:
-            cleaned = facade.clean_url(
-                target,
-                site.host,
-                allow_private=site.allow_private,
-                expected_scheme=site.scheme,
+            return self.facade.clean_url(
+                url, self.site.host, allow_private=self.site.allow_private,
+                expected_scheme=self.site.scheme,
             )
-        except facade.Refused:
-            continue
-        if (cleaned, lang, found_on) in checked_hreflang:
-            continue
-        if len(checked_hreflang) >= 30 or site.stopped:
-            hreflang_truncated = True
-            break
-        checked_hreflang.add((cleaned, lang, found_on))
-        if cleaned in status_by_url:
-            st = status_by_url[cleaned]
-            err = error_by_url.get(cleaned, "")
-        else:
-            if site.policy is not None and not site.policy.allows(facade._url_path_query(cleaned)):
-                robots_skipped.add(cleaned.partition("?")[0])
-                continue
-            r_hl = site.fetch(cleaned)
-            st = r_hl.status
-            err = r_hl.error
-            status_by_url[cleaned] = st
-            error_by_url[cleaned] = err
-            if r_hl.url:
-                status_by_url[r_hl.url] = st
-                error_by_url[r_hl.url] = err
-            for hop in r_hl.redirect_chain or ():
-                hop_from = hop.get("from") if isinstance(hop, dict) else None
-                if hop_from:
-                    status_by_url[hop_from] = st
-                    error_by_url[hop_from] = err
-            if err == "robots denied":
-                robots_skipped.add(r_hl.url.partition("?")[0])
-                continue
-            if r_hl.ok:
-                hl_info, _ = facade.read_page(r_hl, allow_private=site.allow_private)
-                _record_hreflang_aliases(
-                    r_hl.url or cleaned,
-                    _extract_declared_hreflang_targets(hl_info),
-                    requested_u=cleaned,
-                    chain=r_hl.redirect_chain or (),
-                )
-        if (400 <= st < 600) or err:
-            broken_hreflang_links.append(
-                {
-                    "url": cleaned,
-                    "hreflang": lang,
-                    "found_on": found_on,
-                    "status": st or None,
-                    "error": err or None,
-                }
-            )
-        elif st == 200 and not err and found_on:
-            try:
-                norm_src = facade._norm_canonical_url(found_on)
-                norm_tgt = facade._norm_canonical_url(cleaned)
-            except ValueError:
-                continue
-            resolved_src = redirect_alias_by_norm.get(norm_src, norm_src)
-            resolved_tgt = redirect_alias_by_norm.get(norm_tgt, norm_tgt)
-            declared_on_tgt = (
-                hreflang_declared_by_url[resolved_tgt]
-                if resolved_tgt in hreflang_declared_by_url
-                else hreflang_declared_by_url.get(norm_tgt)
-            )
-            if resolved_src != resolved_tgt and declared_on_tgt is not None:
-                resolved_declared = {
-                    redirect_alias_by_norm.get(u, u) for u in declared_on_tgt
-                }
-                if resolved_src not in resolved_declared and norm_src not in declared_on_tgt:
-                    non_reciprocal_hreflang.append(
-                        {
-                            "source": found_on,
-                            "target": cleaned,
-                            "hreflang": lang,
-                        }
-                    )
-    return broken_hreflang_links, hreflang_truncated, non_reciprocal_hreflang
+        except self.facade.Refused:
+            return None
 
-
-def _hreflang_handlers(facade, hreflang_declared_by_url, redirect_alias_by_norm):
-    def _extract_declared_hreflang_targets(page_info):
-        alts = set()
-        for alt in page_info.get("alternate") or ():
-            if alt.get("hreflang") and alt.get("href") and alt.get("valid", True) is not False:
-                try:
-                    alts.add(facade._norm_canonical_url(alt["href"]))
-                except ValueError:
-                    pass
-        for d in page_info.get("discovery_links") or ():
-            if (
-                "alternate" in d.get("rel", "").lower().split()
-                and d.get("hreflang")
-                and d.get("url")
-                and d.get("valid", True) is not False
-            ):
-                try:
-                    alts.add(facade._norm_canonical_url(d["url"]))
-                except ValueError:
-                    pass
-        return alts
-
-    def _record_hreflang_aliases(final_u, alts, *, requested_u=None, chain=()):
-        try:
-            norm_final = facade._norm_canonical_url(final_u)
-        except ValueError:
+    def _probe(self, target, pending):
+        if target in self.status or self.site.stopped:
             return
-        hreflang_declared_by_url[norm_final] = alts
-        alias_candidates = []
-        if requested_u:
-            alias_candidates.append(requested_u)
-        for hop in chain or ():
-            if isinstance(hop, dict):
-                if hop.get("from"):
-                    alias_candidates.append(hop["from"])
-                if hop.get("to"):
-                    alias_candidates.append(hop["to"])
-        for alias_u in alias_candidates:
-            try:
-                norm_alias = facade._norm_canonical_url(alias_u)
-            except ValueError:
+        response = self.site.fetch(target)
+        info, _ = self.facade.read_page(response, allow_private=self.site.allow_private)
+        if response.ok and not info.get("error") and response.url not in self.documents:
+            pending.append(info)
+        self.record(response, info)
+
+    def inspect(self, *, follow_canonicals):
+        pending = deque(self.documents.values())
+        canonical_probes = 0
+        while pending:
+            page = pending.popleft()
+            source = page["url"]
+            if page.get("alternate_truncated"):
+                self.incomplete.add("hreflang_limit_reached")
+            for href, lang in _hreflang_links(page):
+                target = self._same_site(href)
+                if not target or self.aliases.get(target, target) == source:
+                    continue
+                edge = (target, lang, source)
+                if edge in self.alternates:
+                    continue
+                if len(self.alternates) >= 30:
+                    self.incomplete.add("hreflang_limit_reached")
+                    break
+                self.alternates[edge] = None
+                self._probe(target, pending)
+            if not follow_canonicals:
                 continue
-            hreflang_declared_by_url[norm_alias] = alts
-            if norm_alias != norm_final:
-                redirect_alias_by_norm[norm_alias] = norm_final
-    return _extract_declared_hreflang_targets, _record_hreflang_aliases
+            if page.get("canonical_truncated"):
+                self.incomplete.add("canonical_limit_reached")
+            href = _canonical_target(page)
+            target = self._same_site(href) if href else None
+            if target and target not in self.status and not self.site.stopped:
+                if canonical_probes >= 30:
+                    self.incomplete.add("canonical_limit_reached")
+                    continue
+                canonical_probes += 1
+                self._probe(target, pending)
+        # Evaluate after all probes so later redirects can resolve earlier aliases.
+        return {**self._hreflang_report(), **self._canonical_report()}
+
+    def _hreflang_report(self):
+        declared = {}
+        missing_self, broken, missing_return = [], [], []
+        for source, page in self.documents.items():
+            if page.get("alternate_truncated"):
+                continue
+            targets = {self.aliases.get(url, url) for url, _ in _hreflang_links(page)}
+            declared[source] = targets
+            if targets and source not in targets:
+                missing_self.append(source)
+        for target, lang, source in self.alternates:
+            status = self.status.get(target)
+            error = self.errors.get(target)
+            final = self.aliases.get(target, target)
+            if error == "robots denied":
+                continue
+            if error:
+                self.incomplete.add("hreflang_target_unverified")
+            if error or (status is not None and status >= 400):
+                broken.append({
+                    "url": target, "hreflang": lang, "found_on": source,
+                    "status": status or None, "error": error or None,
+                })
+            elif final not in declared:
+                self.incomplete.add("hreflang_target_unverified")
+            elif final != source and source not in declared[final]:
+                missing_return.append({"source": source, "target": target, "hreflang": lang})
+        return {
+            "broken_hreflang_links": broken,
+            "non_reciprocal_hreflang": missing_return,
+            "hreflang_missing_self": missing_self,
+        }
+
+    def _canonical_report(self):
+        edges, noindex = {}, []
+        for source, page in self.documents.items():
+            href = _canonical_target(page)
+            target = self.aliases.get(href)
+            if target is None:
+                if href in self.status and self.errors.get(href) != "robots denied":
+                    self.incomplete.add("canonical_target_unverified")
+                continue
+            if target == source:
+                continue
+            edges[source] = target
+            if self.facade._google_noindex(self.documents[target]):
+                noindex.append({"source": source, "target": target})
+        chains, loops = _canonical_paths(edges)
+        return {
+            "canonical_chains": chains, "canonical_loops": loops, "canonical_to_noindex": noindex,
+        }
+
+
+def _check_setup_page(facade, site):
+    response = site.fetch(site.seed)
+    page, _ = facade.read_page(response, allow_private=site.allow_private)
+    if not page.get("alternate_truncated") and not any(_hreflang_links(page)):
+        return page, {}, []
+    checks = _LinkedPages(site)
+    checks.record(response, page)
+    relations = checks.inspect(follow_canonicals=False)
+    if checks.robots_skipped:
+        relations["not_audited_robots_disallowed"] = sorted(checks.robots_skipped)
+        checks.incomplete.add("robots_disallowed_paths")
+    return page, relations, sorted(checks.incomplete)
 
 
 def crawl(facade,
@@ -653,12 +697,10 @@ def crawl(facade,
     queue = deque([(site.seed, 0, None)])
     seen = {site.seed}
     linked_targets = {site.seed}
-    robots_skipped = set()
+    checks = _LinkedPages(site)
+    robots_skipped = checks.robots_skipped
     pages = []
     broken_links = []
-    status_by_url = {}
-    error_by_url = {}
-    hreflang_targets = []
     ignored = 0
     skipped_by_limit = False
     links_truncated = False
@@ -668,20 +710,9 @@ def crawl(facade,
         info, page = facade.read_page(response, allow_private=site.allow_private)
         pages.append({"depth": depth, **info})
         final_url = response.url
-        req_url = response.requested_url or current
-        status_by_url[final_url] = response.status
-        status_by_url[req_url] = response.status
-        error_by_url[final_url] = response.error
-        error_by_url[req_url] = response.error
-        for hop in response.redirect_chain or ():
-            hop_from = hop.get("from") if isinstance(hop, dict) else None
-            if hop_from:
-                status_by_url[hop_from] = response.status
-                error_by_url[hop_from] = response.error
+        checks.record(response, info)
         seen.add(final_url)
         linked_targets.add(final_url)
-        if response.error == "robots denied":
-            robots_skipped.add(final_url.partition("?")[0])
         if 400 <= response.status < 600:
             broken_links.append(
                 {
@@ -690,17 +721,6 @@ def crawl(facade,
                     "found_on": found_on,
                 }
             )
-        if page:
-            for alt in page.alternate:
-                if alt.get("hreflang") and alt.get("href"):
-                    hreflang_targets.append((alt["href"], alt["hreflang"], final_url))
-        for d in info.get("discovery_links") or ():
-            if (
-                "alternate" in d.get("rel", "").lower().split()
-                and d.get("hreflang")
-                and d.get("url")
-            ):
-                hreflang_targets.append((d["url"], d["hreflang"], final_url))
         if not page or site.stopped:
             continue
         if page.links_truncated:
@@ -738,16 +758,7 @@ def crawl(facade,
         pages[-1]["outbound_links"] = sorted(set(page_outbound))
     crawl_truncated = bool(queue) or bool(site.stopped) or skipped_by_limit or links_truncated
 
-    # Verify unique same-host hreflang targets for broken (4xx/5xx) responses and reciprocity (#21 #4)
-    broken_hreflang_links, hreflang_truncated, non_reciprocal_hreflang = _check_hreflang(
-        facade,
-        pages,
-        hreflang_targets,
-        site,
-        status_by_url,
-        error_by_url,
-        robots_skipped,
-    )
+    relations = checks.inspect(follow_canonicals=True)
 
     (
         sitemap_audit,
@@ -767,8 +778,8 @@ def crawl(facade,
         crawl_truncated=crawl_truncated,
         linked_targets=linked_targets,
         robots_skipped=robots_skipped,
-        status_by_url=status_by_url,
-        error_by_url=error_by_url,
+        status_by_url=checks.status,
+        error_by_url=checks.errors,
     )
 
     not_audited = sorted(robots_skipped)[:200]
@@ -779,8 +790,7 @@ def crawl(facade,
         incomplete_reasons.append(f"crawl_stopped:{site.stopped}")
     if links_truncated:
         incomplete_reasons.append("internal_link_limit_reached")
-    if hreflang_truncated:
-        incomplete_reasons.append("hreflang_limit_reached")
+    incomplete_reasons.extend(sorted(checks.incomplete))
     if not_audited:
         incomplete_reasons.append("robots_disallowed_paths")
     if not sitemap_complete:
@@ -801,8 +811,7 @@ def crawl(facade,
         "sitemap_rejected_locations": sitemap_rejected_locations,
         "sitemaps_checked": [r["url"] for r in sitemap_audit.reports],
         "sitemap_urls_count": len(listed_urls),
-        "broken_hreflang_links": broken_hreflang_links,
-        "non_reciprocal_hreflang": non_reciprocal_hreflang,
+        **relations,
         "orphan_sitemap_urls": orphan_sitemap_urls,
         "crawl_truncated": crawl_truncated,
         "http_requests": site.requests,
@@ -815,6 +824,10 @@ def crawl(facade,
         pages=pages,
         sitemap_lastmod_by_url=sitemap_audit.lastmod_by_url or None,
     )
+    # A linked page may already have satisfied a sitemap probe. Keep its
+    # noindex evidence even when there was no need to request it a second time.
+    crawled = {page["url"] for page in pages}
+    sitemap_probes.extend(info for url, info in checks.documents.items() if url not in crawled)
     for info in pages + sitemap_probes:
         facade._indexing_context(info, site.policy, listed_urls)
     report["findings"] = facade._crawl_findings(report)

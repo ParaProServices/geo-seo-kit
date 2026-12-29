@@ -50,6 +50,12 @@ geo-seo-site-verify verify-setup https://example.com/ --html-limited-bots '/GPTB
 geo-seo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2 --check-orphans --check-sitemap-urls
 ```
 
+### Canonical and language links
+
+Both commands check HTML and HTTP `Link` alternates, including self references and reciprocal links across languages. They resolve known redirect aliases, preserve query strings, and check up to 30 distinct same-host hreflang relationships. An unavailable or unparsed target cannot establish a missing return link.
+
+`crawl` also follows unambiguous same-host canonical links, with up to 30 additional target probes under the shared deadline. These probes do not add pages to the navigation crawl. Findings include `canonical_chain`, `canonical_loop`, `canonical_to_noindex`, `hreflang_missing_self` and `hreflang_missing_return_link`. Cross-host declarations never authorize a request.
+
 ### Sitemap limits
 
 `verify-setup` checks declared same-host sitemaps (or `/sitemap.xml`) and expands one level of sitemap indexes. For `crawl`, enable `--check-orphans` or `--check-sitemap-urls` to read sitemaps. Both commands accept these limits.
