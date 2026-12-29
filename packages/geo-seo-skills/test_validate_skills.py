@@ -606,6 +606,45 @@ class CopyTests(unittest.TestCase):
         res_err = self.run_script("install.py", "claude", str(non_project))
         self.assertEqual(res_err.returncode, 1)
 
+    def test_installer_refuses_linked_ancestors_and_reports_removal_rollback_errors(self):
+        nested_proj = self.base / "linked_parent" / "project"
+        nested_proj.mkdir(parents=True)
+        (nested_proj / ".git").mkdir()
+        linked_parent = Path(os.path.abspath(str(self.base / "linked_parent")))
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == linked_parent):
+            with self.assertRaisesRegex(ValueError, "linked project root"):
+                installer.install("claude", nested_proj, root=self.pack)
+        self.assertFalse((nested_proj / ".claude").exists())
+
+        pack_parent = Path(os.path.abspath(str(self.pack.parent)))
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == pack_parent):
+            with self.assertRaisesRegex(ValueError, "linked source root"):
+                installer.install("claude", self.project, root=self.pack)
+        self.assertFalse((self.project / ".claude").exists())
+
+        folder = installer.install("gemini", self.project, root=self.pack)
+        orig_unlink = Path.unlink
+        orig_replace = os.replace
+
+        def fail_second_unlink(path, **kwargs):
+            if path == folder / v.SKILLS[1] / "SKILL.md":
+                raise OSError("locked on remove")
+            return orig_unlink(path, **kwargs)
+
+        def fail_restore(src, dst):
+            if Path(dst) == folder / v.SKILLS[0] / "SKILL.md":
+                raise OSError("restore denied")
+            return orig_replace(src, dst)
+
+        with (
+            patch.object(Path, "unlink", fail_second_unlink),
+            patch.object(os, "replace", fail_restore),
+            self.assertRaises(OSError) as cm,
+        ):
+            installer.install("gemini", self.project, uninstall=True, root=self.pack)
+        self.assertIn("Skill removal failed", str(cm.exception))
+        self.assertIn("restore denied", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
