@@ -11,4 +11,5 @@ from parapro_aeo.bing_ai import analyze_bing_ai_mcp as analyze_bing_ai_mcp
 from parapro_aeo.gsc_genai import analyze_gsc_genai_mcp as analyze_gsc_genai_mcp
 from parapro_aeo.buyer_panel import audit_buyer_panel_mcp as audit_buyer_panel_mcp
 from parapro_aeo.credibility_audit import audit_web_credibility_mcp as audit_web_credibility_mcp
+from parapro_aeo.template_uniqueness import analyze_template_uniqueness_mcp as analyze_template_uniqueness_mcp
 from parapro_aeo.gsc import _compile_safe_custom_regex as _compile_safe_custom_regex

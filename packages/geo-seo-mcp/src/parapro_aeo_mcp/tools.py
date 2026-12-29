@@ -17,6 +17,7 @@ from parapro_aeo import (
     gsc_genai,
     profiles_audit,
     render_audit,
+    template_uniqueness,
 )
 from parapro_aeo.bounded import (
     brand,
@@ -402,6 +403,23 @@ def handle_analyze_gsc_genai(
     )
 
 
+def handle_analyze_template_uniqueness(
+    *,
+    pages: list[dict[str, Any]],
+    threshold: float = template_uniqueness.DEFAULT_THRESHOLD,
+    shingle_size: int = template_uniqueness.DEFAULT_SHINGLE_SIZE,
+    seed: int = template_uniqueness.DEFAULT_SEED,
+    timeout_seconds: float = DEFAULT_DEADLINE_S,
+) -> dict[str, Any]:
+    return template_uniqueness.analyze_template_uniqueness_mcp(
+        pages=pages,
+        threshold=threshold,
+        shingle_size=shingle_size,
+        seed=seed,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def handle_analyze_cohort_retention(
     *, events: list[dict[str, Any]], reference_date: str, timeout_seconds: float = DEFAULT_DEADLINE_S,
 ) -> dict[str, Any]:
@@ -495,6 +513,11 @@ TOOLS = {
         "Analyze offline Search Console generative AI data and join AI citations with organic clicks to separate cited-but-unclicked pages from uncited pages.",
         schemas.MCP_ANALYZE_GSC_GENAI_INPUT_SCHEMA,
         handle_analyze_gsc_genai,
+    ),
+    template_uniqueness.MCP_TEMPLATE_UNIQUENESS_TOOL_NAME: (
+        "Compare supplied landing pages offline and flag near-duplicate city, topic or other template pages by exact shingle similarity. A flag shows repeated wording, not proof of thin content.",
+        schemas.MCP_ANALYZE_TEMPLATE_UNIQUENESS_INPUT_SCHEMA,
+        handle_analyze_template_uniqueness,
     ),
     "aeo_lint_html": (
         "Check supplied HTML offline for SSR text, BLUF answers, JSON-LD, robots, risky claims, and optional llms.txt brand steering.",

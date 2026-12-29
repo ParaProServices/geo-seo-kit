@@ -22,6 +22,7 @@ REVIEWED = frozenset(
         "aeo_analyze_fanout",
         "aeo_analyze_gsc_genai",
         "aeo_analyze_link_graph",
+        "aeo_analyze_template_uniqueness",
         "aeo_attribute_ai_traffic",
         "aeo_audit_conversion_readiness",
         "aeo_audit_buyer_panel",
