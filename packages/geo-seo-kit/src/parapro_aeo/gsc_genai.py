@@ -51,6 +51,7 @@ from .gsc_delta import AI_DATA_START
 
 GSC_GENAI_SCHEMA = "geo-seo-kit.gsc-genai.v1"
 MCP_GSC_GENAI_TOOL_NAME = "aeo_analyze_gsc_genai"
+BRANDED_DATA_START = "2026-02-21"
 MAX_SOURCES = 10
 MAX_COUNT = 10**15
 GENAI_SEARCH_TYPES = ("web", "webMultimodal", "discover")
@@ -261,7 +262,8 @@ def _read_request(data: dict[str, Any], scope: str, label: str) -> dict[str, Any
     )
     require(start <= end, f"{label}: startDate is after endDate")
     return {"property": data.get("siteUrl"), "search_type": request.get("type", "web"),
-            "dimensions": request.get("dimensions"), "start_date": start, "end_date": end}
+            "dimensions": request.get("dimensions"), "start_date": start, "end_date": end,
+            "filtered": bool(request.get("dimensionFilterGroups"))}
 
 
 def _load_source(source: dict[str, Any], scope: str, label: str, mapping, date_format: str, budget) -> dict[str, Any]:
@@ -302,7 +304,8 @@ def _load_source(source: dict[str, Any], scope: str, label: str, mapping, date_f
         f"{label}: {first} is before {AI_DATA_START}, the first day of generative AI data",
     )
     return {"label": label, "property": site, "property_type": _property_type(site), "search_type": search_type,
-            "dimensions": dimensions, "start_date": facts["start_date"], "end_date": facts["end_date"], "rows": rows}
+            "dimensions": dimensions, "start_date": facts["start_date"], "end_date": facts["end_date"],
+            "first_day": first, "filtered": facts.get("filtered", False), "rows": rows}
 
 
 def _sum(rows: list[dict[str, Any]], key: str) -> int | None:
@@ -435,6 +438,11 @@ def _warnings(genai, organic, sites, gap, cited: set[str], clicked: set[str]) ->
         absent = sorted({d["property"] for d in (*genai, *organic) if d["property"] and d["property"] not in sites})
         if absent:
             out.append(f"Not in the supplied sites.list response: {', '.join(absent)}")
+    for data in (*genai, *organic):
+        if data["filtered"]:
+            out.append(f"{data['label']}: the saved request has filters, so its rows and totals cover only part of the property.")
+        if "brandedClassification" in data["dimensions"] and data["first_day"] and data["first_day"] < BRANDED_DATA_START:
+            out.append(f"{data['label']}: branded data starts on {BRANDED_DATA_START}, so the first part of this period is missing.")
     if not gap["ran"]:
         out.append("The cited-versus-clicked join did not run. It needs a page-level overall export and page-level citations or AI impressions.")
         return out

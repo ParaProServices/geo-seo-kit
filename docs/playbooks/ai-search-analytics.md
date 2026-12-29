@@ -17,7 +17,7 @@ geo-seo bing-ai --queries grounding-queries.csv --pages pages.csv --citations ci
 | `--citations` | Citations over time | Date, Citations, Cited Pages |
 | `--topics` | Topics Portfolio | Topic, Topic Size, Sites Cited, Queries |
 
-Topics Portfolio figures are approximate or ranges. The report keeps them as text.
+Topics Portfolio figures are approximate, so the report keeps them as text. The separate Opportunity Queries tables are not supported.
 
 ## 2. Join citations with clicks
 
@@ -49,11 +49,11 @@ Read the result with these limits in mind:
 geo-seo gsc-genai --genai sc-domain:example.com=response.json --dimensions page
 ```
 
-To keep the dates and scope with the data, save an object with `siteUrl`, `request` and `response`. The command then checks the request. The request must contain `"scope": "generativeAi"`, because the API default is `overall`.
+To keep the dates and scope with the data, save an object with `siteUrl`, `request` and `response`. The command then checks the request. The request must contain `"scope": "generativeAi"`, because the API default is `overall`. A request with filters covers only part of the property, and the report warns about it.
 
 ### Branded split, query groups and platform properties
 
-- **Branded split:** pass an overall export with a `brandedClassification` column (`BRANDED` or `NON_BRANDED`) as a second `--organic` file. Google does not offer this dimension for generative AI data.
+- **Branded split:** pass an overall export with a `brandedClassification` column (`BRANDED` or `NON_BRANDED`) as a second `--organic` file. The data starts on 2026-02-21. Google does not offer this dimension for generative AI data.
 - **Query groups:** Google shows them in the Insights report and documents no export or API for them. Copy them into a CSV with the columns `Query group`, `Impressions` and `Impression share`, then pass `--query-groups`. The share is one of five ranges: 0-20%, 20-40%, 40-60%, 60-80% or 80-100%. Leave it empty when Google does not show one.
 - **Platform properties:** pass the `sc-creator-profile:` identifier as the property and a saved `sites.list` response with `--sites`. The platform (`youtube`, `instagram`, `tiktok` or `x`) comes only from that response.
 

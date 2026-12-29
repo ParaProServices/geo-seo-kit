@@ -230,6 +230,19 @@ class GapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.report(organic=[source(ORGANIC), source(text.replace("NON_BRANDED", "OTHER"))])
 
+    def test_partial_data_warnings(self) -> None:
+        filters = [{"filters": [{"dimension": "country", "expression": "usa"}]}]
+        filtered = analyze([source(envelope(dimensionFilterGroups=filters))])
+        validate_artifact("gsc-genai", filtered)
+        self.assertIn("genai[1]: the saved request has filters", " ".join(filtered["warnings"]))
+        self.assertNotIn("has filters", " ".join(analyze([source(envelope())])["warnings"]))
+        rows = {"rows": [{"keys": ["BRANDED"], "clicks": 1, "impressions": 2, "ctr": 0.5, "position": 1.0}]}
+        for start, partial in (("2026-02-20", True), ("2026-02-21", False)):
+            with self.subTest(start=start):
+                branded = envelope(rows, scope="overall", dimensions=["brandedClassification"], startDate=start)
+                warnings = " ".join(analyze([source(envelope())], organic=[source(branded)])["warnings"])
+                self.assertEqual("branded data starts on 2026-02-21" in warnings, partial)
+
     def test_validator_refuses_inconsistent_gap(self) -> None:
         for path, value in ((("gap", "summary", "uncited"), 9), (("gap", "pages", 0, "status"), "uncited"),
                             (("gap", "pages", 0, "action"), "keep_and_monitor"), (("extra",), 1)):
