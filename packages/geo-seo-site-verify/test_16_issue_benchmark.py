@@ -80,6 +80,7 @@ def _make_handler(base_url_box):
   <title>Benchmark Shop Home</title>
   <meta name="description" content="Unique homepage description for the offline SEO benchmark shop.">
   <link rel="canonical" href="{base}/">
+  <link rel="alternate" hreflang="en" href="{base}/">
   <link rel="alternate" hreflang="es" href="{base}/es-missing-404">
   <script type="application/ld+json">{{"@context":"https://schema.org","@type":"Organization","name":"Benchmark Shop"}}</script>
 </head>

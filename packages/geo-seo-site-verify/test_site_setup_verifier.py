@@ -1080,6 +1080,7 @@ class HardeningAuditRegression(unittest.TestCase):
 
         routes = {
             ROBOTS: plain("User-agent: *\nAllow: /\n"),
+            ROOT + "/items?page=1": html("<title>Items P1</title>", "/items?page=1"),
             ROOT + "/items?page=2": v.Response(
                 ROOT + "/items?page=2",
                 200,
