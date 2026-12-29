@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
+from .ai_preferences import read_robots_preferences, summarize_ai_preferences
 from .common import decode_json, emit, md, read_text, redact, report_options, restricted
 from .crawlers import CRAWLER_BY_TOKEN, LINT_POLICY_TOKENS
 from .network import Response, fetch, normalized, resolve
@@ -951,6 +952,44 @@ def glob_match(pattern: str, path: str) -> bool:
     return path.endswith(parts[-1], pos) if exact else path.find(parts[-1], pos) >= 0
 
 
+def robots_match(
+    groups: dict[str, list[tuple[str, bool]]], name: str, path: str
+) -> tuple[str, list[tuple[bool, str]]]:
+    """Return the group a crawler uses and its longest rules that match the path."""
+    group = name.lower() if name.lower() in groups else "*"
+    matches = [
+        (len(octets(pattern)), allow, pattern)
+        for pattern, allow in groups.get(group, [])
+        if glob_match(octets(pattern), path)
+    ]
+    best = max((m[0] for m in matches), default=-1)
+    return group, [(ok, value) for score, ok, value in matches if score == best]
+
+
+def ai_preference_policy(page: Report, preferences: dict, groups: dict, path: str) -> None:
+    """Add the AI-use preferences for this path, when robots.txt states any."""
+
+    def rank(pattern: str) -> int:
+        encoded = octets(pattern)
+        return len(encoded) if glob_match(encoded, path) else -1
+
+    def crawlable(name: str) -> bool:
+        winning = robots_match(groups, name, path)[1]
+        return not winning or any(ok for ok, _ in winning)
+
+    summary = summarize_ai_preferences(preferences, rank, crawlable)
+    if not summary:
+        return
+    page["policy"]["ai_preferences"] = summary
+    for use, label in (("search", "search"), ("ai_use", "AI answers")):
+        if summary[use]["default"] == "disallow":
+            issue(
+                page,
+                "V12.ai_preference",
+                f"Robots preferences disallow use for {label} on this path. Verify intent.",
+            )
+
+
 def policy(page: Report, response: Response) -> None:
     u = urlsplit(page["final_url"])
     path = octets(u.path or "/") + ("?" + octets(u.query) if u.query else "")
@@ -981,9 +1020,11 @@ def policy(page: Report, response: Response) -> None:
         )
         return
     groups = robots_groups(body)
+    preferences = read_robots_preferences(body)
     if (
         body.strip()
         and not groups
+        and not any(lines for blocks in preferences.values() for lines in blocks)
         and any(
             line.strip()
             and not line.lstrip().lower().startswith(("#", "sitemap:", "user-agent:"))
@@ -993,15 +1034,8 @@ def policy(page: Report, response: Response) -> None:
         issue(page, "V12.invalid", "Unrecognized robots file. Policy unknown.")
         return
     for name, entry in matrix.items():
-        group = name.lower() if name.lower() in groups else "*"
+        group, winning = robots_match(groups, name, path)
         entry["group"] = group if group in groups else None
-        matches = []
-        for pattern, allow in groups.get(group, []):
-            p = octets(pattern)
-            if glob_match(p, path):
-                matches.append((len(p), allow, pattern))
-        best = max((m[0] for m in matches), default=-1)
-        winning = [(ok, value) for score, ok, value in matches if score == best]
         entry["rules"] = sorted(
             {("Allow: " if ok else "Disallow: ") + value for ok, value in winning}
         )
@@ -1045,6 +1079,7 @@ def policy(page: Report, response: Response) -> None:
                 f"{search} and {reuse} differ. These controls are independent.",
                 "warning" if reverse else "info",
             )
+    ai_preference_policy(page, preferences, groups, path)
 
 
 def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
@@ -1400,6 +1435,16 @@ def markdown(report: Report) -> str:
                 lines.append(
                     f"| {key} | {row['role']} | {row['decision']} | {md(row['group'] or '—')} | {md(' / '.join(row['rules']) or '—')} |"
                 )
+            if "ai_preferences" in page["policy"]:
+                lines.extend(
+                    ["", "| AI use | Preference | Stated by | Crawlers that differ |", "|---|---|---|---|"]
+                )
+                for use, row in page["policy"]["ai_preferences"].items():
+                    stated = ", ".join(f"{k}: {v}" for k, v in row["stated_by"].items())
+                    differs = ", ".join(f"{k}: {v}" for k, v in row["exceptions"].items())
+                    lines.append(
+                        f"| {use} | {row['default']} | {stated or '—'} | {differs or '—'} |"
+                    )
         lines.extend(["", "### Findings"])
         findings(page)
     primary, secondary = report["language_pair"]

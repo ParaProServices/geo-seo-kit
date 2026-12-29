@@ -929,6 +929,34 @@ class HardeningAuditRegression(unittest.TestCase):
         self.assertFalse(r_cd.allows("/", "GPTBot"))
         self.assertFalse(r_cd.allows("/", "ClaudeBot"))
 
+    def test_ai_preferences_per_path_and_absent_when_not_stated(self):
+        robots = "User-agent: *\nContent-Signal: search=yes, ai-input=yes\nContent-Usage: /orphan ai-use=n\nAllow: /\n"
+        routes = {
+            ROBOTS: plain(robots),
+            SEED: html('<head><title>T</title></head><body><h1>T</h1><a href="/orphan">Next</a></body>'),
+            ROOT + "/orphan": html("<body><h1>Orphan</h1></body>", "/orphan"),
+        }
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=2, max_depth=1)
+        self.assertEqual(rep["robots"]["ai_preferences"]["ai_use"]["default"], "allow")
+        pages = {p["url"]: p["ai_preferences"]["ai_use"] for p in rep["pages"]}
+        self.assertEqual(pages[SEED]["default"], "allow")
+        self.assertEqual(pages[ROOT + "/orphan"]["default"], "disallow")
+        self.assertEqual(
+            pages[ROOT + "/orphan"]["stated_by"], {"content-signal": "allow", "content-usage": "disallow"}
+        )
+
+        routes[ROBOTS] = plain("User-agent: *\nAllow: /\n")
+        with patch.object(v, "get_once", side_effect=routes.__getitem__), patch.object(v.time, "sleep"):
+            rep = v.crawl(SEED, max_pages=1, max_depth=0)
+        self.assertNotIn("ai_preferences", rep["robots"])
+        self.assertNotIn("ai_preferences", rep["pages"][0])
+
+    def test_crawler_with_its_own_group_does_not_use_the_default_signals(self):
+        r = v.Robots("User-agent: *\nContent-Signal: ai-input=no\n\nUser-agent: GPTBot\nAllow: /\n")
+        self.assertEqual(r.signals_for("/", "GPTBot"), {})
+        self.assertEqual(r.signals_for("/", "ClaudeBot"), {"ai-input": "no"})
+
     def test_slow_drip_header_respects_wall_clock_deadline(self):
         import threading
 

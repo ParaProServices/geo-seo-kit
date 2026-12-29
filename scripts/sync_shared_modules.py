@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path("packages/geo-seo-kit/src/parapro_aeo")
 MIRROR = Path("packages/geo-seo-site-verify/parapro_aeo_site_verify")
-MODULES = ("crawlers.py",)
+MODULES = ("crawlers.py", "ai_preferences.py")
 
 
 def drifted(root):

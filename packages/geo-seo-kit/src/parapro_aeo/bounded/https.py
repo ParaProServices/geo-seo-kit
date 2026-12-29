@@ -22,7 +22,16 @@ AI_CRAWLERS = _ROBOTS_AI_CRAWLERS
 AGENT = "ParaproAEO"
 
 _ROBOTS_KNOWN_DIRECTIVES = frozenset(
-    {"user-agent", "allow", "disallow", "sitemap", "crawl-delay", "content-signal", "host"}
+    {
+        "user-agent",
+        "allow",
+        "disallow",
+        "sitemap",
+        "crawl-delay",
+        "content-signal",
+        "content-usage",
+        "host",
+    }
 )
 
 MAX_BYTES = 2 * 1024 * 1024
