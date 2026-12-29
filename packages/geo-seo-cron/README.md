@@ -66,7 +66,7 @@ geo-seo-cron-collect \
 geo-seo-cron-run --config run_config.json --out-dir digests/example-site
 ```
 
-The collector preserves page and language-pair finding codes, including `V02.noindex` and `V02.canonical`. It also checks saved HTTP evidence for fetch errors (`V02.fetch`) and non-200 responses (`V02.status`). Native lint supplies `metrics.description` and `metrics.first_200`. The collector never infers claims from that text.
+The collector preserves page and language-pair finding codes, including `V02.noindex` and `V02.canonical`. It also checks saved HTTP evidence for fetch errors (`V02.fetch`) and non-200 responses (`V02.status`). When a fetch, status or content-type error prevents HTML inspection, the runner skips missing-content alerts for that empty page. Native lint supplies `metrics.description` and `metrics.first_200` for inspected pages. The collector never infers claims from that text.
 
 Add any of these repeatable options to the collect step alongside `--lint-json`. Use the same sources each week.
 

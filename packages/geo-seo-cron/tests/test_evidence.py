@@ -235,6 +235,25 @@ class EvidenceTests(unittest.TestCase):
             self.publish("2026-W51", 5)["regressions"], [f"Lint: {other} V02.fetch"]
         )
 
+    def test_unavailable_html_does_not_imply_missing_page_content(self):
+        self.publish("2026-W50", 0)
+        for code, http in (
+            ("V02.fetch", {"error": "synthetic failure", "status": None}),
+            ("V02.status", {"status": 503}),
+            ("V02.content_type", {"status": 200}),
+        ):
+            with self.subTest(code=code):
+                page = {"url": URL, "http": http, "findings": [{"code": code}]}
+                self.write("lint.json", {"pages": [page]})
+                digest = self.publish("2026-W51", 5)
+                self.assertEqual(digest["lint_findings"], [f"{URL} {code}"])
+                self.assertEqual(digest["regressions"], [f"Lint: {URL} {code}"])
+        self.write("lint.json", {"pages": [{"url": URL, "http": {"status": 200}}]})
+        self.assertEqual(
+            self.publish("2026-W51", 5)["lint_findings"],
+            [f"{URL} missing {field}" for field in ("title", "description", "text")],
+        )
+
     def test_extra_findings_share_the_graph_budget_and_baseline_validation(self):
         flags = [
             "--schema-audit-json",

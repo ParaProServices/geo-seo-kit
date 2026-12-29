@@ -63,8 +63,19 @@ def freshness(state: AeoAuditState) -> Update:
 
 
 def lint(state: AeoAuditState) -> Update:
+    # Imported evidence is evaluated at this metered stage. Keep it out of
+    # the page fingerprint so a new rule alone cannot imply a content edit.
+    source_findings = state["source_findings"]
+    imported = set(source_findings.get("lint", []))
     findings = []
     for page in state["pages"]:
+        # Native lint skips HTML inspection on these HTTP failures. Empty
+        # placeholders in that case are not evidence of missing content.
+        if not (page["title"] or page["description"] or page["text"]) and any(
+            f"{page['url']} {code}" in imported
+            for code in ("V02.fetch", "V02.status", "V02.content_type")
+        ):
+            continue
         for field, value in (
             ("title", page["title"]),
             ("description", page["description"]),
@@ -72,10 +83,7 @@ def lint(state: AeoAuditState) -> Update:
         ):
             if not value.strip():
                 findings.append(f"{page['url']} missing {field}")
-    # Imported evidence is evaluated at this metered stage. Keep it out of
-    # the page fingerprint so a new rule alone cannot imply a content edit.
-    source_findings = state["source_findings"]
-    findings.extend(source_findings.get("lint", []))
+    findings.extend(sorted(imported))
     audit_findings = {k: v for k, v in source_findings.items() if k != "lint"}
     return {"lint_findings": findings, "audit_findings": audit_findings}
 
