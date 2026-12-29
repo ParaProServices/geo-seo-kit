@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from kit_cli import run_kit
 from parapro_aeo_langgraph import __version__, collect
 from parapro_aeo_langgraph.cli import main
 
@@ -202,11 +203,147 @@ class CliTests(unittest.TestCase):
         self.assertIn("local paths", stderr.getvalue())
 
     @staticmethod
-    def cli_process(args):
-        # Only the running interpreter, our fixed module, and test-owned arguments.
+    def cli_process(args, *, collector=False):
+        module = (
+            "parapro_aeo_langgraph.collect"
+            if collector
+            else "parapro_aeo_langgraph.cli"
+        )
         return subprocess.run(  # noqa: S603
-            [sys.executable, "-B", "-m", "parapro_aeo_langgraph.cli", *args],
+            [sys.executable, "-B", "-m", module, *args],
             capture_output=True,
+            timeout=60,
+        )
+
+    def test_two_week_lint_collect_run_from_saved_html(self):
+        url = "https://example.invalid/guide"
+        description = "Verified public guide to store pickup hours and locations."
+        expected = self.path.parent / "expected.json"
+        expected.write_text(json.dumps({"pickup": "weekdays"}), encoding="utf-8")
+        original = f'<meta name="description" content="{description}"><link rel="canonical" href="{url}">'
+        changed = (
+            '<meta name="robots" content="noindex"><link rel="canonical" href="/wrong">'
+        )
+        for week, meta, expected_description, code in (
+            ("2026-W50", original, description, 0),
+            ("2026-W51", changed, "", 5),
+        ):
+            html = self.path.parent / f"{week}.html"
+            lint = self.path.parent / f"{week}-lint.json"
+            html.write_text(
+                '<html lang="en"><head><title>Public guide to store pickup</title>'
+                f"{meta}</head><body><main><h1>Guide</h1><p>Pickup is available on weekdays.</p>"
+                "</main></body></html>",
+                encoding="utf-8",
+            )
+            run_kit("lint", "--html-file", html, "--url", url, "--json-out", lint)
+            native = json.loads(lint.read_bytes())["pages"][0]
+            self.assertNotIn("claims", native)
+            args = ["--monitor-id", "guide", "--week", week, "--lint-json", lint]
+            invalid = self.path.parent / "invalid.json"
+            rejected = self.cli_process(
+                [*args, "--expected-claims", expected, "--out", invalid], collector=True
+            )
+            self.assertEqual(rejected.returncode, 2, rejected.stderr)
+            self.assertIn(b"claims", rejected.stderr)
+            self.assertFalse(invalid.exists())
+
+            collected = self.cli_process([*args, "--out", self.path], collector=True)
+            self.assertEqual(collected.returncode, 0, collected.stderr)
+            config = json.loads(self.path.read_bytes())
+            page = config["pages"][0]
+            self.assertEqual(page["description"], expected_description)
+            self.assertIn("Pickup is available on weekdays.", page["text"])
+            self.assertEqual(page["claims"], {})
+            self.assertEqual(config["expected_claims"], {})
+            result = self.cli_process(self.args)
+            self.assertEqual(result.returncode, code, result.stderr)
+            report = self.report(week)
+            self.assertEqual(report["accuracy_findings"], [])
+            self.assertEqual(report["claim_conflicts"], [])
+
+        first, second = self.report("2026-W50"), self.report("2026-W51")
+        self.assertNotIn(f"{url} missing description", first["lint_findings"])
+        self.assertEqual(first["regressions"], [])
+        self.assertEqual(second["baseline_week"], "2026-W50")
+        self.assertFalse(second["baseline_gap"])
+        self.assertEqual(second["freshness_diff"]["changed"], [url])
+        self.assertEqual(
+            second["regressions"],
+            [
+                f"Lint: {url} V02.canonical",
+                f"Lint: {url} V02.description_missing",
+                f"Lint: {url} V02.noindex",
+                f"Lint: {url} missing description",
+            ],
+        )
+        md = (self.out / "2026-W51.md").read_text(encoding="utf-8")
+        for label in second["regressions"]:
+            self.assertIn(f"    {label}\n", md)
+
+    def test_two_week_explicit_claims_are_compared_only_when_supplied(self):
+        root = self.path.parent
+        guide = "https://example.invalid/guide"
+        terms = "https://example.invalid/terms"
+        expected = root / "expected.json"
+        expected.write_text(json.dumps({"pickup": "weekdays"}), encoding="utf-8")
+        html, lint, enriched = (
+            root / "page.html",
+            root / "lint.json",
+            root / "pages.json",
+        )
+        html.write_text(
+            '<html lang="en"><head><title>Store pickup information</title>'
+            '<meta name="description" content="Store pickup hours and locations."></head>'
+            "<body><main><h1>Guide</h1><p>Check store hours for pickup.</p></main></body></html>",
+            encoding="utf-8",
+        )
+        for week, claim, code in (
+            ("2026-W50", "weekdays", 0),
+            ("2026-W51", "weekends", 5),
+        ):
+            run_kit("lint", "--html-file", html, "--url", guide, "--json-out", lint)
+            # The upstream collector supplies structured facts in a separate copy.
+            page = json.loads(lint.read_bytes())["pages"][0]
+            pages = [
+                page | {"claims": {"pickup": claim}},
+                {
+                    "url": terms,
+                    "title": "Terms",
+                    "description": "Terms of pickup",
+                    "text": "Weekday pickup.",
+                    "claims": {"pickup": "weekdays"},
+                },
+            ]
+            enriched.write_text(json.dumps(pages), encoding="utf-8")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+                rc = collect.main(
+                    [
+                        "--monitor-id",
+                        "claims",
+                        "--week",
+                        week,
+                        "--lint-json",
+                        str(enriched),
+                        "--expected-claims",
+                        str(expected),
+                        "--out",
+                        str(self.path),
+                    ]
+                )
+                self.assertEqual(rc, 0, err.getvalue())
+                self.assertEqual(main(self.args), code, err.getvalue())
+            self.assertEqual(
+                json.loads(self.path.read_bytes())["pages"][0]["claims"]["pickup"],
+                claim,
+            )
+        self.assertEqual(self.report()["accuracy_findings"], [])
+        self.assertEqual(
+            self.report("2026-W51")["regressions"],
+            [
+                "Conflict: pickup",
+                f"Accuracy: {guide} mismatch pickup",
+            ],
         )
 
     def test_cli_process_exit_codes(self):
@@ -289,13 +426,7 @@ class CliTests(unittest.TestCase):
         finally:
             lock.unlink(missing_ok=True)
 
-        # Real geo-seo-kit lint report envelope (pages[].metrics.title/description/first_200) -> collect -> run
-        # Fails closed if sibling geo-seo-kit source is missing (no silent fallback).
-        kit_src = ROOT.parent / "geo-seo-kit/src"
-        self.assertTrue(
-            kit_src.is_dir(),
-            f"sibling geo-seo-kit/src not found at {kit_src}; end-to-end lint test requires it",
-        )
+    def test_collect_tracker_and_explicit_claims(self):
         lint_file = self.path.parent / "lint.json"
         html_file = self.path.parent / "sample.html"
         html_file.write_text(
@@ -304,26 +435,15 @@ class CliTests(unittest.TestCase):
             "<body><main><h1>Guide</h1><p>Direct answer about public records.</p></main></body></html>",
             encoding="utf-8",
         )
-        kit_env = {**__import__("os").environ, "PYTHONPATH": str(kit_src), "PYTHONDONTWRITEBYTECODE": "1"}
-        res = subprocess.run(  # noqa: S603
-            [
-                sys.executable,
-                "-B",
-                "-m",
-                "parapro_aeo",
-                "lint",
-                "--html-file",
-                str(html_file),
-                "--url",
-                "https://example.invalid/guide",
-                "--json-out",
-                str(lint_file),
-            ],
-            capture_output=True,
-            text=True,
-            env=kit_env,
+        run_kit(
+            "lint",
+            "--html-file",
+            html_file,
+            "--url",
+            "https://example.invalid/guide",
+            "--json-out",
+            lint_file,
         )
-        self.assertEqual(res.returncode, 0, res.stderr)
         tracker_file = self.path.parent / "tracker.json"
         tracker_file.write_text(
             json.dumps(
