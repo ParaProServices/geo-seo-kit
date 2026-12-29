@@ -533,6 +533,7 @@ _url_path_query = fetch._url_path_query
 clean_url = MethodType(fetch.clean_url, _facade)
 resolve_link = MethodType(fetch.resolve_link, _facade)
 public_ip = fetch.public_ip
+endpoints = MethodType(fetch.endpoints, _facade)
 endpoint = MethodType(fetch.endpoint, _facade)
 _remaining_timeout = fetch._remaining_timeout
 

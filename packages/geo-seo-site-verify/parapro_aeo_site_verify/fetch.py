@@ -150,16 +150,28 @@ def public_ip(address):
     )
 
 
-def endpoint(facade, host):
+def endpoints(facade, host):
+    """Validate the entire answer set before exposing any address to connect()."""
     answers = socket.getaddrinfo(host + ".", 443, type=socket.SOCK_STREAM)
     if not answers:
         raise facade.Refused("no addresses")
+    verified = {}
     for family, _, _, _, addr in answers:
-        if family not in (socket.AF_INET, socket.AF_INET6) or not facade.public_ip(addr[0]):
+        try:
+            ip = ipaddress.ip_address(addr[0])
+        except ValueError:
+            raise facade.Refused("invalid address") from None
+        expected = socket.AF_INET if ip.version == 4 else socket.AF_INET6
+        if family != expected or not facade.public_ip(str(ip)):
             raise facade.Refused("non-public address")
-    # Prefer IPv4 when both are available. Never resolve the name again on connect.
-    chosen = min(answers, key=lambda item: item[0] != socket.AF_INET)
-    return chosen[0], chosen[4][0]
+        verified[family, str(ip)] = None
+    # Keep resolver order within each family and try duplicate records only once.
+    return sorted(verified, key=lambda item: item[0] != socket.AF_INET)
+
+
+def endpoint(facade, host):
+    """Return the preferred validated address for single-endpoint callers."""
+    return facade.endpoints(host)[0]
 
 
 def _remaining_timeout(deadline, cap=TIMEOUT):
@@ -168,7 +180,7 @@ def _remaining_timeout(deadline, cap=TIMEOUT):
     rem = deadline - time.monotonic()
     if rem <= 0:
         raise TimeoutError("time budget")
-    return min(cap, max(0.05, rem))
+    return min(cap, rem)
 
 
 class _DeadlineSocket(socket.socket):
@@ -274,23 +286,42 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         return self.facade._remaining_timeout(self._deadline)
 
     def connect(self):
-        family, ip = self.facade.endpoint(self.host)
+        if self._deadline is None:
+            self._deadline = time.monotonic() + (TIMEOUT if self.timeout is None else self.timeout)
+        self._remaining()
+        addresses = self.facade.endpoints(self.host)
         sock_cls = self.facade._DeadlineSocket if socket.socket is self.facade._ORIG_SOCKET else socket.socket
         sock_kwargs = {"deadline": self._deadline} if sock_cls is self.facade._DeadlineSocket else {}
-        with sock_cls(family, socket.SOCK_STREAM, **sock_kwargs) as raw:
-            raw.settimeout(self._remaining())
-            raw.connect((ip, 443))
-            raw.settimeout(self._remaining())
-            ctx = ssl.create_default_context()
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-            if isinstance(ctx, ssl.SSLContext):
-                ctx.sslsocket_class = self.facade._DeadlineSSLSocket
-            self.sock = ctx.wrap_socket(
-                raw, server_hostname=self.host
-            )
-            if isinstance(self.sock, self.facade._DeadlineSSLSocket):
-                self.sock._deadline = self._deadline
-            self.sock.settimeout(self._remaining())
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        if isinstance(ctx, ssl.SSLContext):
+            ctx.sslsocket_class = self.facade._DeadlineSSLSocket
+        for index, (family, ip) in enumerate(addresses):
+            # A silent first address must leave time for the other pinned IPs.
+            attempts_left = len(addresses) - index
+            remaining = self._remaining()
+            try:
+                with sock_cls(family, socket.SOCK_STREAM, **sock_kwargs) as raw:
+                    raw.settimeout(remaining / attempts_left)
+                    raw.connect((ip, 443))
+                    raw.settimeout(self._remaining())
+                    wrapped = ctx.wrap_socket(raw, server_hostname=self.host)
+            except ssl.SSLError:
+                # Never mask a certificate or protocol failure with a retry.
+                raise
+            except OSError:
+                if attempts_left == 1:
+                    raise
+                continue
+            try:
+                if isinstance(wrapped, self.facade._DeadlineSSLSocket):
+                    wrapped._deadline = self._deadline
+                wrapped.settimeout(self._remaining())
+            except OSError:
+                wrapped.close()
+                raise
+            self.sock = wrapped
+            return
 
 
 @dataclass

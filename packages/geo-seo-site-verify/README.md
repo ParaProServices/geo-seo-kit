@@ -32,7 +32,9 @@ geo-seo-setup install-skills --platform all --skills-src "$(geo-seo-site-verify 
 
 ## Commands
 
-Both commands operate on a **single exact HTTPS hostname** on port 443 with strict SSRF protection (all DNS answers must be public IPs, IP-pinned TLS 1.2+ connections, same-host redirects, 2 MiB identity-only body cap, robots.txt compliance, and per-call wall-clock deadlines). Pass `--allow-private` only as an explicit CLI opt-in for local/staging HTTP or private-IP audits.
+Both commands operate on a **single exact HTTPS hostname** on port 443. Each connection validates every DNS answer before attempting any public IP. Connection failures fall back to the remaining distinct IPv4 and then IPv6 addresses within one deadline. TLS 1.2+ uses the original hostname for SNI and certificate verification. A certificate failure stops the connection.
+
+The verifier follows same-host redirects, respects robots.txt and caps both transferred and decoded bodies at 2 MiB (identity, gzip or deflate). Pass `--allow-private` only as an explicit CLI opt-in for local/staging HTTP or private-IP audits.
 
 ```sh
 # Full public setup diagnostic (HTML/SSR, robots.txt, sitemap, llms.txt, DNS TXT)
