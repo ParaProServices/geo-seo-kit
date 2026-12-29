@@ -221,6 +221,56 @@ class PageTests(unittest.TestCase):
         bad_codes = {f["code"] for f in bad_groups[0]["findings"]}
         self.assertTrue({"V11.lang", "V11.hreflang"} <= bad_codes)
 
+        # Competing regional pages + markdown expanded-language headings in both page orders.
+        for label, site_map in (
+            ("exact_en_en_gb_es", {"en": "/x", "en-gb": "/en-gb/x", "es": "/es/x"}),
+            ("exact_en_uk_es", {"en": "/x", "en-gb": "/uk/x", "es": "/es/x"}),
+            ("regional_en_us_en_gb_es", {"en-us": "/x", "en-gb": "/en-gb/x", "es": "/es/x"}),
+        ):
+            site_pages = []
+            default_url = "https://atlas.invalid" + next(iter(site_map.values()))
+            site_hrefs = {
+                **{k: ["https://atlas.invalid" + v] for k, v in site_map.items()},
+                "x-default": [default_url],
+            }
+            for code, path in site_map.items():
+                page = self.page(f"<html lang='{code}'><h1>Atlas</h1></html>")
+                u = "https://atlas.invalid" + path
+                page.update(url=u, final_url=u, hreflang=dict(site_hrefs))
+                page["schema"].update(inLanguage=[code], language_nodes=[[code]])
+                site_pages.append(page)
+            for ordered in (site_pages, list(reversed(site_pages))):
+                with self.subTest(label=label, reversed=ordered[0] is site_pages[-1]):
+                    res = lint.parity(ordered)
+                    self.assertEqual(len(res), 1)
+                    self.assertEqual(
+                        {v for k, v in res[0].items() if k != "findings"},
+                        {"https://atlas.invalid" + p for p in site_map.values()},
+                    )
+                    self.assertEqual(res[0]["findings"], [])
+
+        # Markdown parity heading must include expanded languages beyond language_pair.
+        md_text = lint.markdown(
+            {
+                "generated_utc": "2026-01-01T00:00:00Z",
+                "summary": {"error": 0, "warning": 0, "info": 0},
+                "notes": [],
+                "pages": [],
+                "pairs": [
+                    {
+                        "en": "https://atlas.invalid/en/guide",
+                        "es": "https://atlas.invalid/es/guide",
+                        "fr": "https://atlas.invalid/fr/guide",
+                        "findings": [],
+                    }
+                ],
+                "robots": {},
+                "language_pair": ("en", "es"),
+            }
+        )
+        self.assertIn("## EN/ES/FR parity", md_text)
+        self.assertIn("https://atlas.invalid/fr/guide", md_text)
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(
