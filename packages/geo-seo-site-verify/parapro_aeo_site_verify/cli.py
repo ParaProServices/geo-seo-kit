@@ -95,6 +95,12 @@ def main(facade, argv=None):
             action="store_true",
             help="exit 1 if any non-info structured finding is reported",
         )
+        for name in ("max_sitemaps", "max_sitemap_urls"):
+            option = facade.OPTIONS[name]
+            cmd.add_argument(
+                "--" + name.replace("_", "-"), type=int, default=option["default"],
+                help=f"{option['description']} ({option['minimum']}-{option['maximum']}, default %(default)s)",
+            )
         cmd.add_argument(
             "--allow-private",
             action="store_true",

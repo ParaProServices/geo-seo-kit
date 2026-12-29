@@ -3,10 +3,11 @@
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter, deque
+from dataclasses import dataclass, field
 from datetime import timedelta, timezone
 from urllib.parse import quote
 
-from . import BOT, DEFAULT_BUDGET_SECONDS
+from . import BOT, DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS
 
 
 def normalized(path):
@@ -181,7 +182,8 @@ class Robots:
 
 
 def _parse_sitemap_locs_detailed(facade,
-    r, host, *, allow_private=False, expected_scheme=None, max_urls=500
+    r, host, *, allow_private=False, expected_scheme=None, max_urls=DEFAULT_MAX_SITEMAP_URLS,
+    max_children=None, known_sitemaps=(), lastmod_by_url=None,
 ):
     if not r.ok:
         return {
@@ -220,6 +222,9 @@ def _parse_sitemap_locs_detailed(facade,
         tag_name = "url" if kind == "urlset" else "sitemap"
         nodes = tree.findall("{*}" + tag_name)
         urls = []
+        is_index = kind == "sitemapindex"
+        limit = max_children if is_index and max_children is not None else max_urls
+        seen = set(known_sitemaps) if is_index else set()
         truncated = False
         missing_locs = 0
         rejected_locs = 0
@@ -238,10 +243,21 @@ def _parse_sitemap_locs_detailed(facade,
             except facade.Refused:
                 rejected_locs += 1
                 continue
-            if len(urls) >= max_urls:
+            if is_index:
+                if cleaned == r.url:
+                    rejected_locs += 1
+                    continue
+                if cleaned in seen:
+                    continue
+                seen.add(cleaned)
+            if len(urls) >= limit:
                 truncated = True
                 break
             urls.append(cleaned)
+            if not is_index and lastmod_by_url is not None:
+                raw_date = (node.findtext("{*}lastmod") or "").strip()
+                if raw_date and facade.valid_date(raw_date):
+                    facade._merge_lastmod_maps(lastmod_by_url, {facade._norm_canonical_url(cleaned): raw_date})
         err = None
         if not nodes or missing_locs > 0:
             err = "missing sitemap entries or locations"
@@ -268,7 +284,7 @@ def _parse_sitemap_locs_detailed(facade,
         }
 
 
-def _parse_sitemap_locs(facade, r, host, *, allow_private=False, expected_scheme=None, max_urls=500):
+def _parse_sitemap_locs(facade, r, host, *, allow_private=False, expected_scheme=None, max_urls=DEFAULT_MAX_SITEMAP_URLS):
     parsed = facade._parse_sitemap_locs_detailed(
         r,
         host,
@@ -313,97 +329,86 @@ def _merge_lastmod_maps(facade, target, incoming):
             target[norm_url] = raw_d
 
 
-def _expand_sitemap_urls(facade,
-    site,
-    sitemap_url,
-    *,
-    max_children=10,
-    max_urls=500,
-    lastmod_by_url=None,
-    sitemap_reports=None,
-    sitemap_errors=None,
-    children_used=None,
-):
-    resp = site.fetch(sitemap_url)
-    if sitemap_reports is not None:
-        sm_rep = facade.sitemap(resp)
-        sm_rep["url"] = sitemap_url
-        sitemap_reports.append(sm_rep)
-    parsed = facade._parse_sitemap_locs_detailed(
-        resp,
-        site.host,
-        allow_private=site.allow_private,
-        expected_scheme=site.scheme,
-        max_urls=max_urls,
-    )
-    if sitemap_errors is not None and (parsed["error"] or parsed["rejected_locations"]):
-        sitemap_errors.append(
-            {
-                "url": sitemap_url,
-                "error": parsed["error"],
-                "missing_locations": parsed["missing_locations"],
-                "rejected_locations": parsed["rejected_locations"],
-            }
+def _validate_sitemap_limits(facade, max_sitemaps, max_sitemap_urls):
+    for name, value in (("max_sitemaps", max_sitemaps), ("max_sitemap_urls", max_sitemap_urls)):
+        spec = facade.OPTIONS[name]
+        if type(value) is not int or not spec["minimum"] <= value <= spec["maximum"]:
+            raise facade.Refused(f"{name} must be {spec['minimum']} to {spec['maximum']}")
+
+
+@dataclass
+class _SitemapAudit:
+    urls: list = field(default_factory=list)
+    lastmod_by_url: dict = field(default_factory=dict)
+    reports: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+
+    def record_error(self, url, error, *, missing=0, rejected=0):
+        self.errors.append({
+            "url": url, "error": error, "missing_locations": missing, "rejected_locations": rejected,
+        })
+
+
+def _expand_sitemap_urls(facade, site, *, max_sitemaps, max_sitemap_urls):
+    """Read each declared file once, sharing a depth-one fan-out budget."""
+    audit = _SitemapAudit()
+    policy = site.policy
+    roots = (policy and policy.sitemap_urls) or [site.root + "/sitemap.xml"]
+    if policy and policy.sitemap_urls_truncated:
+        audit.record_error(site.root + "/robots.txt", "robots.txt sitemap declaration limit reached")
+    if policy and policy.rejected_sitemap_declarations:
+        rejected = policy.rejected_sitemap_declarations
+        audit.record_error(
+            site.root + "/robots.txt",
+            f"rejected {rejected} invalid or off-host Sitemap declaration(s) in robots.txt",
+            rejected=rejected,
         )
-    kind = parsed["kind"]
-    locs = parsed["urls"]
-    truncated = parsed["truncated"]
-    has_validation_issue = bool(parsed["error"] or parsed["rejected_locations"])
-    if kind is None:
-        return [], False
-    if kind == "urlset":
-        if lastmod_by_url is not None:
-            facade._merge_lastmod_maps(lastmod_by_url, facade.sitemap_lastmod_map(resp))
-        return locs, (not truncated) and (not has_validation_issue)
-    # Bounded depth-1 expansion for <sitemapindex>
-    urls = []
-    used = children_used if children_used is not None else [0]
-    remaining_children = max(0, max_children - used[0])
-    complete = (not truncated) and (not has_validation_issue) and len(locs) <= remaining_children
-    for child_url in locs[:remaining_children]:
-        if site.stopped or len(urls) >= max_urls:
-            complete = False
+    pending = deque((url, False) for url in roots)
+    scheduled = set(roots)
+    remaining_children = max_sitemaps
+    while pending:
+        url, is_child = pending.popleft()
+        if site.stopped and audit.reports:
+            audit.record_error(url, site.stopped)
             break
-        used[0] += 1
-        child_resp = site.fetch(child_url)
-        if sitemap_reports is not None:
-            c_rep = facade.sitemap(child_resp)
-            c_rep["url"] = child_url
-            sitemap_reports.append(c_rep)
-        cparsed = facade._parse_sitemap_locs_detailed(
-            child_resp,
-            site.host,
-            allow_private=site.allow_private,
-            expected_scheme=site.scheme,
-            max_urls=max_urls - len(urls),
+        if len(audit.urls) >= max_sitemap_urls:
+            audit.record_error(url, "max_sitemap_urls reached")
+            break
+        response = site.fetch(url)
+        audit.reports.append({**facade.sitemap(response), "url": url})
+        parsed = facade._parse_sitemap_locs_detailed(
+            response, site.host, allow_private=site.allow_private, expected_scheme=site.scheme,
+            max_urls=max_sitemap_urls - len(audit.urls), max_children=remaining_children,
+            known_sitemaps=scheduled, lastmod_by_url=audit.lastmod_by_url,
         )
-        if sitemap_errors is not None and (cparsed["error"] or cparsed["rejected_locations"]):
-            sitemap_errors.append(
-                {
-                    "url": child_url,
-                    "error": cparsed["error"],
-                    "missing_locations": cparsed["missing_locations"],
-                    "rejected_locations": cparsed["rejected_locations"],
-                }
+        if parsed["error"]:
+            audit.record_error(
+                url, parsed["error"], missing=parsed["missing_locations"], rejected=parsed["rejected_locations"],
             )
-        if (
-            cparsed["kind"] != "urlset"
-            or cparsed["truncated"]
-            or cparsed["error"]
-            or cparsed["rejected_locations"]
-        ):
-            complete = False
-        if cparsed["kind"] == "urlset":
-            if lastmod_by_url is not None:
-                facade._merge_lastmod_maps(lastmod_by_url, facade.sitemap_lastmod_map(child_resp))
-            urls.extend(cparsed["urls"])
-    return urls, complete
+        if parsed["kind"] == "urlset":
+            audit.urls.extend(parsed["urls"])
+            if parsed["truncated"]:
+                audit.record_error(url, "max_sitemap_urls reached")
+                break
+        elif parsed["kind"] == "sitemapindex":
+            if is_child:
+                audit.record_error(url, "nested sitemap index exceeds the depth limit")
+                continue
+            if parsed["truncated"]:
+                audit.record_error(url, "max_sitemaps reached")
+            children = parsed["urls"]
+            remaining_children -= len(children)
+            scheduled.update(children)
+            pending.extendleft((child, True) for child in reversed(children))
+    return audit
 
 
 def _probe_sitemap(
     facade,
     check_orphans,
     check_sitemap_urls,
+    max_sitemaps,
+    max_sitemap_urls,
     site,
     crawl_truncated,
     linked_targets,
@@ -417,63 +422,13 @@ def _probe_sitemap(
     sitemap_complete = True
     listed_urls = set()
     sitemap_probes = []
-    sitemap_lastmod_by_url = {}
-    sitemap_reports = []
-    sitemap_errors = []
+    audit = _SitemapAudit()
     if (check_orphans or check_sitemap_urls) and not site.stopped:
-        declared_sitemaps = (
-            list(site.policy.sitemap_urls)
-            if site.policy and site.policy.sitemap_urls
-            else [site.root + "/sitemap.xml"]
+        audit = facade._expand_sitemap_urls(
+            site, max_sitemaps=max_sitemaps, max_sitemap_urls=max_sitemap_urls,
         )
-        if site.policy and site.policy.sitemap_urls_truncated:
-            sitemap_complete = False
-            sitemap_errors.append(
-                {
-                    "url": site.root + "/robots.txt",
-                    "error": "robots.txt declared more same-host sitemaps than the bounded audit limit",
-                    "missing_locations": 0,
-                    "rejected_locations": 0,
-                }
-            )
-        if site.policy and site.policy.rejected_sitemap_declarations:
-            sitemap_complete = False
-            sitemap_errors.append(
-                {
-                    "url": site.root + "/robots.txt",
-                    "error": f"rejected {site.policy.rejected_sitemap_declarations} invalid or off-host Sitemap declaration(s) in robots.txt",
-                    "missing_locations": 0,
-                    "rejected_locations": site.policy.rejected_sitemap_declarations,
-                }
-            )
-        sm_urls = []
-        children_used = [0]
-        for sm_decl in declared_sitemaps:
-            if site.stopped or len(sm_urls) >= 500:
-                sitemap_complete = False
-                sitemap_errors.append(
-                    {
-                        "url": sm_decl,
-                        "error": "unprocessed sitemap declaration (shared crawl limit reached)",
-                        "missing_locations": 0,
-                        "rejected_locations": 0,
-                    }
-                )
-                continue
-            part_urls, part_ok = facade._expand_sitemap_urls(
-                site,
-                sm_decl,
-                max_children=10,
-                max_urls=500 - len(sm_urls),
-                lastmod_by_url=sitemap_lastmod_by_url,
-                sitemap_reports=sitemap_reports,
-                sitemap_errors=sitemap_errors,
-                children_used=children_used,
-            )
-            sm_urls.extend(part_urls)
-            if not part_ok:
-                sitemap_complete = False
-        listed_urls.update(sm_urls)
+        sitemap_complete = not audit.errors
+        listed_urls.update(audit.urls)
         unique_sm = sorted(listed_urls)
         if check_orphans and not crawl_truncated:
             orphan_sitemap_urls = [u for u in unique_sm if u not in linked_targets][:200]
@@ -512,7 +467,10 @@ def _probe_sitemap(
                 )
     elif (check_orphans or check_sitemap_urls) and site.stopped:
         sitemap_complete = False
-    return broken_sitemap_urls, listed_urls, orphan_sitemap_urls, sitemap_complete, sitemap_errors, sitemap_lastmod_by_url, sitemap_probes, sitemap_reports, sitemap_robots_disallowed
+    return (
+        audit, broken_sitemap_urls, listed_urls, orphan_sitemap_urls,
+        sitemap_complete, sitemap_probes, sitemap_robots_disallowed,
+    )
 
 
 def _check_hreflang(facade, pages, hreflang_targets, site, status_by_url, error_by_url, robots_skipped):
@@ -682,7 +640,11 @@ def crawl(facade,
     check_orphans=False,
     check_sitemap_urls=False,
     allow_private=False,
+    *,
+    max_sitemaps=DEFAULT_MAX_SITEMAPS,
+    max_sitemap_urls=DEFAULT_MAX_SITEMAP_URLS,
 ):
+    facade._validate_sitemap_limits(max_sitemaps, max_sitemap_urls)
     if type(max_pages) is not int or not 1 <= max_pages <= 100:
         raise facade.Refused("max_pages must be 1 to 100")
     if type(max_depth) is not int or not 0 <= max_depth <= 10:
@@ -788,19 +750,19 @@ def crawl(facade,
     )
 
     (
+        sitemap_audit,
         broken_sitemap_urls,
         listed_urls,
         orphan_sitemap_urls,
         sitemap_complete,
-        sitemap_errors,
-        sitemap_lastmod_by_url,
         sitemap_probes,
-        sitemap_reports,
         sitemap_robots_disallowed,
     ) = _probe_sitemap(
         facade=facade,
         check_orphans=check_orphans,
         check_sitemap_urls=check_sitemap_urls,
+        max_sitemaps=max_sitemaps,
+        max_sitemap_urls=max_sitemap_urls,
         site=site,
         crawl_truncated=crawl_truncated,
         linked_targets=linked_targets,
@@ -823,7 +785,7 @@ def crawl(facade,
         incomplete_reasons.append("robots_disallowed_paths")
     if not sitemap_complete:
         incomplete_reasons.append("sitemap_incomplete")
-    sitemap_rejected_locations = sum(e.get("rejected_locations", 0) for e in sitemap_errors)
+    sitemap_rejected_locations = sum(e.get("rejected_locations", 0) for e in sitemap_audit.errors)
     report = {
         "host": site.host,
         "robots": site.robot_report(),
@@ -835,9 +797,10 @@ def crawl(facade,
         "broken_links": broken_links,
         "broken_sitemap_urls": broken_sitemap_urls,
         "sitemap_robots_disallowed": sorted(set(sitemap_robots_disallowed))[:200],
-        "sitemap_errors": sitemap_errors,
+        "sitemap_errors": sitemap_audit.errors,
         "sitemap_rejected_locations": sitemap_rejected_locations,
-        "sitemaps_checked": [r.get("url") for r in sitemap_reports if r.get("url")],
+        "sitemaps_checked": [r["url"] for r in sitemap_audit.reports],
+        "sitemap_urls_count": len(listed_urls),
         "broken_hreflang_links": broken_hreflang_links,
         "non_reciprocal_hreflang": non_reciprocal_hreflang,
         "orphan_sitemap_urls": orphan_sitemap_urls,
@@ -846,11 +809,11 @@ def crawl(facade,
         "ignored_links": ignored,
         "ssr_review_count": sum(p.get("ssr", {}).get("review", False) for p in pages),
     }
-    primary_sm_report = sitemap_reports[0] if sitemap_reports else None
+    primary_sm_report = sitemap_audit.reports[0] if sitemap_audit.reports else None
     report["freshness_integrity"] = facade.audit_freshness_integrity(
         sitemap_report=primary_sm_report,
         pages=pages,
-        sitemap_lastmod_by_url=sitemap_lastmod_by_url or None,
+        sitemap_lastmod_by_url=sitemap_audit.lastmod_by_url or None,
     )
     for info in pages + sitemap_probes:
         facade._indexing_context(info, site.policy, listed_urls)

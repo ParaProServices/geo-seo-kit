@@ -31,6 +31,8 @@ from parapro_aeo_site_verify import (
 )
 from parapro_aeo_site_verify import (
     DEFAULT_BUDGET_SECONDS,
+    DEFAULT_MAX_SITEMAPS,
+    DEFAULT_MAX_SITEMAP_URLS,
     cli,
     fetch,
     html_checks,
@@ -458,6 +460,14 @@ OPTIONS = {
     },
     "max_pages": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
     "max_depth": {"type": "integer", "minimum": 0, "maximum": 10, "default": 2},
+    "max_sitemaps": {
+        "type": "integer", "minimum": 1, "maximum": 100, "default": DEFAULT_MAX_SITEMAPS,
+        "description": "Total child sitemaps to expand across all same-host sitemap indexes",
+    },
+    "max_sitemap_urls": {
+        "type": "integer", "minimum": 1, "maximum": 50_000, "default": DEFAULT_MAX_SITEMAP_URLS,
+        "description": "Total same-host URL entries to collect across all sitemaps",
+    },
     "indexnow_key": {"type": "string", "pattern": "^" + KEY + "$"},
     "html_limited_bots": {
         "type": "string",
@@ -506,7 +516,10 @@ TOOLS = [
         (
             "crawl",
             "Discover same-host pages, broken internal links, orphan sitemap pages, and SSR signals",
-            ("url", "delay", "max_duration", "max_pages", "max_depth", "check_orphans", "check_sitemap_urls"),
+            (
+                "url", "delay", "max_duration", "max_pages", "max_depth",
+                "check_orphans", "check_sitemap_urls", "max_sitemaps", "max_sitemap_urls",
+            ),
         ),
         (
             "verify-setup",
@@ -515,6 +528,8 @@ TOOLS = [
                 "url",
                 "delay",
                 "max_duration",
+                "max_sitemaps",
+                "max_sitemap_urls",
                 "indexnow_key",
                 "html_limited_bots",
                 "check_markdown",
@@ -616,6 +631,7 @@ _parse_sitemap_locs_detailed = MethodType(robots_sitemap._parse_sitemap_locs_det
 _parse_sitemap_locs = MethodType(robots_sitemap._parse_sitemap_locs, _facade)
 _sitemap_same_host_urls = MethodType(robots_sitemap._sitemap_same_host_urls, _facade)
 _merge_lastmod_maps = MethodType(robots_sitemap._merge_lastmod_maps, _facade)
+_validate_sitemap_limits = MethodType(robots_sitemap._validate_sitemap_limits, _facade)
 _expand_sitemap_urls = MethodType(robots_sitemap._expand_sitemap_urls, _facade)
 crawl = MethodType(robots_sitemap.crawl, _facade)
 _safe_norm_url = MethodType(robots_sitemap._safe_norm_url, _facade)

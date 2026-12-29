@@ -50,6 +50,17 @@ geo-seo-site-verify verify-setup https://example.com/ --html-limited-bots '/GPTB
 geo-seo-site-verify crawl https://example.com/ --max-pages 10 --max-depth 2 --check-orphans --check-sitemap-urls
 ```
 
+### Sitemap limits
+
+`verify-setup` checks declared same-host sitemaps (or `/sitemap.xml`) and expands one level of sitemap indexes. For `crawl`, enable `--check-orphans` or `--check-sitemap-urls` to read sitemaps. Both commands accept these limits.
+
+| CLI option | MCP property | Default | Range | Scope |
+| --- | --- | ---: | ---: | --- |
+| `--max-sitemaps` | `max_sitemaps` | 10 | 1–100 | Distinct child sitemaps across all indexes |
+| `--max-sitemap-urls` | `max_sitemap_urls` | 500 | 1–50,000 | Same-host page entries collected across all URL sets |
+
+For example, `geo-seo-site-verify verify-setup https://example.com/ --max-sitemaps 25 --max-sitemap-urls 5000` permits 25 child files. The 20-declaration robots.txt limit, 50 extra page probes for `--check-sitemap-urls`, and shared time budget still apply. Index reports include `sitemaps_checked`, the distinct `sitemap_urls_count`, and `sitemap_errors`. Unprocessed entries make coverage incomplete and fail `--strict`.
+
 ### Exit codes
 
 | Exit | Meaning |

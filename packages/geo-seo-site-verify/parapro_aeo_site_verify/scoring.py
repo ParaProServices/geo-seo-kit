@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime, parsedate_to_datetime
 from urllib.parse import urlsplit
 
-from . import DEFAULT_BUDGET_SECONDS
+from . import DEFAULT_BUDGET_SECONDS, DEFAULT_MAX_SITEMAPS, DEFAULT_MAX_SITEMAP_URLS
 
 
 def _google_noindex(page):
@@ -498,7 +498,11 @@ def _crawl_findings(facade, report):
                     f"Sitemap {sm_err.get('url')} validation failed or was incomplete: "
                     f"{sm_err.get('error')}."
                 ),
-                "fix": "Ensure every declared sitemap returns valid XML with absolute same-host HTTPS <loc> entries.",
+                "fix": (
+                    "Raise the indicated sitemap limit within your time budget or use smaller sitemap indexes."
+                    if sm_err.get("error") in ("max_sitemaps reached", "max_sitemap_urls reached")
+                    else "Ensure every declared sitemap returns valid XML with absolute same-host HTTPS <loc> entries."
+                ),
             }
         )
     not_audited = report.get("not_audited_robots_disallowed") or report.get("robots_skipped") or []
@@ -558,9 +562,16 @@ def _crawl_findings(facade, report):
 
 
 def _setup_findings(facade, report):
-    findings = facade._crawl_findings({"robots": report["robots"], "pages": [report["page"]]})
     sm = report.get("sitemap", {})
-    if sm.get("error") or sm.get("status") != 200:
+    primary_failed = sm.get("error") or sm.get("status") != 200
+    findings = facade._crawl_findings({
+        "robots": report["robots"], "pages": [report["page"]],
+        "sitemap_errors": [
+            error for error in report.get("sitemap_errors", [])
+            if not primary_failed or error["url"] != sm.get("url")
+        ],
+    })
+    if primary_failed:
         findings.append(
             {
                 "code": "sitemap_invalid_or_missing",
@@ -881,11 +892,14 @@ def verify_setup(facade,
     dns_fixtures=None,
     html_limited_bots=None,
     max_duration=DEFAULT_BUDGET_SECONDS,
+    max_sitemaps=DEFAULT_MAX_SITEMAPS,
+    max_sitemap_urls=DEFAULT_MAX_SITEMAP_URLS,
     check_markdown=False,
     check_agent_ready=False,
     check_ai_reachability=False,
     allow_private=False,
 ):
+    facade._validate_sitemap_limits(max_sitemaps, max_sitemap_urls)
     if indexnow_key is not None and (
         not isinstance(indexnow_key, str) or not re.fullmatch(facade.KEY, indexnow_key)
     ):
@@ -1041,22 +1055,15 @@ def verify_setup(facade,
             "noindex_links": noindex_md,
             "truncated": md_truncated,
         }
-    sitemap_url = (
-        site.policy.sitemap_urls[0]
-        if site.policy and site.policy.sitemap_urls
-        else site.root + "/sitemap.xml"
+    audit = facade._expand_sitemap_urls(
+        site, max_sitemaps=max_sitemaps, max_sitemap_urls=max_sitemap_urls,
     )
-    sm_resp = site.fetch(sitemap_url)
-    xml = facade.sitemap(sm_resp)
-    xml["url"] = sitemap_url
-    facade._indexing_context(page, site.policy, facade._sitemap_same_host_urls(
-        sm_resp, site.host, allow_private=site.allow_private, expected_scheme=site.scheme
-    ))
-    sm_lastmod_by_url = facade.sitemap_lastmod_map(sm_resp)
+    xml = audit.reports[0]
+    facade._indexing_context(page, site.policy, audit.urls)
     freshness_integrity = facade.audit_freshness_integrity(
         sitemap_report=xml,
         pages=[page],
-        sitemap_lastmod_by_url=sm_lastmod_by_url,
+        sitemap_lastmod_by_url=audit.lastmod_by_url,
     )
     indexnow = {"checked": False}
     if indexnow_key:
@@ -1100,5 +1107,13 @@ def verify_setup(facade,
         "dns": dns,
         "http_requests": site.requests,
     }
+    if xml.get("kind") == "sitemapindex" or len(audit.reports) > 1 or audit.errors:
+        report.update(
+            sitemaps_checked=[item["url"] for item in audit.reports],
+            sitemap_urls_count=len(set(audit.urls)),
+            sitemap_errors=audit.errors,
+            audit_complete=not audit.errors,
+            incomplete_reasons=["sitemap_incomplete"] if audit.errors else [],
+        )
     report["findings"] = facade._setup_findings(report)
     return report
