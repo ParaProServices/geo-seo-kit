@@ -297,14 +297,15 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         if isinstance(ctx, ssl.SSLContext):
             ctx.sslsocket_class = self.facade._DeadlineSSLSocket
         for index, (family, ip) in enumerate(addresses):
-            # A silent first address must leave time for the other pinned IPs.
+            # TCP and the TLS handshake share one slice. A server that accepts TCP
+            # but stalls on TLS must leave time for the remaining pinned IPs.
             attempts_left = len(addresses) - index
-            remaining = self._remaining()
+            attempt_deadline = time.monotonic() + self._remaining() / attempts_left
             try:
                 with sock_cls(family, socket.SOCK_STREAM, **sock_kwargs) as raw:
-                    raw.settimeout(remaining / attempts_left)
+                    raw.settimeout(self.facade._remaining_timeout(attempt_deadline))
                     raw.connect((ip, 443))
-                    raw.settimeout(self._remaining())
+                    raw.settimeout(self.facade._remaining_timeout(attempt_deadline))
                     wrapped = ctx.wrap_socket(raw, server_hostname=self.host)
             except ssl.SSLError:
                 # Never mask a certificate or protocol failure with a retry.

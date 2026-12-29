@@ -57,6 +57,27 @@ class PinnedFailover(unittest.TestCase):
         self.assertIs(self.conn.sock, self.ctx.wrap_socket.return_value)
         self.conn.sock.settimeout.assert_called_once_with(4.5)
 
+    def test_stalled_handshake_leaves_time_for_ipv6_and_restores_the_request_deadline(self):
+        def connect(_address):
+            self.now += 1.0
+
+        def handshake(raw, *, server_hostname):
+            self.assertEqual(server_hostname, HOST)
+            if raw is self.raw[0]:
+                self.now += raw.settimeout.call_args.args[0]
+                raise TimeoutError
+            return self.ctx.wrap_socket.return_value
+
+        self.raw[0].connect.side_effect = connect
+        self.ctx.wrap_socket.side_effect = handshake
+        self.conn.connect()
+        self.assertEqual(self.raw[0].settimeout.call_args_list, [call(4.5), call(3.5)])
+        self.raw[0].__exit__.assert_called_once()
+        self.raw[1].connect.assert_called_once_with((IPV6, 443))
+        self.assertEqual(self.ctx.wrap_socket.call_count, 2)
+        self.conn.sock.settimeout.assert_called_once_with(4.5)
+        self.lookup.assert_called_once()
+
     def test_no_retry_after_success_or_tls_verification_failure(self):
         self.ctx.wrap_socket.side_effect = ssl.SSLCertVerificationError
         with self.assertRaises(ssl.SSLCertVerificationError):
