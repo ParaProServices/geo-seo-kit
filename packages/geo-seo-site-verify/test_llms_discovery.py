@@ -18,12 +18,38 @@ class LlmsDiscovery(OfflineSite):
         report = v.verify_setup(SEED)
         self.assertFalse(report["llms.txt"]["structure"]["has_h1"])
         self.assertEqual(report["llms-full.txt"]["structure"]["list_link_count"], 0)
+        self.assertEqual(report["llms-full.txt"]["structure"]["invalid_list_count"], 2)
         self.assertFalse(report["llms-full.txt"]["structure"]["valid"])
         self.assertIn("llms_txt_structure_invalid", codes(report))
         self.assertIn("llms_full_txt_structure_invalid", codes(report))
         self.assertTrue(v._analyze_llms_structure("# Title\n> Optional prose")["valid"])
         self.assertFalse(v._analyze_llms_structure("# \n- [Link](/page)")["valid"])
         self.assertTrue(v._analyze_llms_structure("# A\n## Links\n1. [One](/a): notes")["valid"])
+
+    def test_empty_or_undecodable_companion_is_invalid_but_missing_companion_is_optional(self):
+        self.assertNotIn("llms_full_txt_structure_invalid", codes(v.verify_setup(SEED)))
+        for body in (b"", b"  \n", b"\xff"):
+            with self.subTest(body=body):
+                url = ROOT + "/llms-full.txt"
+                self.routes[url] = v.Response(url, 200, body, "text/plain")
+                report = v.verify_setup(SEED)
+                self.assertFalse(report["llms-full.txt"]["structure"]["valid"])
+                self.assertIn("llms_full_txt_structure_invalid", codes(report))
+
+    def test_bad_list_items_count_once_per_section_and_exclude_userinfo(self):
+        self.add("/llms.txt", "# Index\n## Files\n- [ ](no-label.md)\n"
+                 "- [Link](https://name@other.invalid/doc.md)\n- [Bad](//name@other.invalid/b.md)\n"
+                 "- [Invalid port](https://other.invalid:xyz/a.md)\n- [Guide](</guide.md>)\n"
+                 "- [External](https://other.invalid/doc.md)")
+        self.add("/guide.md", "# Guide")
+        report = v.verify_setup(SEED)
+        structure = report["llms.txt"]["structure"]
+        self.assertEqual(structure["invalid_list_count"], 1)
+        self.assertEqual(structure["list_link_count"], 2)
+        self.assertEqual(structure["md_links"], ["/guide.md", "https://other.invalid/doc.md"])
+        self.assertEqual(report["llms.txt"]["md_links_check"]["ok_count"], 1)
+        self.assertNotIn("name@other", json.dumps(report))
+        self.assertIn("llms_txt_structure_invalid", codes(report))
 
     def test_valid_base_appends_slash_and_resolves_md_links_on_full_file(self):
         self.add("/llms-full.txt", f"\ufeff# Handbook\n> Intro\nBase URL: {ROOT}/docs\n"

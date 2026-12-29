@@ -201,6 +201,9 @@ def file_findings(report):
     for url, doc in docs:
         name = urlsplit(url).path.lstrip("/")
         if doc.get("error") or doc.get("status") != 200:
+            if doc.get("status") == 200 and "structure" in doc:
+                yield from _structure_findings(name, url, doc)
+                continue
             # An inaccessible file is not evidence that it is missing.
             if doc.get("error") == "robots denied" or url == root + "/llms-full.txt":
                 continue

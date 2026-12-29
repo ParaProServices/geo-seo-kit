@@ -833,6 +833,26 @@ def _llms_lines(content):
         yield line
 
 
+def _llms_link(match):
+    """Keep valid relative and external links, excluding credentials from reports."""
+    if not match or not match[1].strip():
+        return None
+    href = match[2]
+    if href.startswith("<") and href.endswith(">"):
+        href = href[1:-1]
+    if not href or re.search(r"[<>\\\x00-\x1f\x7f]", href):
+        return None
+    try:
+        parts = urlsplit(href)
+        if parts.scheme not in ("", "http", "https") or "@" in parts.netloc:
+            return None
+        if (parts.scheme or href.startswith("//")) and (not parts.hostname or parts.port == 0):
+            return None
+    except ValueError:
+        return None
+    return href
+
+
 def _analyze_llms_structure(facade, content, *, file_url=None, allow_private=False):
     """Check the leading H1, optional top-level base and H2 file lists."""
     has_h1 = bool(re.match(r"^#[ \t]+\S", content.lstrip("\ufeff \t\r\n")))
@@ -840,13 +860,15 @@ def _analyze_llms_structure(facade, content, *, file_url=None, allow_private=Fal
     md_links = []
     list_count = 0
     section_start = None
+    bad_item = False
     invalid_lists = 0
     base = {}
     for line in _llms_lines(content):
         if re.match(r"^##[ \t]+\S", line):
-            if section_start == list_count:
+            if bad_item or section_start == list_count:
                 invalid_lists += 1
             section_start = list_count
+            bad_item = False
             continue
         directive = re.match(r"^Base URL\s*:", line, re.I)
         if directive:
@@ -855,20 +877,19 @@ def _analyze_llms_structure(facade, content, *, file_url=None, allow_private=Fal
             url = _llms_base(facade, value, file_url, allow_private) if valid_position else None
             base = {"base_url": url, "base_url_valid": url is not None}
             continue
-        item = facade._LLMS_LIST_LINK_RE.match(line)
-        if item and item[1].strip():
+        if _llms_link(facade._LLMS_LIST_LINK_RE.match(line)):
             list_count += 1
         elif section_start is not None and re.match(r"^(?:[-*+]|\d{1,9}[.)])\s", line):
-            invalid_lists += 1
+            bad_item = True
         for match in facade._LLMS_MD_LINK_RE.finditer(line):
-            href = match[2]
-            if not match[1].strip() or href in seen:
+            href = _llms_link(match)
+            if not href or href in seen:
                 continue
             seen.add(href)
             path = href.partition("?")[0].partition("#")[0]
             if path.lower().endswith((".md", ".markdown")):
                 md_links.append(href)
-    if section_start == list_count:
+    if bad_item or section_start == list_count:
         invalid_lists += 1
     return {
         "has_h1": has_h1,
@@ -898,6 +919,8 @@ def text_file(facade, r, *, check_brand_steering=False, check_structure=False, a
                 report["brand_steering"] = facade.detect_llms_txt_brand_steering(content)
         except ValueError:
             report["error"] = "empty or unexpected text response"
+            if check_structure and r.mime not in ("text/html", "application/xhtml+xml"):
+                report["structure"] = facade._analyze_llms_structure("")
     return report
 
 
