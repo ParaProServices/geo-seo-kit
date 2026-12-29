@@ -94,6 +94,21 @@ def required_fields(samples):
             "step1_delta_pct step2_delta_pct step1_drop_ratio step2_drop_ratio stale_gt_threshold "
             "evaluated_windows window_clicks",
         ),
+        ("bing-ai", (), None),
+        ("bing-ai", ("summary",), None),
+        ("bing-ai", ("queries", 0), None),
+        ("bing-ai", ("pages", 0), None),
+        ("bing-ai", ("daily", 0), None),
+        ("bing-ai", ("topic_portfolio", 0), None),
+        ("gsc-genai", (), None),
+        ("gsc-genai", ("datasets", 0), None),
+        ("gsc-genai", ("datasets", 0, "top", 0), None),
+        ("gsc-genai", ("query_groups",), None),
+        ("gsc-genai", ("query_groups", "ranges", 0), None),
+        ("gsc-genai", ("branded", 0), None),
+        ("gsc-genai", ("gap",), None),
+        ("gsc-genai", ("gap", "summary"), None),
+        ("gsc-genai", ("gap", "pages", 0), None),
     ]
 
 
@@ -144,10 +159,10 @@ class DashboardTests(unittest.TestCase):
         _, bundle = self.render("--input", self.root)
         self.assertEqual(bundle["supplied_types"], list(SUPPORTED_DASHBOARD_FAMILIES))
         self.assertEqual(bundle["missing_types"], [])
-        self.assertEqual(len(bundle["reports"]), 11)
+        self.assertEqual(len(bundle["reports"]), 13)
         _, ledger = self.render("--input", self.write("history-ledger"), alias=True)
         self.assertEqual(ledger["supplied_types"], ["history"])
-        self.assertEqual(len(ledger["missing_types"]), 10)
+        self.assertEqual(len(ledger["missing_types"]), 12)
         self.assertEqual(ledger["reports"]["history"]["data"], bundle["reports"]["history"]["data"])
 
     def test_duplicate_policy_and_deterministic_expansion(self):
@@ -250,7 +265,7 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertRejected("--input", self.write("ctr-audit"))
 
-    def test_required_key_deletion_sweep_291(self):
+    def test_required_key_deletion_sweep_381(self):
         deleted = set()
         for label, path, fields in required_fields(self.samples):
             family = self.families[label]
@@ -269,7 +284,7 @@ class DashboardTests(unittest.TestCase):
                     finally:
                         container[key] = value
         self.assertEqual({family for family, _, _ in deleted}, set(SUPPORTED_DASHBOARD_FAMILIES))
-        self.assertEqual(len(deleted), 291)
+        self.assertEqual(len(deleted), 381)
 
     def test_failure_preserves_existing_output_and_inputs(self):
         path = self.write("watch")

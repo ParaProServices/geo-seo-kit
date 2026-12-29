@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "description": "Canonical valid v0.6.0 contract samples covering all 17 schemas / 19 live representations (RFC 2606 example domains only).",
-  "schema_count": 17,
-  "representation_count": 19,
+  "description": "Canonical valid v0.6.0 contract samples covering all 19 schemas / 21 live representations (RFC 2606 example domains only).",
+  "schema_count": 19,
+  "representation_count": 21,
   "samples": [
     {
       "label": "ctr-curve",
@@ -2909,6 +2909,350 @@
               "severity": "high"
             }
           }
+        ]
+      }
+    },
+    {
+      "label": "bing-ai",
+      "family": "bing-ai",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.bing-ai.v1",
+        "source": "bing_webmaster_tools_ai_performance_csv_offline",
+        "summary": {
+          "grounding_queries": 2,
+          "query_citations": 150,
+          "cited_pages": 2,
+          "page_citations": 135,
+          "days": 2,
+          "daily_citations": 50,
+          "average_cited_pages": 3.5,
+          "topics": 1
+        },
+        "queries": [
+          {
+            "query": "example compliance guide",
+            "citations": 120,
+            "intent": "Research",
+            "topic": "Compliance",
+            "citation_share_pct": 12.5
+          },
+          {
+            "query": "acme pricing",
+            "citations": 30,
+            "intent": "Commercial",
+            "topic": null,
+            "citation_share_pct": null
+          }
+        ],
+        "pages": [
+          {
+            "page": "https://example.com/guide",
+            "citations": 110
+          },
+          {
+            "page": "https://example.com/pricing",
+            "citations": 25
+          }
+        ],
+        "daily": [
+          {
+            "date": "2026-12-01",
+            "citations": 20,
+            "cited_pages": 3
+          },
+          {
+            "date": "2026-12-02",
+            "citations": 30,
+            "cited_pages": 4
+          }
+        ],
+        "intents": [
+          {
+            "label": "Research",
+            "queries": 1,
+            "citations": 120
+          },
+          {
+            "label": "Commercial",
+            "queries": 1,
+            "citations": 30
+          }
+        ],
+        "query_topics": [
+          {
+            "label": "Compliance",
+            "queries": 1,
+            "citations": 120
+          }
+        ],
+        "topic_portfolio": [
+          {
+            "topic": "Compliance",
+            "topic_size": "10K - 50K",
+            "sites_cited": "100+",
+            "queries": "1K"
+          }
+        ],
+        "columns": [
+          {
+            "dataset": "queries",
+            "field": "query",
+            "header": "Grounding Query"
+          },
+          {
+            "dataset": "queries",
+            "field": "intent",
+            "header": "Intent"
+          },
+          {
+            "dataset": "queries",
+            "field": "topic",
+            "header": "Topic"
+          },
+          {
+            "dataset": "queries",
+            "field": "citations",
+            "header": "Citations"
+          },
+          {
+            "dataset": "queries",
+            "field": "citation_share",
+            "header": "Citation Share"
+          },
+          {
+            "dataset": "pages",
+            "field": "page",
+            "header": "Page"
+          },
+          {
+            "dataset": "pages",
+            "field": "citations",
+            "header": "Citations"
+          },
+          {
+            "dataset": "citations",
+            "field": "date",
+            "header": "Date"
+          },
+          {
+            "dataset": "citations",
+            "field": "citations",
+            "header": "Citations"
+          },
+          {
+            "dataset": "citations",
+            "field": "cited_pages",
+            "header": "Cited Pages"
+          },
+          {
+            "dataset": "topics",
+            "field": "topic",
+            "header": "Topic"
+          },
+          {
+            "dataset": "topics",
+            "field": "topic_size",
+            "header": "Topic Size"
+          },
+          {
+            "dataset": "topics",
+            "field": "sites_cited",
+            "header": "Sites Cited"
+          },
+          {
+            "dataset": "topics",
+            "field": "queries",
+            "header": "Queries"
+          }
+        ],
+        "warnings": [],
+        "notes": [
+          "Bing describes AI Performance as a sample of citation activity. Totals can differ between exports.",
+          "A citation is not a click, a visit, a ranking or a quality score.",
+          "Bing exports only the rows left by the filter that was active in the report."
+        ]
+      }
+    },
+    {
+      "label": "gsc-genai",
+      "family": "gsc-genai",
+      "payload": {
+        "ok": true,
+        "schema": "geo-seo-kit.gsc-genai.v1",
+        "source": "google_search_console_generative_ai_offline",
+        "datasets": [
+          {
+            "label": "genai[1]",
+            "property": "https://example.com/",
+            "property_type": "url_prefix",
+            "platform": null,
+            "handle": null,
+            "search_type": "web",
+            "dimensions": [
+              "page"
+            ],
+            "start_date": null,
+            "end_date": null,
+            "rows": 3,
+            "clicks": 5,
+            "impressions": 190,
+            "ctr_pct": 2.63,
+            "top": [
+              {
+                "keys": [
+                  "https://example.com/guide"
+                ],
+                "clicks": 5,
+                "impressions": 100,
+                "ctr_pct": 5.0
+              },
+              {
+                "keys": [
+                  "https://example.com/pricing"
+                ],
+                "clicks": 0,
+                "impressions": 80,
+                "ctr_pct": 0.0
+              },
+              {
+                "keys": [
+                  "https://example.com/new"
+                ],
+                "clicks": 0,
+                "impressions": 10,
+                "ctr_pct": 0.0
+              }
+            ]
+          }
+        ],
+        "query_groups": {
+          "total": 2,
+          "ranges": [
+            {
+              "range": "0-20%",
+              "groups": 1,
+              "impressions": 500
+            },
+            {
+              "range": "20-40%",
+              "groups": 0,
+              "impressions": 0
+            },
+            {
+              "range": "40-60%",
+              "groups": 0,
+              "impressions": 0
+            },
+            {
+              "range": "60-80%",
+              "groups": 0,
+              "impressions": 0
+            },
+            {
+              "range": "80-100%",
+              "groups": 0,
+              "impressions": 0
+            },
+            {
+              "range": "not shown",
+              "groups": 1,
+              "impressions": 150
+            }
+          ],
+          "groups": [
+            {
+              "group": "example compliance",
+              "impressions": 500,
+              "impression_share_range": "0-20%"
+            },
+            {
+              "group": "acme pricing",
+              "impressions": 150,
+              "impression_share_range": null
+            }
+          ]
+        },
+        "branded": [
+          {
+            "source": "organic[2]",
+            "classification": "BRANDED",
+            "clicks": 30,
+            "impressions": 100,
+            "ctr_pct": 30.0
+          },
+          {
+            "source": "organic[2]",
+            "classification": "NON_BRANDED",
+            "clicks": 90,
+            "impressions": 2200,
+            "ctr_pct": 4.09
+          }
+        ],
+        "gap": {
+          "ran": true,
+          "citation_sources": [
+            "bing_ai_citations",
+            "gsc_generative_ai_impressions"
+          ],
+          "max_clicks": 0,
+          "summary": {
+            "cited_unclicked": 1,
+            "uncited": 1,
+            "cited_clicks_unknown": 1,
+            "cited_clicked": 1
+          },
+          "pages": [
+            {
+              "page": "https://example.com/pricing",
+              "status": "cited_unclicked",
+              "action": "improve_brand_and_snippet",
+              "bing_citations": 25,
+              "ai_impressions": 80,
+              "ai_clicks": 0,
+              "organic_clicks": 0,
+              "organic_impressions": 400
+            },
+            {
+              "page": "https://example.com/faq",
+              "status": "uncited",
+              "action": "review_grounding_and_content",
+              "bing_citations": null,
+              "ai_impressions": null,
+              "ai_clicks": null,
+              "organic_clicks": 70,
+              "organic_impressions": 900
+            },
+            {
+              "page": "https://example.com/new",
+              "status": "cited_clicks_unknown",
+              "action": "supply_click_data",
+              "bing_citations": null,
+              "ai_impressions": 10,
+              "ai_clicks": 0,
+              "organic_clicks": null,
+              "organic_impressions": null
+            },
+            {
+              "page": "https://example.com/guide",
+              "status": "cited_clicked",
+              "action": "keep_and_monitor",
+              "bing_citations": 110,
+              "ai_impressions": 100,
+              "ai_clicks": 5,
+              "organic_clicks": 50,
+              "organic_impressions": 1000
+            }
+          ]
+        },
+        "warnings": [
+          "The date ranges could not be compared, because CSV files do not state theirs. Export the same period from every source."
+        ],
+        "notes": [
+          "Google's overall performance data includes results from generative AI features, so organic clicks include AI clicks.",
+          "Search Console returns top rows, not every row. A page missing from a file has an unknown value, not zero.",
+          "Bing citations are a sample and are not clicks. Compare them with Google data as a direction, not as a ratio.",
+          "Google's download replaces unavailable values (~ or -) with zeros."
         ]
       }
     }

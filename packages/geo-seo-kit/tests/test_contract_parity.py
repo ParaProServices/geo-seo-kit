@@ -10,8 +10,8 @@ import tempfile
 import unittest
 
 from parapro_aeo import (
-    attribution, bot_logs, cohort_retention as cohort, content_decay, cro_audit as cro,
-    ctr_audit as ctr, gsc, gsc_scoreboard, history, prioritize, semantic_audit,
+    attribution, bing_ai, bot_logs, cohort_retention as cohort, content_decay, cro_audit as cro,
+    ctr_audit as ctr, gsc, gsc_genai, gsc_scoreboard, history, prioritize, semantic_audit,
     report_dashboard, snippet_telemetry, watch,
 )
 from parapro_aeo.contract_validator import (
@@ -126,6 +126,8 @@ def produce(root, mode):
         "bot-logs": bots, "watch": watch.evaluate_watch_batch(**inputs["watch"]),
         "attribution": attribution.attribute_ai_traffic(**inputs["attribution"], bot_log_report=bots),
         "prioritize": prioritize.prioritize_findings(**inputs["prioritize"]),
+        "bing-ai": bing_ai.analyze_bing_ai(**inputs["bing_ai"]),
+        "gsc-genai": gsc_genai.analyze_gsc_genai(**inputs["gsc_genai"]),
     }
     reports.update(archives(root, expanded))
     # Break any aliases between rows, projections and repeated item lists.
@@ -291,8 +293,8 @@ class ContractParity(unittest.TestCase):
                               post_window_start="2026-01-01")
 
     def test_live_snapshot(self):
-        self.assertEqual(len(FAMILIES), 19)
-        self.assertEqual(len(set(FAMILIES.values())), 17)
+        self.assertEqual(len(FAMILIES), 21)
+        self.assertEqual(len(set(FAMILIES.values())), 19)
         self.assertEqual(set(FAMILIES.values()), set(SUPPORTED_ARTIFACTS))
         self.assertEqual(self.live.keys(), FAMILIES.keys())
         self.assertEqual(SAMPLES.keys(), FAMILIES.keys())
@@ -327,11 +329,11 @@ class ContractParity(unittest.TestCase):
         self.assertEqual(total, count)
 
     def test_scalar_substitutions(self):
-        self.sweep(self.live, 1935)
+        self.sweep(self.live, 2119)
         with tempfile.TemporaryDirectory() as tmp:
             expanded = produce(Path(tmp), "expanded")
         self.assertEqual(set(expanded), set(FAMILIES) - {"gsc-page-archive-partial"})
-        self.sweep(expanded, 3564)
+        self.sweep(expanded, 3614)
 
     def test_required_deletions(self):
         tested = set()
@@ -344,7 +346,7 @@ class ContractParity(unittest.TestCase):
                     self.rejected(label, doc)
                     parent[key] = saved
                     tested.add((FAMILIES[label], path, key))
-        self.assertEqual(len(tested), 291)
+        self.assertEqual(len(tested), 381)
         self.assertEqual({f for f, _, _ in tested}, set(SUPPORTED_DASHBOARD_FAMILIES))
 
     def test_archive_triples(self):

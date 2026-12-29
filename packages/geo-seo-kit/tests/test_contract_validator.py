@@ -1,4 +1,4 @@
-"""Contract validator tests covering all 17 schemas / 19 live representations and Round 12 regressions."""
+"""Contract validator tests covering all 19 schemas / 21 live representations and Round 12 regressions."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ class ContractValidatorTests(unittest.TestCase):
     def _copy_sample(self, label: str) -> dict:
         return copy.deepcopy(self.by_label[label]["payload"])
 
-    def test_all_19_representations_and_17_schemas_validate_cleanly(self) -> None:
-        self.assertEqual(len(self.samples), 19)
-        self.assertEqual(self.fixture_doc["schema_count"], 17)
-        self.assertEqual(self.fixture_doc["representation_count"], 19)
+    def test_all_21_representations_and_19_schemas_validate_cleanly(self) -> None:
+        self.assertEqual(len(self.samples), 21)
+        self.assertEqual(self.fixture_doc["schema_count"], 19)
+        self.assertEqual(self.fixture_doc["representation_count"], 21)
 
         seen_families: set[str] = set()
         for entry in self.samples:
@@ -39,7 +39,7 @@ class ContractValidatorTests(unittest.TestCase):
                 cv.validate_artifact(family, payload)
 
         self.assertEqual(sorted(seen_families), sorted(cv.SUPPORTED_ARTIFACTS))
-        self.assertEqual(len(cv.SUPPORTED_DASHBOARD_FAMILIES), 11)
+        self.assertEqual(len(cv.SUPPORTED_DASHBOARD_FAMILIES), 13)
 
     def test_invalid_watch_date_keeps_error_report_valid(self) -> None:
         from parapro_aeo import watch

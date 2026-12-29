@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Independently Hand-Authored Shared Recursive Schema Validator for geo-seo-kit v0.6.0.
 
-Covers ALL 18 artifact variants (11 P2 dashboard families, including both visibility-history
-ledger & trend shapes = 12 dashboard variants + 6 non-dashboard v0.6.0 schemas):
-  Dashboard families (11 families / 12 variants):
+Covers ALL 20 artifact variants (13 P2 dashboard families, including both visibility-history
+ledger & trend shapes = 14 dashboard variants + 6 non-dashboard v0.6.0 schemas):
+  Dashboard families (13 families / 14 variants):
     - history (visibility-history.v1 raw ledger AND trend)
     - scoreboard
     - semantic-audit
@@ -15,6 +15,8 @@ ledger & trend shapes = 12 dashboard variants + 6 non-dashboard v0.6.0 schemas):
     - cro-audit (cro-audit.v1)
     - cohort-retention (cohort-retention.v1)
     - content-decay (content-decay.v1)
+    - bing-ai (bing-ai.v1)
+    - gsc-genai (gsc-genai.v1)
   Non-dashboard v0.6.0 schemas (6 schemas):
     - ctr-curve.v1
     - serp-font-widths.v1
@@ -47,7 +49,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 SUPPORTED_DASHBOARD_FAMILIES: tuple[str, ...] = (
@@ -62,6 +64,8 @@ SUPPORTED_DASHBOARD_FAMILIES: tuple[str, ...] = (
     "cro-audit",
     "cohort-retention",
     "content-decay",
+    "bing-ai",
+    "gsc-genai",
 )
 
 SUPPORTED_NON_DASHBOARD_SCHEMAS: tuple[str, ...] = (
@@ -127,6 +131,10 @@ FAMILY_ALIASES: dict[str, str] = {
     "geo-seo-kit.cohort-retention.v1": "cohort-retention",
     "content-decay.v1": "content-decay",
     "geo-seo-kit.content-decay.v1": "content-decay",
+    "bing-ai.v1": "bing-ai",
+    "geo-seo-kit.bing-ai.v1": "bing-ai",
+    "gsc-genai.v1": "gsc-genai",
+    "geo-seo-kit.gsc-genai.v1": "gsc-genai",
     "ctr-curve": "ctr-curve.v1",
     "geo-seo-kit.ctr-curve.v1": "ctr-curve.v1",
     "serp-font-widths": "serp-font-widths.v1",
@@ -4357,6 +4365,255 @@ def _validate_passage_telemetry(payload: Any) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# AI search exports: bing-ai.v1 and gsc-genai.v1
+# ---------------------------------------------------------------------------
+
+
+def _closed(val: Any, path: str, checks: dict[str, Callable[[Any, str], Any]]) -> dict[str, Any]:
+    """Require exactly the keys of ``checks`` and run each check on its value."""
+    obj = _req_dict(val, path)
+    _reject_unexpected_keys(obj, frozenset(checks), path)
+    for key, check in checks.items():
+        check(_req_key(obj, key, path), f"{path}.{key}")
+    return obj
+
+
+def _closed_rows(val: Any, path: str, checks: dict[str, Callable[[Any, str], Any]]) -> list[dict[str, Any]]:
+    return [_closed(row, f"{path}[{idx}]", checks) for idx, row in enumerate(_req_list(val, path))]
+
+
+def _nullable(check: Callable[[Any, str], Any]) -> Callable[[Any, str], Any]:
+    return lambda val, path: None if val is None else check(val, path)
+
+
+def _one_of(*allowed: str) -> Callable[[Any, str], Any]:
+    return lambda val, path: _req_enum(val, frozenset(allowed), path)
+
+
+def _is_true(val: Any, path: str) -> None:
+    if val is not True:
+        _fail(path, f"expected true, got {val!r}")
+
+
+def _count(val: Any, path: str) -> int:
+    return _req_int(val, path, min_val=0)
+
+
+def _text(val: Any, path: str) -> str:
+    return _req_str(val, path, non_empty=True)
+
+
+def _check_listed_total(rows: list[dict[str, Any]], size: int | None, total: int | None, key: str, path: str) -> None:
+    """Compare a list that may be cut to the first rows with the size and total of all rows."""
+    listed = sum(row[key] for row in rows)
+    if (size is None) != (total is None) or len(rows) > (size or 0) or listed > (total or 0):
+        _fail(path, "listed rows do not match the summary")
+    if len(rows) == size and listed != total:
+        _fail(path, f"rows sum to {listed}, but the summary reports {total}")
+
+
+def _check_ctr(row: dict[str, Any], path: str) -> None:
+    clicks, impressions = row["clicks"], row["impressions"]
+    expected = round(100.0 * clicks / impressions, 2) if clicks is not None and impressions else None
+    if row["ctr_pct"] != expected:
+        _fail(f"{path}.ctr_pct", f"expected {expected!r}, got {row['ctr_pct']!r}")
+
+
+_BING_GROUP_ROW = {"label": _text, "queries": _count, "citations": _count}
+_BING_SUMMARY = {
+    **dict.fromkeys(("grounding_queries", "query_citations", "cited_pages", "page_citations"), _nullable(_count)),
+    **dict.fromkeys(("days", "daily_citations", "topics"), _nullable(_count)),
+    "average_cited_pages": _nullable(lambda val, path: _req_num(val, path, min_val=0)),
+}
+_BING_AI = {
+    "ok": _is_true,
+    "schema": _one_of("geo-seo-kit.bing-ai.v1"),
+    "source": _one_of("bing_webmaster_tools_ai_performance_csv_offline"),
+    "summary": lambda val, path: _closed(val, path, _BING_SUMMARY),
+    "queries": lambda val, path: _closed_rows(val, path, {
+        "query": _text, "citations": _count, "intent": _nullable(_text), "topic": _nullable(_text),
+        "citation_share_pct": _nullable(lambda v, p: _req_num(v, p, min_val=0, max_val=100)),
+    }),
+    "pages": lambda val, path: _closed_rows(val, path, {"page": _text, "citations": _count}),
+    "daily": lambda val, path: _closed_rows(val, path, {
+        "date": _req_iso_date, "citations": _count, "cited_pages": _nullable(_count),
+    }),
+    "intents": lambda val, path: _closed_rows(val, path, _BING_GROUP_ROW),
+    "query_topics": lambda val, path: _closed_rows(val, path, _BING_GROUP_ROW),
+    "topic_portfolio": lambda val, path: _closed_rows(val, path, {
+        "topic": _text, **dict.fromkeys(("topic_size", "sites_cited", "queries"), _nullable(_text)),
+    }),
+    "columns": lambda val, path: _closed_rows(val, path, {
+        "dataset": _one_of("queries", "pages", "citations", "topics"), "field": _text, "header": _text,
+    }),
+    "warnings": _req_list_of_strs,
+    "notes": _req_list_of_strs,
+}
+
+
+def _validate_bing_ai(payload: Any) -> None:
+    path = "bing-ai"
+    obj = _closed(payload, path, _BING_AI)
+    summary, daily = obj["summary"], obj["daily"]
+    for key, size, total in (("queries", "grounding_queries", "query_citations"), ("pages", "cited_pages", "page_citations"),
+                             ("daily", "days", "daily_citations")):
+        _check_listed_total(obj[key], summary[size], summary[total], "citations", f"{path}.{key}")
+    if len(daily) != (summary["days"] or 0):
+        _fail(f"{path}.daily", "every day must be listed")
+    dates = [row["date"] for row in daily]
+    if dates != sorted(set(dates)):
+        _fail(f"{path}.daily", "dates must be unique and ascending")
+    pages = [row["cited_pages"] for row in daily if row["cited_pages"] is not None]
+    if summary["average_cited_pages"] != (round(sum(pages) / len(pages), 2) if pages else None):
+        _fail(f"{path}.summary.average_cited_pages", "does not match the daily rows")
+    if len(obj["topic_portfolio"]) > (summary["topics"] or 0):
+        _fail(f"{path}.topic_portfolio", "lists more topics than the summary")
+    for key in ("intents", "query_topics"):
+        for idx, group in enumerate(obj[key]):
+            if group["queries"] > (summary["grounding_queries"] or 0) or group["citations"] > (summary["query_citations"] or 0):
+                _fail(f"{path}.{key}[{idx}]", "exceeds the summary")
+
+
+_GENAI_STATUS_ACTIONS = {
+    "cited_unclicked": "improve_brand_and_snippet",
+    "uncited": "review_grounding_and_content",
+    "cited_clicks_unknown": "supply_click_data",
+    "cited_clicked": "keep_and_monitor",
+}
+_GENAI_RANGES = ("0-20%", "20-40%", "40-60%", "60-80%", "80-100%", "not shown")
+_GENAI_METRICS = {
+    "clicks": _nullable(_count),
+    "impressions": _count,
+    "ctr_pct": _nullable(lambda val, path: _req_num(val, path, min_val=0)),
+}
+_GENAI_DATASET = {
+    "label": _text,
+    "property": _nullable(_text),
+    "property_type": _nullable(_one_of("url_prefix", "domain", "platform")),
+    "platform": _nullable(_one_of("youtube", "instagram", "tiktok", "x")),
+    "handle": _nullable(_req_str),
+    "search_type": _one_of("web", "webMultimodal", "discover"),
+    "dimensions": _req_list_of_strs,
+    "start_date": _nullable(_req_iso_date),
+    "end_date": _nullable(_req_iso_date),
+    "rows": _count,
+    **_GENAI_METRICS,
+    "top": lambda val, path: _closed_rows(val, path, {"keys": _req_list_of_strs, **_GENAI_METRICS}),
+}
+_GENAI_QUERY_GROUPS = {
+    "total": _count,
+    "ranges": lambda val, path: _closed_rows(val, path, {
+        "range": _one_of(*_GENAI_RANGES), "groups": _count, "impressions": _count,
+    }),
+    "groups": lambda val, path: _closed_rows(val, path, {
+        "group": _text, "impressions": _count, "impression_share_range": _nullable(_one_of(*_GENAI_RANGES[:-1])),
+    }),
+}
+_GENAI_GAP = {
+    "ran": _req_bool,
+    "citation_sources": lambda val, path: [
+        _one_of("bing_ai_citations", "gsc_generative_ai_impressions")(item, f"{path}[{idx}]")
+        for idx, item in enumerate(_req_list(val, path))
+    ],
+    "max_clicks": _count,
+    "summary": lambda val, path: _closed(val, path, dict.fromkeys(_GENAI_STATUS_ACTIONS, _count)),
+    "pages": lambda val, path: _closed_rows(val, path, {
+        "page": _text, "status": _one_of(*_GENAI_STATUS_ACTIONS), "action": _one_of(*_GENAI_STATUS_ACTIONS.values()),
+        **dict.fromkeys(
+            ("bing_citations", "ai_impressions", "ai_clicks", "organic_clicks", "organic_impressions"), _nullable(_count)
+        ),
+    }),
+}
+_GSC_GENAI = {
+    "ok": _is_true,
+    "schema": _one_of("geo-seo-kit.gsc-genai.v1"),
+    "source": _one_of("google_search_console_generative_ai_offline"),
+    "datasets": lambda val, path: _closed_rows(val, path, _GENAI_DATASET),
+    "query_groups": _nullable(lambda val, path: _closed(val, path, _GENAI_QUERY_GROUPS)),
+    "branded": lambda val, path: _closed_rows(val, path, {
+        "source": _text, "classification": _one_of("BRANDED", "NON_BRANDED"), **_GENAI_METRICS,
+        "impressions": _nullable(_count),
+    }),
+    "gap": lambda val, path: _closed(val, path, _GENAI_GAP),
+    "warnings": _req_list_of_strs,
+    "notes": _req_list_of_strs,
+}
+
+
+def _validate_genai_dataset(data: dict[str, Any], path: str) -> None:
+    dimensions, rows = data["dimensions"], data["top"]
+    if not dimensions or len(set(dimensions)) != len(dimensions) or not set(dimensions) <= {"page", "country", "device", "date"}:
+        _fail(f"{path}.dimensions", f"unsupported dimensions {dimensions!r}")
+    if (data["property"] is None) != (data["property_type"] is None):
+        _fail(f"{path}.property_type", "must be present exactly when the property is known")
+    start, end = data["start_date"], data["end_date"]
+    if (start is None) != (end is None) or (start is not None and not "2026-05-18" <= start <= end):
+        _fail(f"{path}.start_date", f"invalid date range {start!r} to {end!r}")
+    _check_ctr(data, path)
+    for idx, row in enumerate(rows):
+        if len(row["keys"]) != len(dimensions):
+            _fail(f"{path}.top[{idx}].keys", "expected one value per dimension")
+        _check_ctr(row, f"{path}.top[{idx}]")
+    _check_listed_total(rows, data["rows"], data["impressions"], "impressions", f"{path}.top")
+    if data["clicks"] is not None:
+        if any(row["clicks"] is None for row in rows):
+            _fail(f"{path}.top", "clicks are missing from a row")
+        _check_listed_total(rows, data["rows"], data["clicks"], "clicks", f"{path}.top")
+
+
+def _validate_genai_query_groups(data: dict[str, Any], path: str) -> None:
+    ranges, groups = data["ranges"], data["groups"]
+    if [row["range"] for row in ranges] != list(_GENAI_RANGES):
+        _fail(f"{path}.ranges", "expected every published range once, in order")
+    if sum(row["groups"] for row in ranges) != data["total"]:
+        _fail(f"{path}.total", "does not match the ranges")
+    _check_listed_total(groups, data["total"], sum(row["impressions"] for row in ranges), "impressions", f"{path}.groups")
+
+
+def _genai_page_status(row: dict[str, Any], max_clicks: int) -> str:
+    if not (row["bing_citations"] or row["ai_impressions"]):
+        return "uncited"
+    if row["organic_clicks"] is None:
+        return "cited_clicks_unknown"
+    return "cited_unclicked" if row["organic_clicks"] <= max_clicks else "cited_clicked"
+
+
+def _validate_genai_gap(gap: dict[str, Any], path: str) -> None:
+    pages, summary = gap["pages"], gap["summary"]
+    if not gap["ran"] and (pages or any(summary.values())):
+        _fail(path, "results are present although the join did not run")
+    if gap["ran"] and not gap["citation_sources"]:
+        _fail(f"{path}.citation_sources", "the join needs at least one citation source")
+    if len({row["page"] for row in pages}) != len(pages):
+        _fail(f"{path}.pages", "a page is listed more than once")
+    listed = dict.fromkeys(summary, 0)
+    for idx, row in enumerate(pages):
+        expected = _genai_page_status(row, gap["max_clicks"])
+        if row["status"] != expected or row["action"] != _GENAI_STATUS_ACTIONS[expected]:
+            _fail(f"{path}.pages[{idx}].status", f"expected {expected!r} from the counts")
+        listed[expected] += 1
+    # One row limit applies to every status, so the longest list shows the limit that was used.
+    limit = max(listed.values())
+    for status, count in summary.items():
+        if listed[status] != min(count, limit):
+            _fail(f"{path}.summary.{status}", f"{count} does not match the {listed[status]} listed pages")
+
+
+def _validate_gsc_genai(payload: Any) -> None:
+    path = "gsc-genai"
+    obj = _closed(payload, path, _GSC_GENAI)
+    if not obj["datasets"]:
+        _fail(f"{path}.datasets", "at least one dataset is required")
+    for idx, data in enumerate(obj["datasets"]):
+        _validate_genai_dataset(data, f"{path}.datasets[{idx}]")
+    if obj["query_groups"] is not None:
+        _validate_genai_query_groups(obj["query_groups"], f"{path}.query_groups")
+    for idx, row in enumerate(obj["branded"]):
+        _check_ctr(row, f"{path}.branded[{idx}]")
+    _validate_genai_gap(obj["gap"], f"{path}.gap")
+
+
 _VALIDATORS = {
     "history": _validate_history,
     "scoreboard": _validate_scoreboard,
@@ -4369,6 +4626,8 @@ _VALIDATORS = {
     "cro-audit": _validate_cro_audit,
     "cohort-retention": _validate_cohort_retention,
     "content-decay": _validate_content_decay,
+    "bing-ai": _validate_bing_ai,
+    "gsc-genai": _validate_gsc_genai,
     "ctr-curve.v1": _validate_ctr_curve,
     "serp-font-widths.v1": _validate_serp_font_widths,
     "crawl-status.v1": _validate_crawl_status,
