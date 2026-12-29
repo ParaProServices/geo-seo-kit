@@ -160,18 +160,6 @@ def _plan_skill(skills_root, dest, name, *, upgrade, uninstall):
     return target, data, exists and not uninstall
 
 
-def _check_no_linked_ancestors(path, label):
-    abs_path = Path(os.path.abspath(os.fspath(path)))
-    parts = abs_path.parts
-    if not parts:
-        return
-    cur = Path(parts[0])
-    for part in parts[1:]:
-        cur = cur / part
-        if is_linked(cur):
-            raise ValueError(f"Refusing a linked {label}: {cur}")
-
-
 def install(client, project, *, force=False, upgrade=False, dry_run=False, uninstall=False, skill=None, root=ROOT):
     if client not in LOCATIONS:
         raise ValueError(f"Unsupported client: {client}")
@@ -180,10 +168,13 @@ def install(client, project, *, force=False, upgrade=False, dry_run=False, unins
     if upgrade and uninstall:
         raise ValueError("--upgrade and --uninstall are mutually exclusive")
     root_path = Path(root)
-    _check_no_linked_ancestors(root_path, "source root")
+    if is_linked(root_path):
+        raise ValueError(f"Refusing a linked source root: {root_path}")
     root = root_path.resolve(strict=True)
-    _check_no_linked_ancestors(Path(project), "project root")
-    project = Path(project).resolve(strict=True)
+    project_path = Path(project)
+    if is_linked(project_path):
+        raise ValueError(f"Refusing a linked project root: {project_path}")
+    project = project_path.resolve(strict=True)
     if not project.is_dir() or project == root or root in project.parents:
         raise ValueError("Choose an existing project outside the release folder.")
     if not force and not any((project / marker).exists() for marker in PROJECT_MARKERS):

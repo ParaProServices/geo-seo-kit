@@ -606,19 +606,25 @@ class CopyTests(unittest.TestCase):
         res_err = self.run_script("install.py", "claude", str(non_project))
         self.assertEqual(res_err.returncode, 1)
 
-    def test_installer_refuses_linked_ancestors_and_reports_removal_rollback_errors(self):
+    def test_installer_allows_linked_parent_refuses_linked_root_or_below_and_reports_removal_rollback(self):
         nested_proj = self.base / "linked_parent" / "project"
         nested_proj.mkdir(parents=True)
         (nested_proj / ".git").mkdir()
-        linked_parent = Path(os.path.abspath(str(self.base / "linked_parent")))
-        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == linked_parent):
-            with self.assertRaisesRegex(ValueError, "linked project root"):
-                installer.install("claude", nested_proj, root=self.pack)
-        self.assertFalse((nested_proj / ".claude").exists())
+        linked_parent = self.base / "linked_parent"
+        # Linked ancestor directories above --project / source root (e.g. macOS /tmp, /var) must succeed.
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) in (linked_parent, self.pack.parent)):
+            dest = installer.install("claude", nested_proj, root=self.pack)
+        self.assertTrue((dest / v.SUITE / "SKILL.md").is_file())
 
-        pack_parent = Path(os.path.abspath(str(self.pack.parent)))
-        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == pack_parent):
-            with self.assertRaisesRegex(ValueError, "linked source root"):
+        # Linked --project root itself and linked below-root targets must fail.
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == self.project):
+            with self.assertRaisesRegex(ValueError, "linked project root"):
+                installer.install("claude", self.project, root=self.pack)
+        self.assertFalse((self.project / ".claude").exists())
+
+        linked_dest = self.project.resolve(strict=True) / ".claude"
+        with patch.object(installer, "is_linked", side_effect=lambda p: Path(p) == linked_dest):
+            with self.assertRaisesRegex(ValueError, "linked destination"):
                 installer.install("claude", self.project, root=self.pack)
         self.assertFalse((self.project / ".claude").exists())
 
