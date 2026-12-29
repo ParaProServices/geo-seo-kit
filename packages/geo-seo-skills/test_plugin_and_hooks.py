@@ -610,6 +610,11 @@ class ConsumerTests(TempCase):
 
     @unittest.skipUnless(shutil.which("pre-commit"), "pre-commit unavailable")
     def test_installed_external_consumer(self):
+        # Build the file:// fixture with virtualenv's bundled tools. Pip's
+        # negative --no-build-isolation switch takes a false environment value.
+        self.env.update(PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1",
+                        PIP_NO_BUILD_ISOLATION="0", VIRTUALENV_NO_PERIODIC_UPDATE="1",
+                        VIRTUALENV_SETUPTOOLS="bundle", VIRTUALENV_WHEEL="bundle")
         provider = self.base / "provider"
         provider.mkdir()
         self.invoke("git", "init", "-q", "-b", "main", cwd=provider)
