@@ -198,6 +198,29 @@ class PageTests(unittest.TestCase):
         self.assertEqual(lint.parity(pt_sides, ("en", "es", "pt-br"))[0]["findings"], [])
         self.assertEqual(lint.parity(pt_sides)[0]["findings"], [])
 
+        # Root "/" + "/es" with only regional hreflang codes ("en-us", "es-mx") must still pair and compare.
+        reg_urls = {"en-us": "https://atlas.invalid/", "es-mx": "https://atlas.invalid/es"}
+        reg_hrefs = {**{k: [v] for k, v in reg_urls.items()}, "x-default": [reg_urls["en-us"]]}
+        reg_root = self.page("<html lang='en-US'><h1>Atlas</h1></html>")
+        reg_root.update(url=reg_urls["en-us"], final_url=reg_urls["en-us"], hreflang=dict(reg_hrefs))
+        reg_root["schema"].update(inLanguage=["en"], language_nodes=[["en"]])
+        reg_es = self.page("<html lang='es-MX'><h1>Atlas</h1></html>")
+        reg_es.update(url=reg_urls["es-mx"], final_url=reg_urls["es-mx"], hreflang=dict(reg_hrefs))
+        reg_es["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        self.assertEqual(len(lint.parity([reg_root, reg_es])), 1)
+
+        # Root "/" + "/es" without hreflang where root has wrong html lang="es" must still pair and report errors.
+        bad_root = self.page("<html lang='es'><h1>Atlas</h1></html>")
+        bad_root.update(url="https://atlas.invalid/", final_url="https://atlas.invalid/", hreflang={})
+        bad_root["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        plain_es = self.page("<html lang='es'><h1>Atlas</h1></html>")
+        plain_es.update(url="https://atlas.invalid/es", final_url="https://atlas.invalid/es", hreflang={})
+        plain_es["schema"].update(inLanguage=["es"], language_nodes=[["es"]])
+        bad_groups = lint.parity([bad_root, plain_es])
+        self.assertEqual(len(bad_groups), 1)
+        bad_codes = {f["code"] for f in bad_groups[0]["findings"]}
+        self.assertTrue({"V11.lang", "V11.hreflang"} <= bad_codes)
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(

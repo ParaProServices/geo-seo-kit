@@ -1037,7 +1037,20 @@ def policy(page: Report, response: Response) -> None:
             )
 
 
-def _expand_parity_sides(sides: dict[str, Report], url_index: dict[str, Report]) -> dict[str, Report]:
+def _map_listed_lang(code: str, langs: tuple[str, ...]) -> str:
+    low = code.lower()
+    if low in langs:
+        return low
+    base = low.split("-")[0]
+    for listed in langs:
+        if listed.lower() == base:
+            return listed
+    return low
+
+
+def _expand_parity_sides(
+    sides: dict[str, Report], url_index: dict[str, Report], langs: tuple[str, ...]
+) -> dict[str, Report]:
     """Transitively expand a route group with any linked 3+ language alternate pages present in pages."""
     expanded = dict(sides)
     queue = deque(expanded.values())
@@ -1045,11 +1058,14 @@ def _expand_parity_sides(sides: dict[str, Report], url_index: dict[str, Report])
     while queue:
         page = queue.popleft()
         for alt_key, targets in (page.get("hreflang") or {}).items():
-            if alt_key == "x-default" or alt_key in expanded or len(targets) != 1:
+            if alt_key == "x-default" or len(targets) != 1:
+                continue
+            mapped_key = _map_listed_lang(alt_key, langs)
+            if mapped_key in expanded:
                 continue
             alt_page = url_index.get(targets[0])
             if alt_page is not None and id(alt_page) not in visited:
-                expanded[alt_key] = alt_page
+                expanded[mapped_key] = alt_page
                 visited.add(id(alt_page))
                 queue.append(alt_page)
     return expanded
@@ -1146,13 +1162,12 @@ def _side_language(
     url_index: dict[str, Report],
     url_lang: dict[int, str],
     langs: tuple[str, ...],
-    primary: str,
-) -> tuple[str, str]:
+) -> tuple[str | None, str]:
     prefix = re.match(rf"^/({lang_alt})(?=/|$)", path)
     if prefix:
-        return prefix[1], path[prefix.end() :] or "/"
+        return _map_listed_lang(prefix[1], langs), path[prefix.end() :] or "/"
     self_langs = [
-        alt_key
+        _map_listed_lang(alt_key, langs)
         for alt_key, targets in (page.get("hreflang") or {}).items()
         if alt_key != "x-default"
         and len(targets) == 1
@@ -1164,11 +1179,12 @@ def _side_language(
                 return candidate, path
         return self_langs[0], path
     if id(page) in url_lang:
-        return url_lang[id(page)], path
+        return _map_listed_lang(url_lang[id(page)], langs), path
     own_lang = (page.get("lang") or "").strip().lower()
-    if own_lang and own_lang.split("-")[0] != primary.split("-")[0].lower():
+    listed_bases = {item.split("-")[0].lower() for item in langs}
+    if own_lang and own_lang.split("-")[0] not in listed_bases:
         return own_lang, path
-    return primary, path
+    return None, path
 
 
 def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
@@ -1194,16 +1210,26 @@ def parity(pages: list[Report], languages=("en", "es")) -> list[Report]:
                 if target_page is not None:
                     url_lang.setdefault(id(target_page), alt_key)
     lang_alt = "|".join(re.escape(lang) for lang in sorted(known_langs, key=len, reverse=True))
+    deferred: list[tuple[tuple, Report]] = []
     for page in pages:
         if not page["url"]:
             continue
         u = urlsplit(page["url"])
-        side_lang, route = _side_language(page, u.path, lang_alt, url_index, url_lang, langs, primary)
-        routes[u.scheme, u.netloc, route or "/", u.query][side_lang] = page
+        side_lang, route = _side_language(page, u.path, lang_alt, url_index, url_lang, langs)
+        route_key = (u.scheme, u.netloc, route or "/", u.query)
+        if side_lang is not None:
+            routes[route_key][side_lang] = page
+        else:
+            deferred.append((route_key, page))
+    for route_key, page in deferred:
+        own_lang = (page.get("lang") or "").strip().lower()
+        mapped = _map_listed_lang(own_lang, langs) if own_lang else primary
+        side = mapped if (primary in routes[route_key] and mapped != primary) else primary
+        routes[route_key][side] = page
     pairs = []
     seen_groups: set[tuple[str, ...]] = set()
     for sides in routes.values():
-        expanded = _expand_parity_sides(sides, url_index)
+        expanded = _expand_parity_sides(sides, url_index, langs)
         if not set(langs) <= expanded.keys():
             continue
         group_key = tuple(sorted({_norm_parity_url(p["url"]) for p in expanded.values()}))
