@@ -46,6 +46,7 @@ from . import (
     schema_audit,
     semantic_audit,
     sov,
+    template_uniqueness,
     tracker,
     watch,
 )
@@ -191,6 +192,10 @@ COMMANDS = {
     "semantic-audit": (
         semantic_audit,
         "Offline semantic clustering, cannibalization, internal-link gap, 2D PCA, and passage fan-out/anaphora audit",
+    ),
+    "template-uniqueness": (
+        template_uniqueness,
+        "Find near-duplicate landing pages offline with MinHash and exact shingle Jaccard scores",
     ),
     "history": (
         history,
