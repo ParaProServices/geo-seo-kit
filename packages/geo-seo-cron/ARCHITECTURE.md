@@ -9,7 +9,7 @@
 | Initial setup and choosing target pages | Operator with Claude Code, Grok CLI, Codex, Antigravity, or Cursor | The operator explains the goal and the model uses thin CLI or MCP tools to inspect the current configuration. | Confirm scope and reviewed facts. |
 | Dashboard navigation and changed web UIs | Interactive frontier model following an adaptive `SKILL.md` | Read the current screen, identify controls by meaning, and verify each result. Reinspect the UI when labels or layout change. | Stop when evidence is ambiguous or a write would be required. |
 | Investigating a regression and fixing code | Frontier model with repository tools, tests, and local diffs | Explain the evidence, prepare a local patch, and rerun checks in context. | Review the diff before a separate PR or release decision. |
-| Weekly audit from a fresh export | Scheduler invoking `aeo-cron-run` | Fixed checks, stable history, explicit ceilings, and reproducible reports. | Choose budgets and the collection scope in advance. |
+| Weekly audit from a fresh export | Scheduler invoking `geo-seo-cron-run` | Fixed checks, stable history, explicit ceilings, and reproducible reports. | Choose budgets and the collection scope in advance. |
 | Weekly regression alerts and queued actions | Optional LangGraph with an injected saver | Inspect per-stage state and pause at a real interrupt. The scheduler can distinguish a regression from an incomplete audit. | Review the local digest. Any outbound action needs separate explicit authorization. |
 
 ### Keep the interactive tools thin

@@ -1,0 +1,2 @@
+include ARCHITECTURE.md
+include tests/kit_cli.py

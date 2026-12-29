@@ -1,0 +1,34 @@
+[Unit]
+Description=Weekly offline geo-seo regression audit
+
+[Service]
+Type=oneshot
+User=geo-seo-cron
+Group=geo-seo-cron
+UMask=0077
+StateDirectory=geo-seo-cron
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/geo-seo-cron
+Environment=PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/geo-seo-cron/bin/geo-seo-cron-run --config /etc/geo-seo-cron/run_config.json --out-dir /var/lib/geo-seo-cron --lock-timeout 30 --force-stale-lock
+TimeoutStartSec=10min
+# Review (3) and regressions (5) produce complete digests. Budget stop (4)
+# and all other nonzero exits must leave the unit failed for the operator.
+SuccessExitStatus=3 5
+Restart=no
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
