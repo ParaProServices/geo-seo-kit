@@ -271,6 +271,50 @@ class PageTests(unittest.TestCase):
         self.assertIn("## EN/ES/FR parity", md_text)
         self.assertIn("https://atlas.invalid/fr/guide", md_text)
 
+        # Multi-route sites must scope regional promotion per linked group in both page orders.
+        multi_sites = (
+            ("regional_two_routes", [{"en-us": "/", "es-mx": "/es"}, {"en-us": "/about", "es-mx": "/es/about"}]),
+            ("exact_plus_regional_route", [{"en": "/x", "es": "/es/x"}, {"en-us": "/y", "es-mx": "/es/y"}]),
+            (
+                "en_us_en_gb_two_routes",
+                [
+                    {"en-us": "/x", "en-gb": "/en-gb/x", "es": "/es/x"},
+                    {"en-us": "/y", "en-gb": "/en-gb/y", "es": "/es/y"},
+                ],
+            ),
+            (
+                "exact_two_routes",
+                [
+                    {"en": "/x", "en-gb": "/en-gb/x", "es": "/es/x"},
+                    {"en": "/y", "en-gb": "/en-gb/y", "es": "/es/y"},
+                ],
+            ),
+        )
+        for label, route_maps in multi_sites:
+            multi_pages = []
+            for rm in route_maps:
+                default_url = "https://atlas.invalid" + next(iter(rm.values()))
+                rm_hrefs = {**{k: ["https://atlas.invalid" + v] for k, v in rm.items()}, "x-default": [default_url]}
+                for code, path in rm.items():
+                    page = self.page(f"<html lang='{code}'><h1>Atlas</h1></html>")
+                    u = "https://atlas.invalid" + path
+                    page.update(url=u, final_url=u, hreflang=dict(rm_hrefs))
+                    page["schema"].update(inLanguage=[code], language_nodes=[[code]])
+                    multi_pages.append(page)
+            for ordered in (multi_pages, list(reversed(multi_pages))):
+                with self.subTest(label=label, reversed=ordered[0] is multi_pages[-1]):
+                    res = lint.parity(ordered)
+                    self.assertEqual(len(res), len(route_maps))
+                    for grp, rm in zip(
+                        sorted(res, key=lambda r: min(v for k, v in r.items() if k != "findings")),
+                        sorted(route_maps, key=lambda r: min("https://atlas.invalid" + v for v in r.values())),
+                    ):
+                        self.assertEqual(
+                            {v for k, v in grp.items() if k != "findings"},
+                            {"https://atlas.invalid" + v for v in rm.values()},
+                        )
+                        self.assertEqual(grp["findings"], [])
+
     def test_robots_wildcard_specific_and_tie(self):
         page = {"final_url": URL, "findings": []}
         response = Response(

@@ -1200,26 +1200,44 @@ def _promote_regional_codes(
     classified: list[tuple[Report, tuple, str | None, bool]],
     langs: tuple[str, ...],
     x_default_ids: set[int],
+    adj: dict[int, set[int]],
 ) -> dict[int, str]:
-    exact = {raw for _, _, raw, _ in classified if raw is not None}
+    by_id = {id(item[0]): item for item in classified}
+    by_route: dict[tuple, list[int]] = defaultdict(list)
+    for page, route_key, _, _ in classified:
+        by_route[route_key].append(id(page))
     promoted: dict[int, str] = {}
-    for listed in langs:
-        listed_low = listed.lower()
-        if listed_low in exact:
+    seen: set[int] = set()
+    for page, _, _, _ in classified:
+        start = id(page)
+        if start in seen:
             continue
-        base = listed_low.split("-")[0]
-        cands = [
-            (page, raw, has_prefix)
-            for page, _, raw, has_prefix in classified
-            if raw is not None and raw.split("-")[0] == base
-        ]
-        if len(cands) == 1:
-            promoted[id(cands[0][0])] = listed
-        elif len(cands) > 1:
-            eligible = [c for c in cands if (not c[2]) or (id(c[0]) in x_default_ids)]
-            if eligible:
-                eligible.sort(key=lambda c: (c[2], id(c[0]) not in x_default_ids, c[1], c[0]["url"]))
-                promoted[id(eligible[0][0])] = listed
+        comp: list[tuple[Report, tuple, str | None, bool]] = []
+        q = deque([start])
+        seen.add(start)
+        while q:
+            cur = q.popleft()
+            item = by_id[cur]
+            comp.append(item)
+            neighbors = adj.get(cur, set()) | set(by_route[item[1]])
+            for nxt in neighbors:
+                if nxt in by_id and nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        exact = {raw for _, _, raw, _ in comp if raw is not None}
+        for listed in langs:
+            listed_low = listed.lower()
+            if listed_low in exact:
+                continue
+            base = listed_low.split("-")[0]
+            cands = [(p, raw, hp) for p, _, raw, hp in comp if raw is not None and raw.split("-")[0] == base]
+            if len(cands) == 1:
+                promoted[id(cands[0][0])] = listed
+            elif len(cands) > 1:
+                eligible = [c for c in cands if (not c[2]) or (id(c[0]) in x_default_ids)]
+                if eligible:
+                    eligible.sort(key=lambda c: (c[2], id(c[0]) not in x_default_ids, c[1], c[0]["url"]))
+                    promoted[id(eligible[0][0])] = listed
     return promoted
 
 
@@ -1239,7 +1257,9 @@ def _collect_parity_routes(
         )
     url_lang: dict[int, str] = {}
     x_default_ids: set[int] = set()
+    adj: dict[int, set[int]] = defaultdict(set)
     for page in pages:
+        pid = id(page)
         for alt_key, targets in (page.get("hreflang") or {}).items():
             if len(targets) != 1 or targets[0] not in url_index:
                 continue
@@ -1248,6 +1268,8 @@ def _collect_parity_routes(
                 x_default_ids.add(target_id)
             else:
                 url_lang.setdefault(target_id, alt_key)
+                adj[pid].add(target_id)
+                adj[target_id].add(pid)
     lang_alt = "|".join(re.escape(lang) for lang in sorted(known_langs, key=len, reverse=True))
     classified: list[tuple[Report, tuple, str | None, bool]] = []
     for page in pages:
@@ -1256,7 +1278,7 @@ def _collect_parity_routes(
         u = urlsplit(page["url"])
         raw_lang, route, has_prefix = _side_language(page, u.path, lang_alt, url_index, url_lang, langs)
         classified.append((page, (u.scheme, u.netloc, route or "/", u.query), raw_lang, has_prefix))
-    promoted = _promote_regional_codes(classified, langs, x_default_ids)
+    promoted = _promote_regional_codes(classified, langs, x_default_ids, adj)
     routes: dict[tuple, dict[str, Report]] = defaultdict(dict)
     deferred: list[tuple[Report, tuple]] = []
     for page, route_key, raw_lang, _ in classified:
