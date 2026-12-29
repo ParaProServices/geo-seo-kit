@@ -155,7 +155,7 @@ class Release(unittest.TestCase):
 
         workflow = read(".github/workflows/ci.yml", "permissions: { contents: read }", 'python-version: "3.12"',
                         "ruff check --select E4,E7,E9,F,W packages", "python scripts/stage_codex_skills.py --check",
-                        "python packages/geo-seo-skills/validate_plugin.py", "python -m build --wheel",
+                        "python -B packages/geo-seo-skills/validate_plugin.py --live", "python -m build --wheel",
                         "geo-seo-kit-mcp==1.3.0 geo-seo-mcp --self-test", "geo-seo-kit==1.3.0 geo-seo --version",
                         "OK 32 tools", "geo-seo 1.3.0", "scripts/smoke_wheels.py --wheelhouse",
                         "ag-ui-protocol==1.0.0", "@ag-ui/core@0.0.47", "playwright==1.65.3", "C901")
