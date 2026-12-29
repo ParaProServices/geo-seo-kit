@@ -38,7 +38,7 @@ class LlmsDiscovery(OfflineSite):
 
     def test_bad_list_items_count_once_per_section_and_exclude_userinfo(self):
         self.add("/llms.txt", "# Index\n## Files\n- [ ](no-label.md)\n"
-                 "- [Link](https://name@other.invalid/doc.md)\n- [Bad](//name@other.invalid/b.md)\n"
+                 "- [Link](https://name@other.example/doc.md)\n- [Bad](//name@other.example/b.md)\n"
                  "- [Invalid port](https://other.invalid:xyz/a.md)\n- [Guide](</guide.md>)\n"
                  "- [External](https://other.invalid/doc.md)")
         self.add("/guide.md", "# Guide")
