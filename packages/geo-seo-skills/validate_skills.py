@@ -20,13 +20,23 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent
 SUITE = "aeo-audit-suite"
 SPECIALISTS = {
-    "aeo-extractability-audit": ("lint", "aeo_lint_html"),
-    "aeo-claim-consistency": ("claims", "aeo_check_brand_claims"),
-    "aeo-llm-hallucination-audit": ("accuracy", "aeo_audit_llm_accuracy"),
-    "aeo-source-freshness-watch": ("freshness", "aeo_check_source_freshness"),
-    "aeo-citation-outreach-ops": ("tracker", "aeo_check_brand_claims"),
-    "aeo-web-credibility-trust": ("credibility", "aeo_audit_web_credibility"),
-    "aeo-recursive-buyer-panel": ("buyer-panel", "aeo_audit_buyer_panel"),
+    "aeo-extractability-audit": (("lint",), ("aeo_lint_html",)),
+    "aeo-claim-consistency": (("claims",), ("aeo_check_brand_claims",)),
+    "aeo-llm-hallucination-audit": (("accuracy",), ("aeo_audit_llm_accuracy",)),
+    "aeo-source-freshness-watch": (("freshness",), ("aeo_check_source_freshness",)),
+    "aeo-citation-outreach-ops": (("tracker", "sov"), ("aeo_check_brand_claims",)),
+    "aeo-web-credibility-trust": (("credibility",), ("aeo_audit_web_credibility",)),
+    "aeo-recursive-buyer-panel": (("buyer-panel",), ("aeo_audit_buyer_panel",)),
+    "aeo-md-parity": (("md-parity",), ("aeo_check_md_parity",)),
+    "aeo-schema-audit": (("schema-audit",), ("aeo_audit_schema",)),
+    "aeo-bot-logs": (("bot-logs",), ("aeo_analyze_bot_logs",)),
+    "aeo-brand-audit": (("brand-audit",), ("aeo_score_brand_audit", "aeo_diff_brand_audits")),
+    "aeo-gsc-analytics": (
+        ("gsc", "join-gsc", "link-graph", "prioritize", "attribution", "cwv"),
+        ("aeo_mine_gsc_queries", "aeo_join_gsc_ai", "aeo_analyze_link_graph",
+         "aeo_prioritize_findings", "aeo_attribute_ai_traffic"),
+    ),
+    "aeo-ci-gate": (("ci-gate", "nextjs-scaffold"), ("aeo_lint_html",)),
 }
 SKILLS = (SUITE, *SPECIALISTS)
 EXAMPLE_FIELDS = {
@@ -35,6 +45,16 @@ EXAMPLE_FIELDS = {
     "aeo_lint_html": {"html"},
     "aeo_check_brand_claims": {"content", "facts"},
     "aeo_audit_llm_accuracy": {"answer", "rules"},
+    "aeo_check_md_parity": {"html", "markdown", "canonical_url", "header_mode"},
+    "aeo_audit_schema": {"jsonld"},
+    "aeo_analyze_bot_logs": {"lines"},
+    "aeo_score_brand_audit": {"brand", "brand_hosts", "answers"},
+    "aeo_diff_brand_audits": {"brand", "baseline_prompts", "current_prompts"},
+    "aeo_mine_gsc_queries": {"rows"},
+    "aeo_join_gsc_ai": {"gsc_rows", "ai_prompts"},
+    "aeo_analyze_link_graph": {"pages", "root_url"},
+    "aeo_prioritize_findings": {"orphan_urls", "top_n"},
+    "aeo_attribute_ai_traffic": {"referrals"},
 }
 FACT_KEYS = {"canonical_name", "launch_status", "forbidden_mischaracterizations"}
 RULE_LIST_KEYS = {"forbidden_claims", "required_claims", "legal_risks", "sources"}
@@ -195,16 +215,20 @@ def _request(sample, *, allow_other_json=False):
 
 
 def check_example(tool, section):
-    """Check the narrow offline examples shipped here against the companion's required keys."""
+    """Check the pack's expected tools and example fields without requiring the MCP package."""
+    expected = (tool,) if isinstance(tool, str) else tool
     try:
-        samples = [body for lang, _, body in _code_blocks(section) if lang == "json"]
-    except ValueError:
+        requests = [_request(body) for lang, _, body in _code_blocks(section) if lang == "json"]
+        return tuple(name for name, _ in requests) == expected and all(
+            _check_fields(name, args) for name, args in requests
+        )
+    except (ValueError, TypeError, KeyError, RecursionError):
         return False
-    if len(samples) != 1:
-        return False
+
+
+def _check_fields(tool, args):
     try:
-        name, args = _request(samples[0])
-        if name != tool or set(args) != EXAMPLE_FIELDS[tool]:
+        if set(args) != EXAMPLE_FIELDS[tool]:
             return False
         if "mode" in args and "panel" in args:
             panel = args["panel"]
@@ -215,7 +239,7 @@ def check_example(tool, section):
                 and isinstance(panel.get("prompts"), list)
                 and 1 <= len(panel["prompts"]) <= 500
             )
-        if "pages" in args:
+        if tool == "aeo_audit_web_credibility":
             pages = args["pages"]
             return isinstance(pages, list) and 1 <= len(pages) <= 200 and all(
                 isinstance(page, dict)
@@ -270,7 +294,9 @@ def check_example(tool, section):
                     ):
                         return False
             return True
-        return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
+        if "html" in args:
+            return _non_empty_str(args["html"], max_len=MAX_TEXT_LEN)
+        return all(args.values())
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
 
@@ -441,11 +467,11 @@ def check_skill(name, content):
         "Verification": ["- [ ] "],
         "Guardrails": ["primary sources", "never send", "never submit"],
     }
-    for specialist, (command, tool) in SPECIALISTS.items():
+    for specialist, (commands, tools) in SPECIALISTS.items():
         if name in (SUITE, specialist):
-            checks["CLI"].append((f"geo-seo {command}", f"aeo-kit {command}"))
-            checks["MCP"].append(tool)
-        if name == specialist and tool in EXAMPLE_FIELDS and not check_example(tool, sections["MCP"]):
+            checks["CLI"].extend((f"geo-seo {cmd}", f"aeo-kit {cmd}") for cmd in commands)
+            checks["MCP"].extend(tools)
+        if name == specialist and name != "aeo-source-freshness-watch" and not check_example(tools, sections["MCP"]):
             errors.append("invalid MCP example")
     if name == "aeo-source-freshness-watch":
         checks["Workflow"] = ["ETag", "Last-Modified", "SHA-256", "atomic"]
@@ -453,7 +479,6 @@ def check_skill(name, content):
     if name in (SUITE, "aeo-extractability-audit"):
         checks["MCP"].append("aeo_lint_url")
     if name in (SUITE, "aeo-citation-outreach-ops"):
-        checks["CLI"].append(("geo-seo sov", "aeo-kit sov"))
         checks["Guardrails"].extend(["drafts only", "paid", "astroturf", "pre-launch"])
     # Any live freshness command (without --offline-dir) must be preceded by an explicit LIVE: label.
     cli_lines = sections["CLI"].splitlines()

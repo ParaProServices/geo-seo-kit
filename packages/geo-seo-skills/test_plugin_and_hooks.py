@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import validate_plugin as validator
+from validate_skills import SKILLS as PACK_SKILLS
 
 ROOT = Path(__file__).resolve().parents[2]
 VALIDATOR = Path("packages/geo-seo-skills/validate_plugin.py")
@@ -26,10 +27,7 @@ HOOKS = "hooks/claude-hooks.json"
 PACKAGING = ("pyproject.toml", "geo_seo_pre_commit.py", ".pre-commit-hooks.yaml", "hooks/geo_seo_guard.py")
 SKILL_ROOTS = ("packages/geo-seo-skills/skills", "packages/geo-seo-site-verify/skills")
 SKILLS = {
-    "aeo-web-credibility-trust",
-    "aeo-recursive-buyer-panel",
-    "aeo-audit-suite", "aeo-citation-outreach-ops", "aeo-claim-consistency",
-    "aeo-extractability-audit", "aeo-llm-hallucination-audit", "aeo-source-freshness-watch",
+    *PACK_SKILLS,
     "setup-bing-webmaster-indexnow", "setup-dns-dmarc-bimi-trust", "setup-google-search-console",
     "setup-nextjs-aeo-ssr", "setup-open-source-mcp-and-dataset-release",
 }
@@ -321,8 +319,8 @@ class PluginTests(TempCase):
     def test_zero_argument_staging_and_drift(self):
         result = self.stage()
         self.assertTrue(result["atomic_swap"])
-        self.assertEqual(result["total_skills"], 13)
-        self.assertEqual(result["counts_by_root"], dict(zip(SKILL_ROOTS, (8, 5))))
+        self.assertEqual(result["total_skills"], len(SKILLS))
+        self.assertEqual(result["counts_by_root"], dict(zip(SKILL_ROOTS, (len(PACK_SKILLS), 5))))
         mirror = self.root / "skills"
         self.assertEqual({p.name for p in mirror.iterdir()}, SKILLS)
         self.assertTrue(self.stage("--check")["ok"])
@@ -340,7 +338,7 @@ class PluginTests(TempCase):
         self.assertEqual(drift["missing_files"], [missing])
         self.assertEqual(drift["extra_files"], ["extra.txt"])
         self.assertIn("out of sync", self.validate("--check-codex-skills", rc=1)["errors"][0])
-        self.assertEqual(self.stage()["total_skills"], 13)
+        self.assertEqual(self.stage()["total_skills"], len(SKILLS))
         self.assertEqual((mirror / suite).read_bytes(), canonical.read_bytes())
         self.assertTrue(self.stage("--check")["ok"])
         self.assertEqual(self.validate()["errors"], [])
@@ -356,6 +354,14 @@ class PluginTests(TempCase):
         self.assertFalse(result["ok"])
         for kind in ("CLI", "MCP"):
             self.assertIn(f"invalid {kind} example", "\n".join(result["errors"]))
+
+    def test_stale_skill_count_fails_validation(self):
+        self.stage()
+        path = self.root / CLAUDE
+        manifest = read_json(path)
+        manifest["description"] = manifest["description"].replace(f"{len(SKILLS)} Agent Skills", "8 Agent Skills")
+        write_json(path, manifest)
+        self.assertIn(f"must advertise {len(SKILLS)} Agent Skills", "\n".join(self.validate(rc=1)["errors"]))
 
     def test_copy_failures_preserve_live_mirror(self):
         self.stage()
@@ -397,7 +403,7 @@ class PluginTests(TempCase):
         self.assertTrue(backup.is_dir())
         recovered = self.stage()
         self.assertTrue(recovered["recovered_from_interrupted_swap"])
-        self.assertEqual(recovered["total_skills"], 13)
+        self.assertEqual(recovered["total_skills"], len(SKILLS))
         self.assertCountEqual(recovered["pruned_leftover_dirs"], [backup.name, pending.name])
         self.assertEqual({p.name for p in mirror.iterdir()}, SKILLS)
         self.assertEqual(list(self.root.glob(".skills.*")), [])

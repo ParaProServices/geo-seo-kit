@@ -4,7 +4,7 @@ Review how answer engines and generative search systems read, describe and cite 
 
 | Skill | What it returns |
 | --- | --- |
-| [Audit suite](skills/aeo-audit-suite/SKILL.md) | Seven ordered checks, release holds and a P0–P2 fix ledger |
+| [Audit suite](skills/aeo-audit-suite/SKILL.md) | Seven baseline checks, six optional investigations, release holds and a P0–P2 fix ledger |
 | [Extractability](skills/aeo-extractability-audit/SKILL.md) | Server-rendered answers, localized `language_pair` parity, structured data and crawler policy |
 | [Claim consistency](skills/aeo-claim-consistency/SKILL.md) | A fact matrix across pages, machine-readable files and directories |
 | [LLM accuracy](skills/aeo-llm-hallucination-audit/SKILL.md) | A replayable scorecard with claim-level citation review |
@@ -12,6 +12,12 @@ Review how answer engines and generative search systems read, describe and cite 
 | [Citation outreach](skills/aeo-citation-outreach-ops/SKILL.md) | Unsent editorial drafts and weekly Share-of-Voice by engine |
 | [Web credibility and trust](skills/aeo-web-credibility-trust/SKILL.md) | Contact proof, citations, policies, disclosures and accessibility |
 | [Recursive buyer panel](skills/aeo-recursive-buyer-panel/SKILL.md) | Dual category/job-word prompts, 5-label loss taxonomy, competitor reverse-engineering, action cards and rerun diffs |
+| [Markdown parity](skills/aeo-md-parity/SKILL.md) | HTML and Markdown differences, negotiation and cache evidence |
+| [Schema audit](skills/aeo-schema-audit/SKILL.md) | JSON-LD syntax, fields, graph integrity and noindex leakage |
+| [Bot logs](skills/aeo-bot-logs/SKILL.md) | Crawler blocks, identity uncertainty and sitemap coverage |
+| [Brand audit](skills/aeo-brand-audit/SKILL.md) | Prompt consensus and drift across scored answer captures |
+| [Search analytics](skills/aeo-gsc-analytics/SKILL.md) | GSC gaps, internal links, priorities, attribution and mobile lab budgets |
+| [Release gate](skills/aeo-ci-gate/SKILL.md) | CI severity checks, baseline regressions and local Next.js template review |
 
 ## Install in one command
 
@@ -55,7 +61,7 @@ geo-seo-skills-install cursor . --uninstall --skill aeo-claim-consistency --dry-
 
 For manual installation, copy the folders under `skills/` into the project directory listed above.
 
-**Verify loading:** open a fresh session in your project and list skills (for example, check that `aeo-audit-suite`, `aeo-extractability-audit`, `aeo-claim-consistency`, `aeo-llm-hallucination-audit`, `aeo-source-freshness-watch`, `aeo-citation-outreach-ops` `aeo-web-credibility-trust` and `aeo-recursive-buyer-panel` appear in the client's skill list or slash-command menu).
+Open a fresh session in your project and check for the selected skill or all 14 skills in the table above.
 
 ## Install the companions
 
@@ -112,7 +118,7 @@ python -B validate_plugin.py --live
 python -B -m unittest discover -s . -v
 ```
 
-The four GEO commands look for an optional, read-only Brand Context Hub at `.geo-seo/context.json`. Keep only public brand names, aliases, domains and locale there. Never include credentials. The offline routing cases in [plugin_eval.json](fixtures/plugin_eval.json) check unique phrases against the installed descriptions of all 13 skills and four commands. They exercise deterministic prompt routing without calling a model.
+The four GEO commands look for an optional, read-only Brand Context Hub at `.geo-seo/context.json`. Keep only public brand names, aliases, domains and locale there. Never include credentials. The offline routing cases in [plugin_eval.json](fixtures/plugin_eval.json) check unique phrases against the descriptions of all 19 plugin skills (14 in this pack and five site verification skills) and four commands. They exercise deterministic prompt routing without calling a model.
 
 The [validator](validate_skills.py) accepts a narrow YAML profile with a plain lowercase `name` and one double-quoted `description` line, in that order, without escapes. Keep the nine section headings in the supplied order and use relative inline Markdown links to shipped files. The validator checks exact path case, simple heading fragments, suite order, expected tool references, `LIVE:` warnings on live freshness commands and required safeguards.
 

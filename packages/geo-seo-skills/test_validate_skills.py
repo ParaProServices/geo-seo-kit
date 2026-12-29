@@ -152,6 +152,17 @@ class CopyTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assert_invalid(content.replace(field, '"wrong"'), "invalid MCP example")
 
+    def test_multi_tool_skill_validates_every_example_and_command(self):
+        self.path = self.pack / "skills" / "aeo-gsc-analytics" / "SKILL.md"
+        content = self.path.read_text(encoding="utf-8")
+        self.assert_invalid(content.replace("geo-seo cwv", "removed"), "missing geo-seo cwv")
+        self.assert_invalid(content.replace('"referrals"', '"unknown"'), "invalid MCP example")
+        drift = content.replace('"visits":12', '"visits":-1').replace("--template home", "--template bad")
+        self.path.write_text(drift, encoding="utf-8")
+        errors = "\n".join(v.validate(self.pack, live=True))
+        self.assertIn("invalid CLI example", errors)
+        self.assertIn("invalid MCP example", errors)
+
     def test_freshness_safeguards_and_live_label(self):
         self.path = self.pack / "skills" / "aeo-source-freshness-watch" / "SKILL.md"
         content = self.path.read_text(encoding="utf-8")
