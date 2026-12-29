@@ -22,6 +22,7 @@ from .ai_search_exports import (
     parse_day,
     parse_map_argument,
     read_export,
+    read_input,
     read_page_citations,
 )
 from .common import (
@@ -31,7 +32,6 @@ from .common import (
     DeadlineBudget,
     emit,
     md,
-    read_text,
     report_options,
     require,
 )
@@ -319,7 +319,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     paths = {name: getattr(args, name) for name in DATASETS if getattr(args, name) is not None}
     report = analyze_bing_ai(
-        {name: read_text(path) for name, path in paths.items()},
+        {name: read_input(path) for name, path in paths.items()},
         column_map=[parse_map_argument(spec) for spec in args.map],
         citation_share_unit=args.citation_share_unit,
         date_format=args.date_format,

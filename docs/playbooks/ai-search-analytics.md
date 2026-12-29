@@ -49,6 +49,14 @@ Read the result with these limits in mind:
 geo-seo gsc-genai --genai sc-domain:example.com=response.json --dimensions page
 ```
 
+`--dimensions` and `--search-type` describe only the file before them. If you state a search type for one file, state it for every file that has no saved request:
+
+```sh
+geo-seo gsc-genai --genai web.csv --search-type web --genai discover.csv --search-type discover --organic pages.csv --search-type web
+```
+
+Without `--search-type`, a file counts as `web`, the API default.
+
 To keep the dates and scope with the data, save an object with `siteUrl`, `request` and `response`. The command then checks the request. The request must contain `"scope": "generativeAi"`, because the API default is `overall`. A request with filters covers only part of the property, and the report warns about it.
 
 ### Branded split, query groups and platform properties

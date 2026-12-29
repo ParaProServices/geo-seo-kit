@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -106,6 +108,19 @@ class GenAiSourceTests(unittest.TestCase):
         first, second = report["datasets"]
         self.assertEqual((first["dimensions"], first["clicks"], first["ctr_pct"]), (["country"], None, None))
         self.assertEqual((second["dimensions"], second["clicks"], second["ctr_pct"]), (["date"], 1, 25.0))
+
+    def test_missing_metric_stays_unknown_without_rows(self) -> None:
+        for text, clicks in (("Page,Impressions\n", None), ("Page,Clicks,Impressions\n", 0)):
+            with self.subTest(text=text):
+                report = analyze([source(text)])
+                dataset, = report["datasets"]
+                self.assertEqual((dataset["rows"], dataset["clicks"], dataset["impressions"]), (0, clicks, 0))
+                validate_artifact("gsc-genai", report)
+        for header, impressions in (("brandedClassification,Clicks", None), ("brandedClassification,Clicks,Impressions", 0)):
+            with self.subTest(header=header):
+                report = analyze([source(AI_PAGES)], organic=[source(header + "\n")])
+                self.assertEqual([(b["clicks"], b["impressions"]) for b in report["branded"]], [(0, impressions)] * 2)
+                validate_artifact("gsc-genai", report)
 
     def test_csv_that_is_not_generative_ai_is_refused(self) -> None:
         for text, message in (
@@ -254,6 +269,14 @@ class GapTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ContractValidationError):
                 validate_artifact("gsc-genai", report)
 
+    def test_validator_refuses_counts_without_pages(self) -> None:
+        report = self.report()
+        report["gap"]["pages"] = []
+        with self.assertRaisesRegex(ContractValidationError, "no page is listed"):
+            validate_artifact("gsc-genai", report)
+        report["gap"]["summary"] = dict.fromkeys(report["gap"]["summary"], 0)
+        validate_artifact("gsc-genai", report)
+
     def test_limits(self) -> None:
         for kwargs in ({"top": 0}, {"max_clicks": -1}, {"max_clicks": True}, {"organic": [source(ORGANIC)] * 11}):
             with self.subTest(kwargs=list(kwargs)), self.assertRaises(ValueError):
@@ -300,6 +323,73 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(cli.main(["gsc-genai", "--genai", str(root / "missing.csv")]), 2)
                 self.assertEqual(cli.main(["gsc-genai", "--genai", str(root / "organic.csv")]), 2)
             self.assertNotIn("Traceback", stderr.getvalue())
+
+    def run_cli(self, *argv) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = cli.main([str(arg) for arg in argv])
+            except SystemExit as exc:  # argparse usage errors
+                code = exc.code
+        return code, stderr.getvalue()
+
+    def test_search_type_and_dimensions_belong_to_one_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # The word "request" as a value must not make a raw response look like a saved request.
+            raw = {"rows": [{"keys": ["request"], "clicks": 1, "impressions": 2, "ctr": 0.5}]}
+            for name, text in (("ai.csv", AI_PAGES), ("organic.csv", ORGANIC), ("raw.json", json.dumps(raw)),
+                               ("saved.json", json.dumps(envelope(type="discover")))):
+                (root / name).write_text(text, encoding="utf-8")
+            ai, organic, response, saved, out = (
+                root / name for name in ("ai.csv", "organic.csv", "raw.json", "saved.json", "out.json")
+            )
+            code, stderr = self.run_cli(
+                "gsc-genai", "--genai", ai, "--search-type", "web", "--genai", ai, "--search-type", "webMultimodal",
+                "--genai", saved, "--genai", response, "--dimensions", "country", "--search-type", "web",
+                "--genai", response, "--dimensions", "device", "--search-type", "discover",
+                "--organic", organic, "--search-type", "discover", "--json-out", out,
+            )
+            self.assertEqual((code, stderr), (0, ""))
+            report = json.loads(out.read_text("utf-8"))
+            self.assertEqual(
+                [(d["search_type"], d["dimensions"]) for d in report["datasets"]],
+                [("web", ["page"]), ("webMultimodal", ["page"]), ("discover", ["page"]), ("web", ["country"]), ("discover", ["device"])],
+            )
+            self.assertIn("No overall clicks were supplied for search type(s): web, webMultimodal", report["warnings"])
+            for argv, message in (
+                (("--search-type", "discover", "--genai", ai), "must follow"),
+                (("--genai", ai, "--search-type", "web", "--search-type", "discover"), "given twice"),
+                (("--genai", ai, "--search-type", "discover", "--organic", organic), "organic[1]: --search-type describes only"),
+                (("--genai", ai, "--genai", response, "--dimensions", "country", "--search-type", "web"), "genai[1]: --search-type"),
+                (("--genai", ai, "--search-type", "image"), "not available for scope"),
+                (("--genai", saved, "--search-type", "web"), "conflicts with the saved request"),
+                (("--genai", response), "state the dimensions"),
+            ):
+                with self.subTest(message=message):
+                    code, stderr = self.run_cli("gsc-genai", *argv)
+                    self.assertEqual(code, 2)
+                    self.assertIn(message, stderr)
+
+    def test_linked_inputs_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            real, link = root / "real", root / "link"
+            real.mkdir()
+            (real / "in.csv").write_text(AI_PAGES, encoding="utf-8")
+            if sys.platform == "win32":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], capture_output=True, check=True)
+            else:
+                link.symlink_to(real, target_is_directory=True)
+            commands = [("bing-ai", flag, link / "in.csv") for flag in ("--queries", "--pages", "--citations", "--topics")]
+            commands += [("gsc-genai", "--genai", link / "in.csv")]
+            commands += [("gsc-genai", "--genai", real / "in.csv", flag, link / "in.csv")
+                         for flag in ("--organic", "--bing-pages", "--query-groups", "--sites")]
+            for argv in commands:
+                with self.subTest(argv=argv[:-1]):
+                    code, stderr = self.run_cli(*argv)
+                    self.assertEqual(code, 2)
+                    self.assertIn("Refusing linked input", stderr)
 
 
 if __name__ == "__main__":

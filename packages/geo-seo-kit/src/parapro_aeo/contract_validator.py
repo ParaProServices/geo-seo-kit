@@ -4593,6 +4593,8 @@ def _validate_genai_gap(gap: dict[str, Any], path: str) -> None:
         if row["status"] != expected or row["action"] != _GENAI_STATUS_ACTIONS[expected]:
             _fail(f"{path}.pages[{idx}].status", f"expected {expected!r} from the counts")
         listed[expected] += 1
+    if not pages and any(summary.values()):
+        _fail(f"{path}.summary", "counts pages, but no page is listed")
     # One row limit applies to every status, so the longest list shows the limit that was used.
     limit = max(listed.values())
     for status, count in summary.items():

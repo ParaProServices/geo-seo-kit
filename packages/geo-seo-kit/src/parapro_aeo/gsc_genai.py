@@ -26,6 +26,7 @@ from .ai_search_exports import (
     parse_day,
     parse_map_argument,
     read_export,
+    read_input,
     read_json,
     read_page_citations,
 )
@@ -43,7 +44,6 @@ from .common import (
     DeadlineBudget,
     emit,
     md,
-    read_text,
     report_options,
     require,
 )
@@ -221,7 +221,7 @@ def _api_rows(response: Any, dimensions: list[str], scope: str, label: str) -> l
     return out
 
 
-def _csv_rows(text: str, scope: str, label: str, mapping, budget) -> tuple[list[str], list[dict[str, Any]]]:
+def _csv_rows(text: str, scope: str, label: str, mapping, budget) -> tuple[list[str], list[str], list[dict[str, Any]]]:
     genai = scope == "generativeAi"
     if genai:
         header = text.lstrip("\ufeff\r\n").partition("\n")[0]
@@ -248,7 +248,7 @@ def _csv_rows(text: str, scope: str, label: str, mapping, budget) -> tuple[list[
                 "where": where,
             }
         )
-    return dimensions, out
+    return dimensions, [name for name in ("clicks", "impressions") if name in columns], out
 
 
 def _read_request(data: dict[str, Any], scope: str, label: str) -> dict[str, Any]:
@@ -266,12 +266,21 @@ def _read_request(data: dict[str, Any], scope: str, label: str) -> dict[str, Any
             "filtered": bool(request.get("dimensionFilterGroups"))}
 
 
+def _is_json(content: str) -> bool:
+    return content.lstrip("\ufeff \t\r\n")[:1] in ("{", "[")
+
+
+def _has_request(content: str, label: str) -> bool:
+    data = read_json(content, label) if _is_json(content) else None
+    return isinstance(data, dict) and "request" in data
+
+
 def _load_source(source: dict[str, Any], scope: str, label: str, mapping, date_format: str, budget) -> dict[str, Any]:
     content = source["content"]
     require(isinstance(content, str) and 0 < len(content) <= MAX_EXPORT_CHARS, f"{label}: supply 1 to {MAX_EXPORT_CHARS} characters")
     given = {key: source[key] for key in ("property", "search_type", "dimensions") if source.get(key) is not None}
     facts: dict[str, Any] = {"start_date": None, "end_date": None}
-    if content.lstrip("\ufeff \t\r\n")[:1] in ("{", "["):
+    if _is_json(content):
         data = read_json(content, label)
         require(isinstance(data, dict), f"{label}: expected a JSON object")
         response = data
@@ -282,10 +291,11 @@ def _load_source(source: dict[str, Any], scope: str, label: str, mapping, date_f
             require(facts.get(key) in (None, value), f"{label}: {key} {value!r} conflicts with the saved request ({facts.get(key)!r})")
             facts[key] = value
         dimensions = _check_dimensions(facts.get("dimensions"), scope, label)
+        metrics = ["clicks", "impressions"]
         rows = _api_rows(response, dimensions, scope, label)
         date_format = "%Y-%m-%d"
     else:
-        dimensions, rows = _csv_rows(content, scope, label, mapping, budget)
+        dimensions, metrics, rows = _csv_rows(content, scope, label, mapping, budget)
         require(given.get("dimensions") in (None, dimensions), f"{label}: the CSV header has dimensions {dimensions}")
         facts.update(given)
     search_type = facts.get("search_type") or "web"
@@ -305,17 +315,18 @@ def _load_source(source: dict[str, Any], scope: str, label: str, mapping, date_f
     )
     return {"label": label, "property": site, "property_type": _property_type(site), "search_type": search_type,
             "dimensions": dimensions, "start_date": facts["start_date"], "end_date": facts["end_date"],
-            "first_day": first, "filtered": facts.get("filtered", False), "rows": rows}
+            "first_day": first, "filtered": facts.get("filtered", False),
+            "metrics": metrics, "rows": rows}
 
 
-def _sum(rows: list[dict[str, Any]], key: str) -> int | None:
-    values = [row[key] for row in rows]
-    return None if None in values else sum(values)
+def _sum(data: dict[str, Any], rows: list[dict[str, Any]], key: str) -> int | None:
+    """Sum one metric. A metric the file does not have is unknown, also when the file has no rows."""
+    return sum(row[key] for row in rows) if key in data["metrics"] else None
 
 
 def _describe(data: dict[str, Any], sites: dict[str, dict[str, Any]] | None, top: int) -> dict[str, Any]:
     rows = sorted(data["rows"], key=lambda r: (-r["impressions"], r["keys"]))
-    clicks, impressions = _sum(rows, "clicks"), _sum(rows, "impressions")
+    clicks, impressions = _sum(data, rows, "clicks"), _sum(data, rows, "impressions")
     info = (sites or {}).get(data["property"], {})
     return {
         **{key: data[key] for key in ("label", "property", "property_type")},
@@ -426,7 +437,7 @@ def _branded(organic: list[dict[str, Any]]) -> list[dict[str, Any]]:
         index = data["dimensions"].index("brandedClassification")
         for name in VALID_BRANDED_CLASSIFICATIONS:
             rows = [row for row in data["rows"] if row["keys"][index] == name]
-            clicks, impressions = _sum(rows, "clicks"), _sum(rows, "impressions")
+            clicks, impressions = _sum(data, rows, "clicks"), _sum(data, rows, "impressions")
             out.append({"source": data["label"], "classification": name, "clicks": clicks, "impressions": impressions,
                         "ctr_pct": _ctr_pct(clicks, impressions or 0)})
     return out
@@ -584,16 +595,39 @@ def _parse_source_argument(spec: str) -> tuple[Path, str | None]:
     return Path(spec), None
 
 
+class _SourceAction(argparse.Action):
+    """Start a source. The options that follow it describe that file only."""
+
+    def __call__(self, parser, namespace, values, _option=None):
+        path, site = _parse_source_argument(values)
+        namespace.current_source = {"path": path, "property": site}
+        setattr(namespace, self.dest, [*getattr(namespace, self.dest), namespace.current_source])
+
+
+class _SourceDetailAction(argparse.Action):
+    """Attach a value to the --genai or --organic file before it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        source = getattr(namespace, "current_source", None)
+        if source is None:
+            parser.error(f"{option_string} must follow the --genai or --organic file it describes")
+        if self.dest in source:
+            parser.error(f"{option_string} is given twice for one file")
+        source[self.dest] = values
+
+
 def configure(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--genai", action="append", required=True, metavar="[PROPERTY=]PATH",
+    parser.add_argument("--genai", action=_SourceAction, default=[], required=True, metavar="[PROPERTY=]PATH",
                         help="Generative AI CSV download or saved API JSON (repeatable)")
-    parser.add_argument("--organic", action="append", default=[], metavar="[PROPERTY=]PATH",
+    parser.add_argument("--organic", action=_SourceAction, default=[], metavar="[PROPERTY=]PATH",
                         help="Overall Search Console CSV or saved API JSON with pages or brandedClassification (repeatable)")
     parser.add_argument("--bing-pages", type=Path, help="Bing AI Performance pages CSV export to join")
     parser.add_argument("--query-groups", type=Path, help="CSV you filled from the Insights report: Query group, Impressions, Impression share")
     parser.add_argument("--sites", type=Path, help="Saved sites.list API response, to name platform properties")
-    parser.add_argument("--search-type", choices=GENAI_SEARCH_TYPES, help="Search type of the --genai files (default: web, or the saved request)")
-    parser.add_argument("--dimensions", help="Comma-separated dimensions of saved API responses that lack their request")
+    parser.add_argument("--search-type", action=_SourceDetailAction, choices=VALID_SEARCH_TYPES, default=argparse.SUPPRESS,
+                        help="Search type of the --genai or --organic file before it (default: the saved request, or web)")
+    parser.add_argument("--dimensions", action=_SourceDetailAction, default=argparse.SUPPRESS,
+                        help="Comma-separated dimensions of the saved API response before it, if it lacks its request")
     parser.add_argument("--map", action="append", default=[], metavar="DATASET:FIELD=HEADER",
                         help="Name a column the parser does not recognize, or drop it with DATASET:ignore=HEADER (repeatable)")
     parser.add_argument("--max-clicks", type=int, default=0, help="Highest click count still treated as unclicked (default: 0)")
@@ -604,24 +638,28 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     paths: list[Path] = []
+    typed = any("search_type" in source for source in (*args.genai, *args.organic))
 
-    def load(spec: str, search_type: str | None) -> dict[str, Any]:
-        path, site = _parse_source_argument(spec)
-        paths.append(path)
-        content = read_text(path)
-        is_raw_json = content.lstrip()[:1] == "{" and '"request"' not in content
-        dimensions = [d.strip() for d in args.dimensions.split(",")] if args.dimensions and is_raw_json else None
-        return {"content": content, "property": site, "search_type": search_type, "dimensions": dimensions}
+    def load(source: dict[str, Any], label: str) -> dict[str, Any]:
+        paths.append(source["path"])
+        content = read_input(source["path"])
+        dimensions = source.get("dimensions")
+        require(
+            not typed or "search_type" in source or _has_request(content, label),
+            f"{label}: --search-type describes only the file before it. State it for every file without a saved request",
+        )
+        return {"content": content, "property": source["property"], "search_type": source.get("search_type"),
+                "dimensions": None if dimensions is None else [d.strip() for d in dimensions.split(",")]}
 
     def optional(path: Path | None) -> str | None:
         if path is None:
             return None
         paths.append(path)
-        return read_text(path)
+        return read_input(path)
 
     report = analyze_gsc_genai(
-        [load(spec, args.search_type) for spec in args.genai],
-        organic=[load(spec, None) for spec in args.organic],
+        [load(source, f"genai[{i}]") for i, source in enumerate(args.genai, start=1)],
+        organic=[load(source, f"organic[{i}]") for i, source in enumerate(args.organic, start=1)],
         bing_pages_csv=optional(args.bing_pages),
         query_groups_csv=optional(args.query_groups),
         sites_json=optional(args.sites),

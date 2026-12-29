@@ -9,12 +9,13 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import urlsplit
 
 from .backlink_gap import _csv_safe, _detect_delimiter, _norm_header
-from .common import DeadlineBudget, decode_json, require
+from .common import DeadlineBudget, decode_json, read_text, require, validate_no_linked_ancestors
 
 MAX_EXPORT_CHARS = 1_000_000
 MAX_EXPORT_ROWS = 50_000
@@ -146,6 +147,11 @@ def read_export(
     except csv.Error as exc:
         raise ValueError(f"{label}: invalid CSV: {exc}") from exc
     return rows, {field: _clean_cell(header[index]) for field, index in columns.items()}
+
+
+def read_input(path: Path) -> str:
+    """Read one input file, refusing a linked file or directory like the other commands."""
+    return read_text(validate_no_linked_ancestors(path, role="input"))
 
 
 def read_json(text: str, label: str) -> Any:
